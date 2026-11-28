@@ -1,10 +1,14 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.voice.chatVoiceReply
+import me.rerere.rikkahub.data.voice.voiceCallRecord
+import me.rerere.rikkahub.data.voice.withEditedChatVoiceReplySegments
 
 internal data class ChatMessageDisplayItem(
     val node: MessageNode,
@@ -19,7 +23,7 @@ internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessa
     while (index < size) {
         val firstNode = this[index]
         val firstMessage = firstNode.currentMessage
-        if (!firstMessage.isToolOnlyAssistantMessage()) {
+        if (!firstMessage.hasAssistantToolStep()) {
             result += ChatMessageDisplayItem(
                 firstNode,
                 listOf(firstNode),
@@ -35,9 +39,10 @@ internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessa
         while (index < size) {
             val candidate = this[index]
             val message = candidate.currentMessage
-            if (message.modelId != firstMessage.modelId || !message.isToolOnlyAssistantMessage()) break
+            if (!message.canContinueToolTurn(firstMessage.modelId)) break
             continuationNodes += candidate
             index++
+            if (!message.hasAssistantToolStep()) break
         }
 
         if (continuationNodes.size == 1) {
@@ -48,25 +53,34 @@ internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessa
                 showGenerationSpeed = true,
             )
         } else {
+            val lastNode = continuationNodes.last()
+            val lastMessage = lastNode.currentMessage
             val messages = continuationNodes.map { it.currentMessage }
-            val combinedMessage = firstMessage.copy(
-                parts = messages.flatMap { it.parts },
+            val combinedMessage = lastMessage.copy(
+                parts = messages.flatMap { message ->
+                    message.parts.filterNot { part ->
+                        part is UIMessagePart.Text && part.text.isBlank()
+                    }
+                },
                 annotations = messages.flatMap { it.annotations }.distinct(),
-                finishedAt = messages.last().finishedAt,
-                translation = null,
+                createdAt = firstMessage.createdAt,
+                finishedAt = lastMessage.finishedAt,
                 usage = messages.aggregateUsage(),
             )
-            val displayNode = MessageNode(
+            val displayMessages = lastNode.messages.mapIndexed { msgIndex, message ->
+                if (msgIndex == lastNode.selectIndex) combinedMessage else message
+            }
+            val displayNode = lastNode.copy(
                 id = firstNode.id,
-                messages = listOf(combinedMessage),
-                selectIndex = 0,
+                messages = displayMessages,
                 isFavorite = continuationNodes.any { it.isFavorite },
             )
+            val hasFinalReply = !lastMessage.isToolOnlyAssistantMessage()
             result += ChatMessageDisplayItem(
                 displayNode,
                 continuationNodes,
-                showActions = false,
-                showGenerationSpeed = false,
+                showActions = hasFinalReply,
+                showGenerationSpeed = hasFinalReply,
             )
         }
     }
@@ -87,6 +101,24 @@ private fun List<UIMessage>.aggregateUsage(): TokenUsage? {
     )
 }
 
+private fun UIMessage.hasAssistantToolStep(): Boolean =
+    role == MessageRole.ASSISTANT &&
+        modelId != null &&
+        !isHeartbeatProactiveMessage() &&
+        voiceCallRecord() == null &&
+        parts.any { it is UIMessagePart.Tool }
+
+private fun UIMessage.canContinueToolTurn(expectedModelId: kotlin.uuid.Uuid?): Boolean =
+    role == MessageRole.ASSISTANT &&
+        modelId == expectedModelId &&
+        !isHeartbeatProactiveMessage() &&
+        voiceCallRecord() == null
+
+private fun UIMessage.isHeartbeatProactiveMessage(): Boolean =
+    parts.any { part ->
+        part is UIMessagePart.Text && part.metadata?.get("heartbeat_proactive") == JsonPrimitive(true)
+    }
+
 private fun UIMessage.isToolOnlyAssistantMessage(): Boolean =
     role == MessageRole.ASSISTANT &&
         modelId != null &&
@@ -98,3 +130,30 @@ private fun UIMessage.isToolOnlyAssistantMessage(): Boolean =
                 else -> false
             }
         }
+
+internal fun resolveGroupedNodeUpdate(
+    sourceNodes: List<MessageNode>,
+    updatedDisplayNode: MessageNode,
+): MessageNode {
+    if (sourceNodes.size <= 1) return updatedDisplayNode
+    val targetNode = sourceNodes.last()
+    if (updatedDisplayNode.messages.size <= targetNode.messages.size) {
+        return targetNode.copy(selectIndex = updatedDisplayNode.selectIndex)
+    }
+    val editedDisplayMessage = updatedDisplayNode.messages.last()
+    val editedSegments = editedDisplayMessage.chatVoiceReply()?.segments
+    val editedTargetMessage = if (editedSegments != null && targetNode.currentMessage.chatVoiceReply() != null) {
+        targetNode.currentMessage
+            .withEditedChatVoiceReplySegments(editedSegments)
+            .copy(id = editedDisplayMessage.id)
+    } else {
+        editedDisplayMessage
+    }
+    return targetNode.copy(
+        messages = targetNode.messages + editedTargetMessage,
+        selectIndex = updatedDisplayNode.selectIndex,
+    )
+}
+
+internal fun resolveGroupedFavoriteTarget(sourceNodes: List<MessageNode>): MessageNode =
+    sourceNodes.firstOrNull { it.isFavorite } ?: sourceNodes.last()

@@ -60,6 +60,20 @@ internal object AppDatabaseFactory {
                         )
                         """.trimIndent()
                     )
+                    db.execSQL(
+                        """
+                        CREATE VIRTUAL TABLE IF NOT EXISTS mcp_tool_fts USING fts5(
+                            tool_name_tokens,
+                            server_name,
+                            description,
+                            param_keys,
+                            document_id UNINDEXED,
+                            server_id UNINDEXED,
+                            tool_name UNINDEXED,
+                            tokenize = 'simple'
+                        )
+                        """.trimIndent()
+                    )
                 }
             })
             .openHelperFactory(SQLiteConfiguration.openHelperFactory(context))

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.voice.VoiceCallAudioTagFormat
 import me.rerere.rikkahub.data.voice.VoiceCallAudioTagMode
+import me.rerere.rikkahub.data.ai.prompts.buildChatVoiceReplyTagTailReminder
 import me.rerere.rikkahub.data.ai.prompts.buildVoiceCallRealtimeAudioTagPrompt
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT
 
@@ -55,6 +56,20 @@ internal fun buildVoiceCallRuntimeRequestPrompt(
     VoiceCallRuntimeState.INACTIVE -> null
     VoiceCallRuntimeState.ACTIVE,
     VoiceCallRuntimeState.ENDED -> buildVoiceCallRuntimeContext(state, includeConnectionEvent).systemPrompt
+}
+
+internal fun buildChatVoiceBarTagTailReminder(
+    requestMode: ChatRequestMode,
+    voiceCallRuntimeState: VoiceCallRuntimeState,
+    ttsVoiceDirectorGuidance: String?,
+): String? = if (
+    requestMode == ChatRequestMode.Normal &&
+    voiceCallRuntimeState != VoiceCallRuntimeState.ENDED &&
+    ttsVoiceDirectorGuidance != null
+) {
+    buildChatVoiceReplyTagTailReminder()
+} else {
+    null
 }
 
 internal fun buildVoiceCallRuntimeContext(

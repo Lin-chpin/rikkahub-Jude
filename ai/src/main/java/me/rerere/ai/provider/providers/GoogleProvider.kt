@@ -467,59 +467,7 @@ class GoogleProvider(
             })
         }
 
-        // Generation config
-        put("generationConfig", buildJsonObject {
-            if (params.temperature != null) put("temperature", params.temperature)
-            if (params.topP != null) put("topP", params.topP)
-            if (params.maxTokens != null) put("maxOutputTokens", params.maxTokens)
-            if (params.model.outputModalities.contains(Modality.IMAGE)) {
-                put("responseModalities", buildJsonArray {
-                    add(JsonPrimitive("TEXT"))
-                    add(JsonPrimitive("IMAGE"))
-                })
-            }
-            if (ModelAbility.REASONING in params.model.abilities + ModelRegistry.MODEL_ABILITIES.getData(params.model.modelId)) {
-                put("thinkingConfig", buildJsonObject {
-                    put("includeThoughts", true)
-
-                    val isGeminiPro =
-                        params.model.modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
-
-                    when (params.reasoningLevel) {
-                        ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
-
-                        ReasoningLevel.OFF -> {
-                            if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
-                                // Gemini 3.8 Flash rejects minimal; low is its lowest supported level.
-                                put("thinkingLevel", if (ModelRegistry.GEMINI_3_8_FLASH.match(params.model.modelId)) "low" else "minimal")
-                            } else if (!isGeminiPro) {
-                                put("thinkingBudget", 0)
-                                put("includeThoughts", false)
-                            }
-                        }
-
-                        else -> {
-                            if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
-                                when (params.reasoningLevel) {
-                                    ReasoningLevel.LOW -> put("thinkingLevel", "low")
-                                    ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
-                                    else -> put("thinkingLevel", "high") // HIGH, XHIGH
-                                }
-                            } else {
-                                put("thinkingBudget", params.reasoningLevel.budgetTokens)
-                            }
-                        }
-                    }
-                })
-            }
-        })
-
-        // Contents (user messages)
-        put(
-            "contents",
-            buildContents(messages)
-        )
-
+        // Keep static tool definitions and request configuration before growing chat history for prompt caching.
         // Tools
         if (params.tools.isNotEmpty()) {
             put("tools", buildJsonArray {
@@ -573,6 +521,53 @@ class GoogleProvider(
             })
         }
 
+        // Generation config
+        put("generationConfig", buildJsonObject {
+            if (params.temperature != null) put("temperature", params.temperature)
+            if (params.topP != null) put("topP", params.topP)
+            if (params.maxTokens != null) put("maxOutputTokens", params.maxTokens)
+            if (params.model.outputModalities.contains(Modality.IMAGE)) {
+                put("responseModalities", buildJsonArray {
+                    add(JsonPrimitive("TEXT"))
+                    add(JsonPrimitive("IMAGE"))
+                })
+            }
+            if (ModelAbility.REASONING in params.model.abilities + ModelRegistry.MODEL_ABILITIES.getData(params.model.modelId)) {
+                put("thinkingConfig", buildJsonObject {
+                    put("includeThoughts", true)
+
+                    val isGeminiPro =
+                        params.model.modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
+
+                    when (params.reasoningLevel) {
+                        ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+
+                        ReasoningLevel.OFF -> {
+                            if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
+                                // Gemini 3.8 Flash rejects minimal; low is its lowest supported level.
+                                put("thinkingLevel", if (ModelRegistry.GEMINI_3_8_FLASH.match(params.model.modelId)) "low" else "minimal")
+                            } else if (!isGeminiPro) {
+                                put("thinkingBudget", 0)
+                                put("includeThoughts", false)
+                            }
+                        }
+
+                        else -> {
+                            if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
+                                when (params.reasoningLevel) {
+                                    ReasoningLevel.LOW -> put("thinkingLevel", "low")
+                                    ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
+                                    else -> put("thinkingLevel", "high") // HIGH, XHIGH
+                                }
+                            } else {
+                                put("thinkingBudget", params.reasoningLevel.budgetTokens)
+                            }
+                        }
+                    }
+                })
+            }
+        })
+
         // Safety Settings
         putJsonArray("safetySettings") {
             safetyCategories.forEach { category ->
@@ -582,6 +577,12 @@ class GoogleProvider(
                 })
             }
         }
+
+        // Contents (user messages)
+        put(
+            "contents",
+            buildContents(messages)
+        )
     }.mergeCustomBody(params.customBody)
 
     private fun commonRoleToGoogleRole(role: MessageRole): String {
@@ -705,7 +706,7 @@ class GoogleProvider(
                         addUserMessage(message)
                     }
                 }
-        }
+        }.let { mergeAdjacentUserEntries(it, "parts") }
     }
 
     private fun JsonArrayBuilder.addModelMessage(message: UIMessage) {

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mode_folder_ungrouped">Ungrouped mode injections</string>
+    <string name="mode_folder_count_format">%1$d mode injections</string>
+    <string name="mode_folder_empty">No mode injections</string>
+    <string name="mode_folder_no_items_to_add">No ungrouped mode injections</string>
+    <string name="mode_folder_add_items">Add mode injections</string>
+    <string name="mode_folder_select_items_to_remove">Select mode injections to remove</string>
+    <string name="mode_folder_add_selected">Add %1$d mode injections to %2$s</string>
+    <string name="mode_folder_remove_selected">Move %1$d mode injections out of this folder</string>
+    <string name="mode_folder_delete_message">Delete “%1$s” and move its mode injections to Ungrouped?</string>
+</resources>

@@ -9,6 +9,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.LorebookFolder
+import me.rerere.rikkahub.data.model.ModeInjectionFolder
 import me.rerere.rikkahub.data.model.PromptInjection
 
 class PromptVM(
@@ -23,9 +24,12 @@ class PromptVM(
         }
     }
 
-    fun updateModeInjections(injections: List<PromptInjection.ModeInjection>) {
+    fun updateModeInjections(
+        injections: List<PromptInjection.ModeInjection>,
+        folders: List<ModeInjectionFolder>,
+    ) {
         viewModelScope.launch {
-            settingsStore.update { it.copy(modeInjections = injections) }
+            settingsStore.update { it.copy(modeInjections = injections, modeInjectionFolders = folders) }
         }
     }
 

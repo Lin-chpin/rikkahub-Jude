@@ -386,26 +386,27 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 }
             }
     }.let { messagesArray ->
-        if (!promptCaching) return@let messagesArray
-        insertMessagesCacheControl(messagesArray, promptCacheTtl)
+        val normalized = mergeAdjacentUserEntries(messagesArray, "content")
+        if (!promptCaching) return@let normalized
+        insertMessagesCacheControl(normalized, promptCacheTtl)
     }
 
     /**
-     * 在倒数第二条非 tool_result 的 user message 的最后一个 content block 上插入 cache_control
+     * 在倒数第二条非纯 tool_result 的 user message 的最后一个 content block 上插入 cache_control
      */
     private fun insertMessagesCacheControl(
         messages: JsonArray,
         promptCacheTtl: ClaudePromptCacheTtl
     ): JsonArray {
-        // 找出所有非 tool_result 的 user message 的索引
+        // 找出所有非纯 tool_result 的 user message 的索引
         val realUserIndices = messages.mapIndexedNotNull { index, msg ->
             val obj = msg.jsonObject
             if (obj["role"]?.jsonPrimitive?.contentOrNull == "user") {
                 val content = obj["content"]?.jsonArray
-                val isToolResult = content?.any {
+                val isToolResultOnly = content?.all {
                     it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "tool_result"
                 } == true
-                if (!isToolResult) index else null
+                if (!isToolResultOnly) index else null
             } else null
         }
 

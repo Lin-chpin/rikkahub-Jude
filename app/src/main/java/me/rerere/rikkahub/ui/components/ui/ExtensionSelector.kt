@@ -70,6 +70,13 @@ fun ExtensionSelector(
     } else {
         assistant.lorebookIds
     }
+    val saveModeInjectionIds: (Set<kotlin.uuid.Uuid>) -> Unit = { ids ->
+        if (useConversationInjections) {
+            onUpdateConversation(conversation.copy(modeInjectionIds = ids))
+        } else {
+            onUpdate(assistant.copy(modeInjectionIds = ids))
+        }
+    }
     val saveLorebookIds: (Set<kotlin.uuid.Uuid>) -> Unit = { ids ->
         if (useConversationInjections) {
             onUpdateConversation(conversation.copy(lorebookIds = ids))
@@ -155,17 +162,16 @@ fun ExtensionSelector(
                     if (settings.modeInjections.isNotEmpty()) {
                         ModeInjectionsContent(
                             modeInjections = settings.modeInjections,
+                            folders = settings.modeInjectionFolders,
                             selectedIds = selectedModeInjectionIds,
                             onToggle = { id, checked ->
-                                val newIds = if (checked) {
-                                    selectedModeInjectionIds + id
-                                } else {
-                                    selectedModeInjectionIds - id
-                                }
-                                if (useConversationInjections) {
-                                    onUpdateConversation(conversation.copy(modeInjectionIds = newIds))
-                                } else {
-                                    onUpdate(assistant.copy(modeInjectionIds = newIds))
+                                saveModeInjectionIds(
+                                    updateModeInjectionSelectionIds(selectedModeInjectionIds, setOf(id), checked)
+                                )
+                            },
+                            onSelectFolder = { ids ->
+                                if (ids.isNotEmpty()) {
+                                    saveModeInjectionIds(toggleFolderSelectionIds(selectedModeInjectionIds, ids))
                                 }
                             },
                             onManage = onNavigateToPrompts,
@@ -191,8 +197,9 @@ fun ExtensionSelector(
                                 )
                             },
                             onSelectFolder = { ids ->
-                                val updatedIds = updateLorebookSelectionIds(selectedLorebookIds, ids, checked = true)
-                                if (updatedIds != selectedLorebookIds) saveLorebookIds(updatedIds)
+                                if (ids.isNotEmpty()) {
+                                    saveLorebookIds(toggleFolderSelectionIds(selectedLorebookIds, ids))
+                                }
                             },
                             onManage = onNavigateToPrompts,
                         )
@@ -232,6 +239,21 @@ fun ExtensionSelector(
         }
     }
 }
+
+internal fun toggleFolderSelectionIds(
+    selectedIds: Set<kotlin.uuid.Uuid>,
+    folderItemIds: Set<kotlin.uuid.Uuid>,
+): Set<kotlin.uuid.Uuid> = if (selectedIds.containsAll(folderItemIds)) {
+    selectedIds - folderItemIds
+} else {
+    selectedIds + folderItemIds
+}
+
+internal fun updateModeInjectionSelectionIds(
+    selectedIds: Set<kotlin.uuid.Uuid>,
+    changedIds: Set<kotlin.uuid.Uuid>,
+    checked: Boolean,
+): Set<kotlin.uuid.Uuid> = if (checked) selectedIds + changedIds else selectedIds - changedIds
 
 internal fun updateLorebookSelectionIds(
     selectedIds: Set<kotlin.uuid.Uuid>,

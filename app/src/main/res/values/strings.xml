@@ -1338,7 +1338,6 @@
   <string name="liquid_glass_dialog">Dialog</string>
   <string name="liquid_glass_opacity_title">Glass tint opacity</string>
   <string name="message_token_usage_unavailable">API did not provide token usage</string>
-  <string name="message_cached_tokens_unreported">Cache usage not reported</string>
   <string name="message_duration_unavailable">Duration unavailable</string>
   <string name="liquid_glass_title">Liquid Glass</string>
   <string name="liquid_glass_settings_desc">Opacity, background blur</string>
@@ -1350,5 +1349,9 @@
   <string name="liquid_glass_preview_user">Adjust both sliders</string>
   <string name="gemini_relay_cache_optimization_title">Gemini relay cache optimization</string>
   <string name="gemini_relay_cache_optimization_desc">Experimental cache optimization for 4a. Turn it off immediately if it does not help.</string>
+  <string name="moments_refresh_ocr_not_configured_after_vision_failure">Direct image analysis failed for %1$d moments. No OCR model is configured, so those moments were left unprocessed. Configure an OCR model and try again.</string>
+  <string name="moments_refresh_ocr_not_configured_without_vision">The chat model cannot analyze images for %1$d moments. No OCR model is configured, so those moments were left unprocessed. Configure an OCR model and try again.</string>
+  <string name="moments_refresh_ocr_failed">OCR failed for %1$d moments. They can be retried.</string>
+  <string name="moments_refresh_ocr_failure_detail">OCR failure details: %1$s</string>
 </resources>
 

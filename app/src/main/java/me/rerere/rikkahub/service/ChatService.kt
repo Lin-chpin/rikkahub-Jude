@@ -1033,6 +1033,11 @@ class ChatService(
                         settings.elevenLabsVoiceDirectorPrompt,
                     ),
                 ).joinToString("\n\n") else null,
+                buildChatVoiceBarTagTailReminder(
+                    requestMode = requestMode,
+                    voiceCallRuntimeState = voiceCallRuntimeState,
+                    ttsVoiceDirectorGuidance = ttsVoiceDirectorGuidance,
+                ),
                 momentContextPrompt,
                 anonymousQuestionContextPrompt,
             ).joinToString("\n\n").takeIf { it.isNotBlank() }

@@ -443,4 +443,21 @@ class ChatVoiceReplyTest {
             splitVoiceCallAudioTaggingSegments("第一句。第二句！第三句？最后一句"),
         )
     }
+
+    @Test
+    fun deduplicatesSurroundingTextThatRepeatsVoiceReplyContent() {
+        val message = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("你好呀！今天过得怎么样？")),
+        )
+        val parsed = requireNotNull(parseChatVoiceReplyArguments(Json.parseToJsonElement(
+            """{"segments":[{"type":"voice","text":"[softly] 你好呀，今天过得怎么样？"}]}"""
+        )))
+
+        val materialized = message.withChatVoiceReply(parsed)
+
+        assertEquals(1, materialized.chatVoiceReply()?.segments?.size)
+        assertEquals(ChatVoiceReplySegmentType.VOICE, materialized.chatVoiceReply()?.segments?.single()?.type)
+        assertEquals("你好呀，今天过得怎么样？", materialized.toText())
+    }
 }

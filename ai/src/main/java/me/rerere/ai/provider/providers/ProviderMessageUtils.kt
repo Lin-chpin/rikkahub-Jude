@@ -1,5 +1,10 @@
 package me.rerere.ai.provider.providers
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
 
 /**
@@ -55,4 +60,36 @@ internal fun groupPartsByToolBoundary(parts: List<UIMessagePart>): List<PartGrou
     flushContent()
     flushTools()
     return groups
+}
+
+/**
+ * Combines consecutive `"user"` turns (for example, a trailing `functionResponse`/`tool_result`
+ * directly followed by the next user prompt) so providers maintain strict user/assistant alternation.
+ */
+internal fun mergeAdjacentUserEntries(entries: JsonArray, contentField: String): JsonArray {
+    if (entries.size < 2) return entries
+    val merged = mutableListOf<JsonElement>()
+    for (entry in entries) {
+        val current = entry as? JsonObject
+        val previous = merged.lastOrNull() as? JsonObject
+        val prevContent = previous?.get(contentField) as? JsonArray
+        val currContent = current?.get(contentField) as? JsonArray
+        val prevIsToolResultOnly = prevContent != null && prevContent.isNotEmpty() && prevContent.all { block ->
+            val obj = block as? JsonObject ?: return@all false
+            obj.containsKey("functionResponse") || obj["type"]?.jsonPrimitive?.contentOrNull == "tool_result"
+        }
+        if (
+            previous?.get("role")?.jsonPrimitive?.contentOrNull == "user" &&
+            current?.get("role")?.jsonPrimitive?.contentOrNull == "user" &&
+            prevIsToolResultOnly &&
+            currContent != null
+        ) {
+            merged[merged.lastIndex] = JsonObject(
+                previous + (contentField to JsonArray(prevContent + currContent))
+            )
+        } else {
+            merged.add(entry)
+        }
+    }
+    return JsonArray(merged)
 }

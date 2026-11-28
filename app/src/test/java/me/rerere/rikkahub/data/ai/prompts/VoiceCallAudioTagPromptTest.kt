@@ -69,4 +69,16 @@ class VoiceCallAudioTagPromptTest {
         assertTrue(guidance.contains("Every ElevenLabs audio tag must be written in English"))
         assertTrue(guidance.contains("Keep spoken dialogue in its natural language"))
     }
+
+    @Test
+    fun directorGuidanceAndTailReminderEncourageActiveExpressiveTags() {
+        val guidance = buildElevenLabsVoiceDirectorGuidance()
+        val tailReminder = buildChatVoiceReplyTagTailReminder()
+
+        assertFalse(guidance.contains("70% plain conversational delivery"))
+        assertTrue(guidance.contains("Do not leave spoken replies flat"))
+        assertTrue(tailReminder.contains("VOICE_REPLY_TAG_REMINDER"))
+        assertTrue(tailReminder.contains("type=voice"))
+        assertTrue(tailReminder.contains("prior turns omit historical tags"))
+    }
 }

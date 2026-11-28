@@ -18,6 +18,9 @@ import me.rerere.rikkahub.data.ai.gemini.GeminiOAuthLoginService
 import me.rerere.rikkahub.data.ai.openai.OpenAICodexAuthService
 import me.rerere.rikkahub.data.ai.transformers.AssistantTemplateLoader
 import me.rerere.rikkahub.data.ai.GenerationHandler
+import me.rerere.rikkahub.data.ai.tools.ToolCatalog
+import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
+import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.api.RikkaHubAPI
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -98,7 +101,11 @@ val dataSourceModule = module {
         MessageFtsManager(get())
     }
 
-    single { McpManager(settingsStore = get(), appScope = get(), filesManager = get()) }
+    single { ToolCatalog() }
+    single { ToolSearchIndex(get()) }
+    single { ToolUsageStatsStore(get()) }
+
+    single { McpManager(settingsStore = get(), appScope = get(), filesManager = get(), toolSearchIndex = get()) }
 
     single {
         BackupManager(
@@ -116,7 +123,10 @@ val dataSourceModule = module {
             json = get(),
             memoryRepo = get(),
             conversationRepo = get(),
-            aiLoggingManager = get()
+            aiLoggingManager = get(),
+            toolCatalog = get(),
+            toolSearchIndex = get(),
+            toolUsageStatsStore = get(),
         )
     }
 

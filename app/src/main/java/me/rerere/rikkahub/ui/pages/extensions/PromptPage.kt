@@ -82,6 +82,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.composables.icons.lucide.Folder
+import com.composables.icons.lucide.Lucide
 import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.R
@@ -92,6 +94,7 @@ import me.rerere.rikkahub.data.export.rememberImporter
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.LorebookFolder
+import me.rerere.rikkahub.data.model.ModeInjectionFolder
 import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.ExportDialog
@@ -155,6 +158,7 @@ fun PromptPage(vm: PromptVM = koinViewModel()) {
             when (page) {
                 0 -> ModeInjectionTab(
                     modeInjections = settings.modeInjections,
+                    folders = settings.modeInjectionFolders,
                     voiceDirectorPrompt = settings.elevenLabsVoiceDirectorPrompt,
                     onUpdate = vm::updateModeInjections,
                     onVoiceDirectorPromptUpdate = {
@@ -175,22 +179,40 @@ fun PromptPage(vm: PromptVM = koinViewModel()) {
 @Composable
 private fun ModeInjectionTab(
     modeInjections: List<PromptInjection.ModeInjection>,
+    folders: List<ModeInjectionFolder>,
     voiceDirectorPrompt: String,
-    onUpdate: (List<PromptInjection.ModeInjection>) -> Unit,
+    onUpdate: (List<PromptInjection.ModeInjection>, List<ModeInjectionFolder>) -> Unit,
     onVoiceDirectorPromptUpdate: (String) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(true) }
     val lazyListState = rememberLazyListState()
     val toaster = LocalToaster.current
     val orderedInjectionsState = remember(modeInjections) { mutableStateOf(modeInjections) }
-    val reorderPendingState = remember(modeInjections) { mutableStateOf(false) }
-    val currentModeInjections by rememberUpdatedState(orderedInjectionsState.value)
+    val orderedFoldersState = remember(folders) { mutableStateOf(folders) }
+    val currentInjections by rememberUpdatedState(orderedInjectionsState.value)
+    val currentFolders by rememberUpdatedState(orderedFoldersState.value)
     val currentOnUpdate = rememberUpdatedState(onUpdate)
+    val collapsedFolderIds = remember { mutableStateListOf<String>() }
+    var showFolderEditor by remember { mutableStateOf(false) }
+    var folderBeingEdited by remember { mutableStateOf<ModeInjectionFolder?>(null) }
+    var folderToDelete by remember { mutableStateOf<ModeInjectionFolder?>(null) }
+    var injectionToMove by remember { mutableStateOf<PromptInjection.ModeInjection?>(null) }
+    var injectionSelection by remember { mutableStateOf<ModeInjectionSelection?>(null) }
+    var selectedInjectionIds by remember { mutableStateOf(emptySet<String>()) }
+    val reorderPendingState = remember(modeInjections, folders) { mutableStateOf(false) }
     val commitReorder by rememberUpdatedState {
         if (reorderPendingState.value) {
-            currentOnUpdate.value(orderedInjectionsState.value)
+            currentOnUpdate.value(orderedInjectionsState.value, orderedFoldersState.value)
             reorderPendingState.value = false
         }
+    }
+    val updateInjections: (List<PromptInjection.ModeInjection>) -> Unit = { updated ->
+        orderedInjectionsState.value = updated
+        currentOnUpdate.value(updated, orderedFoldersState.value)
+    }
+    val updateFolders: (List<ModeInjectionFolder>) -> Unit = { updated ->
+        orderedFoldersState.value = updated
+        currentOnUpdate.value(orderedInjectionsState.value, updated)
     }
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
         reorderModeInjections(orderedInjectionsState.value, from, to)?.let {
@@ -198,6 +220,33 @@ private fun ModeInjectionTab(
             reorderPendingState.value = true
         }
     }
+    val selectableInjections = when (val selection = injectionSelection) {
+        null -> emptyList()
+        else -> if (selection.sourceFolderId == null) {
+            currentInjections.filter { injection -> currentFolders.none { it.id == injection.folderId } }
+        } else {
+            currentInjections.filter { it.folderId?.toString() == selection.sourceFolderId }
+        }
+    }
+    val activeSelection = injectionSelection
+    val isUngroupedSelectionSource = activeSelection != null && activeSelection.sourceFolderId == null
+    val eligibleInjectionIds = selectableInjections.mapTo(mutableSetOf()) { it.id.toString() }
+    val selectedEligibleInjectionIds = selectedInjectionIds intersect eligibleInjectionIds
+    val allSelectableInjectionsSelected = selectableInjections.isNotEmpty() &&
+        selectableInjections.all { it.id.toString() in selectedEligibleInjectionIds }
+    val toggleAllSelection = {
+        selectedInjectionIds = if (allSelectableInjectionsSelected) {
+            emptySet()
+        } else {
+            selectableInjections.mapTo(mutableSetOf()) { it.id.toString() }
+        }
+    }
+    val startInjectionSelection: (ModeInjectionFolder, String?) -> Unit = { folder, sourceFolderId ->
+        injectionSelection = ModeInjectionSelection(folder, sourceFolderId)
+        selectedInjectionIds = emptySet()
+        if (sourceFolderId != null) collapsedFolderIds.remove(sourceFolderId)
+    }
+    val currentOnUpdateState = rememberUpdatedState(updateInjections)
     val editState = useEditState<PromptInjection.ModeInjection> { edited ->
         val current = orderedInjectionsState.value
         val index = current.indexOfFirst { it.id == edited.id }
@@ -206,8 +255,7 @@ private fun ModeInjectionTab(
         } else {
             current + edited
         }
-        orderedInjectionsState.value = updated
-        currentOnUpdate.value(updated)
+        currentOnUpdateState.value(updated)
     }
     val importSuccessMsg = stringResource(R.string.export_import_success)
     val importFailedMsg = stringResource(R.string.export_import_failed)
@@ -220,7 +268,7 @@ private fun ModeInjectionTab(
         ),
     ) { result ->
         result.onSuccess { imported ->
-            onUpdate(currentModeInjections + imported)
+            updateInjections(currentInjections + imported)
             toaster.show(importSuccessMsg)
         }.onFailure { error ->
             toaster.show(importFailedMsg.format(error.message))
@@ -246,7 +294,7 @@ private fun ModeInjectionTab(
                     onSave = onVoiceDirectorPromptUpdate,
                 )
             }
-            if (orderedInjectionsState.value.isEmpty()) {
+            if (currentInjections.isEmpty() && currentFolders.isEmpty()) {
                 item {
                     Column(
                         modifier = Modifier
@@ -268,28 +316,104 @@ private fun ModeInjectionTab(
                     }
                 }
             } else {
-                items(orderedInjectionsState.value, key = { it.id }) { injection ->
-                    ReorderableItem(
-                        state = reorderableState,
-                        key = injection.id
-                    ) { isDragging ->
-                        ModeInjectionCard(
-                            injection = injection,
-                            modifier = Modifier
-                                .longPressDraggableHandle(onDragStopped = commitReorder)
-                                .graphicsLayer {
-                                    if (isDragging) {
-                                        scaleX = 1.05f
-                                        scaleY = 1.05f
-                                    }
-                                },
-                            onEdit = { editState.open(injection) },
-                            onDelete = {
-                                val updated = orderedInjectionsState.value - injection
-                                orderedInjectionsState.value = updated
-                                currentOnUpdate.value(updated)
+                val ungrouped = currentInjections.filter { injection -> currentFolders.none { it.id == injection.folderId } }
+                if (ungrouped.isNotEmpty()) {
+                    item(key = "mode-folder:ungrouped") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.mode_folder_ungrouped),
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isUngroupedSelectionSource) {
+                                TextButton(onClick = toggleAllSelection) {
+                                    Text(stringResource(if (allSelectableInjectionsSelected) R.string.prompt_page_clear_selection else R.string.prompt_page_select_all))
+                                }
                             }
+                        }
+                    }
+                    items(ungrouped, key = { it.id }) { injection ->
+                        ReorderableItem(state = reorderableState, key = injection.id) { isDragging ->
+                            ModeInjectionCard(
+                                injection = injection,
+                                modifier = Modifier.longPressDraggableHandle(onDragStopped = commitReorder).graphicsLayer {
+                                    if (isDragging) { scaleX = 1.03f; scaleY = 1.03f }
+                                },
+                                selectionChecked = if (isUngroupedSelectionSource) injection.id.toString() in selectedInjectionIds else null,
+                                onToggleSelection = if (isUngroupedSelectionSource) {
+                                    { selectedInjectionIds = if (injection.id.toString() in selectedInjectionIds) selectedInjectionIds - injection.id.toString() else selectedInjectionIds + injection.id.toString() }
+                                } else null,
+                                onEdit = { editState.open(injection) },
+                                onDelete = { updateInjections(currentInjections.filterNot { it.id == injection.id }) },
+                                onMove = { injectionToMove = injection },
+                            )
+                        }
+                    }
+                } else if (isUngroupedSelectionSource) {
+                    item(key = "mode-folder:ungrouped-empty") {
+                        Text(
+                            text = stringResource(R.string.mode_folder_no_items_to_add),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 8.dp),
                         )
+                    }
+                }
+                currentFolders.forEach { folder ->
+                    val folderInjections = currentInjections.filter { it.folderId == folder.id }
+                    val isSelectionSource = injectionSelection?.sourceFolderId == folder.id.toString()
+                    item(key = "mode-folder:${folder.id}") {
+                        ModeInjectionFolderHeader(
+                            folder = folder,
+                            count = folderInjections.size,
+                            expanded = folder.id.toString() !in collapsedFolderIds,
+                            isSelectionSource = isSelectionSource,
+                            allSelected = allSelectableInjectionsSelected,
+                            onToggle = {
+                                val id = folder.id.toString()
+                                if (id in collapsedFolderIds) collapsedFolderIds.remove(id)
+                                else collapsedFolderIds.add(id)
+                            },
+                            onAddInjections = { startInjectionSelection(folder, null) },
+                            onSelectAll = toggleAllSelection,
+                            onRemoveInjections = { startInjectionSelection(folder, folder.id.toString()) },
+                            onRename = {
+                                folderBeingEdited = folder
+                                showFolderEditor = true
+                            },
+                            onDelete = { folderToDelete = folder },
+                        )
+                    }
+                    if (folder.id.toString() !in collapsedFolderIds) {
+                        if (folderInjections.isEmpty()) {
+                            item(key = "mode-folder-empty:${folder.id}") {
+                                Text(
+                                    text = stringResource(R.string.mode_folder_empty),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 8.dp)
+                                )
+                            }
+                        } else {
+                            items(folderInjections, key = { it.id }) { injection ->
+                                ReorderableItem(state = reorderableState, key = injection.id) { isDragging ->
+                                    ModeInjectionCard(
+                                        injection = injection,
+                                        modifier = Modifier.longPressDraggableHandle(onDragStopped = commitReorder).graphicsLayer {
+                                            if (isDragging) { scaleX = 1.03f; scaleY = 1.03f }
+                                        },
+                                        selectionChecked = if (isSelectionSource) injection.id.toString() in selectedInjectionIds else null,
+                                        onToggleSelection = if (isSelectionSource) {
+                                            { selectedInjectionIds = if (injection.id.toString() in selectedInjectionIds) selectedInjectionIds - injection.id.toString() else selectedInjectionIds + injection.id.toString() }
+                                        } else null,
+                                        onEdit = { editState.open(injection) },
+                                        onDelete = { updateInjections(currentInjections.filterNot { it.id == injection.id }) },
+                                        onMove = { injectionToMove = injection },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -301,26 +425,124 @@ private fun ModeInjectionTab(
                 .align(Alignment.BottomCenter)
                 .offset(y = -ScreenOffset),
             leadingContent = {
-                IconButton(onClick = { importer.importFromFile() }) {
-                    Icon(HugeIcons.FileImport, null)
+                if (injectionSelection == null) {
+                    IconButton(onClick = { importer.importFromFile() }) {
+                        Icon(HugeIcons.FileImport, null)
+                    }
                 }
             },
         ) {
-            Button(onClick = { editState.open(PromptInjection.ModeInjection()) }) {
-                Row(
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(HugeIcons.Add01, null)
-                    AnimatedVisibility(expanded) {
-                        Row {
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(stringResource(R.string.prompt_page_add_mode_injection))
+            val selection = injectionSelection
+            if (selection == null) {
+                Button(onClick = {
+                    folderBeingEdited = null
+                    showFolderEditor = true
+                }) {
+                    Text(stringResource(R.string.prompt_page_add_folder))
+                }
+                Button(onClick = { editState.open(PromptInjection.ModeInjection()) }) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(HugeIcons.Add01, null)
+                        AnimatedVisibility(expanded) {
+                            Row {
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(stringResource(R.string.prompt_page_add_mode_injection))
+                            }
                         }
                     }
                 }
+            } else {
+                TextButton(onClick = {
+                    injectionSelection = null
+                    selectedInjectionIds = emptySet()
+                }) {
+                    Text(stringResource(R.string.prompt_page_cancel))
+                }
+                Button(
+                    onClick = {
+                        val destination = if (selection.sourceFolderId == null) selection.targetFolder.id else null
+                        updateInjections(assignModeInjectionsToFolder(currentInjections, selectedEligibleInjectionIds, destination))
+                        injectionSelection = null
+                        selectedInjectionIds = emptySet()
+                    },
+                    enabled = selectedEligibleInjectionIds.isNotEmpty(),
+                ) {
+                    Text(
+                        stringResource(
+                            if (selection.sourceFolderId == null) R.string.mode_folder_add_selected else R.string.mode_folder_remove_selected,
+                            selectedEligibleInjectionIds.size,
+                            currentFolders.firstOrNull { it.id == selection.targetFolder.id }?.name ?: selection.targetFolder.name,
+                        )
+                    )
+                }
             }
         }
+    }
+
+    if (showFolderEditor) {
+        ModeInjectionFolderDialog(
+            initialName = folderBeingEdited?.name.orEmpty(),
+            isEditing = folderBeingEdited != null,
+            onDismiss = { showFolderEditor = false },
+            onSave = { name ->
+                val current = folderBeingEdited
+                if (current == null) updateFolders(currentFolders + ModeInjectionFolder(name = name))
+                else updateFolders(currentFolders.map { if (it.id == current.id) it.copy(name = name) else it })
+                showFolderEditor = false
+            }
+        )
+    }
+
+    folderToDelete?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { folderToDelete = null },
+            title = { Text(stringResource(R.string.prompt_page_delete_folder)) },
+            text = { Text(stringResource(R.string.mode_folder_delete_message, folder.name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val updatedInjections = currentInjections.map { if (it.folderId == folder.id) it.copy(folderId = null) else it }
+                    val updatedFolders = currentFolders.filterNot { it.id == folder.id }
+                    orderedInjectionsState.value = updatedInjections
+                    orderedFoldersState.value = updatedFolders
+                    currentOnUpdate.value(updatedInjections, updatedFolders)
+                    if (injectionSelection?.targetFolder?.id == folder.id || injectionSelection?.sourceFolderId == folder.id.toString()) {
+                        injectionSelection = null
+                        selectedInjectionIds = emptySet()
+                    }
+                    folderToDelete = null
+                }) { Text(stringResource(R.string.prompt_page_delete)) }
+            },
+            dismissButton = { TextButton(onClick = { folderToDelete = null }) { Text(stringResource(R.string.prompt_page_cancel)) } }
+        )
+    }
+
+    injectionToMove?.let { injection ->
+        AlertDialog(
+            onDismissRequest = { injectionToMove = null },
+            title = { Text(stringResource(R.string.prompt_page_move_to_folder)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    TextButton(onClick = {
+                        updateInjections(currentInjections.map { if (it.id == injection.id) it.copy(folderId = null) else it })
+                        injectionToMove = null
+                    }) { Text(stringResource(R.string.mode_folder_ungrouped)) }
+                    currentFolders.forEach { folder ->
+                        TextButton(onClick = {
+                            updateInjections(currentInjections.map { if (it.id == injection.id) it.copy(folderId = folder.id) else it })
+                            injectionToMove = null
+                        }) { Text(folder.name) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { injectionToMove = null }) { Text(stringResource(R.string.prompt_page_cancel)) } }
+        )
     }
 
     if (editState.isEditing) {
@@ -339,8 +561,11 @@ private fun ModeInjectionTab(
 private fun ModeInjectionCard(
     injection: PromptInjection.ModeInjection,
     modifier: Modifier = Modifier,
+    selectionChecked: Boolean? = null,
+    onToggleSelection: (() -> Unit)? = null,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onMove: () -> Unit,
 ) {
     val swipeState = rememberSwipeToDismissBoxState()
     val scope = rememberCoroutineScope()
@@ -382,9 +607,15 @@ private fun ModeInjectionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (selectionChecked != null && onToggleSelection != null) {
+                    Checkbox(
+                        checked = selectionChecked,
+                        onCheckedChange = { onToggleSelection() },
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -411,6 +642,11 @@ private fun ModeInjectionCard(
                         }
                     }
                 }
+                if (selectionChecked == null) {
+                    IconButton(onClick = onMove) {
+                        Icon(Lucide.Folder, stringResource(R.string.prompt_page_move_to_folder))
+                    }
+                }
                 IconButton(onClick = { showExportDialog = true }) {
                     Icon(HugeIcons.Share03, stringResource(R.string.export_title))
                 }
@@ -427,6 +663,100 @@ private fun ModeInjectionCard(
             onDismiss = { showExportDialog = false }
         )
     }
+}
+
+@Composable
+private fun ModeInjectionFolderHeader(
+    folder: ModeInjectionFolder,
+    count: Int,
+    expanded: Boolean,
+    isSelectionSource: Boolean,
+    allSelected: Boolean,
+    onToggle: () -> Unit,
+    onAddInjections: () -> Unit,
+    onSelectAll: () -> Unit,
+    onRemoveInjections: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuExpanded by remember(folder.id) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        IconButton(onClick = onToggle) {
+            Icon(
+                HugeIcons.ArrowDown01,
+                contentDescription = stringResource(if (expanded) R.string.prompt_page_collapse else R.string.prompt_page_expand),
+                modifier = Modifier.graphicsLayer { rotationZ = if (expanded) 0f else -90f },
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(R.string.mode_folder_count_format, count), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (isSelectionSource && count > 0) {
+            TextButton(onClick = onSelectAll) {
+                Text(stringResource(if (allSelected) R.string.prompt_page_clear_selection else R.string.prompt_page_select_all))
+            }
+        }
+        IconButton(onClick = onAddInjections) {
+            Icon(HugeIcons.Add01, stringResource(R.string.mode_folder_add_items))
+        }
+        Box {
+            TextButton(onClick = { menuExpanded = true }) { Text(stringResource(R.string.prompt_page_edit)) }
+            androidx.compose.material3.DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(R.string.prompt_page_rename_folder)) },
+                    onClick = { menuExpanded = false; onRename() },
+                )
+                if (count > 0) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(stringResource(R.string.mode_folder_select_items_to_remove)) },
+                        onClick = { menuExpanded = false; onRemoveInjections() },
+                    )
+                }
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(R.string.prompt_page_delete_folder)) },
+                    onClick = { menuExpanded = false; onDelete() },
+                )
+            }
+        }
+    }
+}
+
+private data class ModeInjectionSelection(
+    val targetFolder: ModeInjectionFolder,
+    val sourceFolderId: String?,
+)
+
+@Composable
+private fun ModeInjectionFolderDialog(
+    initialName: String,
+    isEditing: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(if (isEditing) R.string.prompt_page_rename_folder else R.string.prompt_page_add_folder)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text(stringResource(R.string.prompt_page_folder_name)) },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { if (name.isNotBlank()) onSave(name.trim()) }, enabled = name.isNotBlank()) {
+                Text(stringResource(R.string.prompt_page_confirm))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.prompt_page_cancel)) } },
+    )
 }
 
 @Composable

@@ -123,12 +123,6 @@ fun MomentsOverlay(
     val context = LocalContext.current
 
     LaunchedEffect(vm, context) {
-        vm.visionModelSetupRequired.collect {
-            Toast.makeText(context, R.string.moments_vision_model_required, Toast.LENGTH_LONG).show()
-        }
-    }
-
-    LaunchedEffect(vm, context) {
         vm.refreshReports.collect { report ->
             Toast.makeText(context, report.toUserMessage(context), Toast.LENGTH_LONG).show()
         }
@@ -276,8 +270,17 @@ private fun MomentsRefreshReport.toUserMessage(context: Context): String {
         if (noVisibleCommentCount > 0) {
             add(context.getString(R.string.moments_refresh_no_visible_comment, noVisibleCommentCount))
         }
-        if (visionModelRequiredCount > 0) {
-            add(context.getString(R.string.moments_refresh_vision_model_required, visionModelRequiredCount))
+        if (ocrNotConfiguredAfterVisionFailureCount > 0) {
+            add(context.getString(R.string.moments_refresh_ocr_not_configured_after_vision_failure, ocrNotConfiguredAfterVisionFailureCount))
+        }
+        if (ocrNotConfiguredWithoutVisionCount > 0) {
+            add(context.getString(R.string.moments_refresh_ocr_not_configured_without_vision, ocrNotConfiguredWithoutVisionCount))
+        }
+        if (ocrFailedCount > 0) {
+            add(context.getString(R.string.moments_refresh_ocr_failed, ocrFailedCount))
+            ocrFailureDetails.forEach { detail ->
+                add(context.getString(R.string.moments_refresh_ocr_failure_detail, detail))
+            }
         }
     }
     return details.joinToString("；")

@@ -20,7 +20,7 @@ import org.junit.Test
 
 class RequestDiagnosticsCallbackTest {
     @Test
-    fun `messages move after tools only when explicitly requested`() {
+    fun `tools precede messages by default and can still be opted out`() {
         val api = ChatCompletionsAPI(OkHttpClient(), KeyRoulette.default())
         val provider = ProviderSetting.OpenAI()
         val messages = listOf(UIMessage.user("hello"))
@@ -30,18 +30,18 @@ class RequestDiagnosticsCallbackTest {
             customBody = listOf(CustomBody("vendor_option", JsonPrimitive(true))),
         )
 
-        val regular = api.buildChatCompletionRequest(messages, params, provider)
-        val optimized = api.buildChatCompletionRequest(
+        val defaultRequest = api.buildChatCompletionRequest(messages, params, provider)
+        val legacyOrder = api.buildChatCompletionRequest(
             messages,
-            params.copy(moveMessagesAfterTools = true),
+            params.copy(moveMessagesAfterTools = false),
             provider,
         )
 
-        assertTrue(regular.keys.indexOf("messages") < regular.keys.indexOf("tools"))
-        assertTrue(optimized.keys.indexOf("tools") < optimized.keys.indexOf("messages"))
-        assertTrue(optimized.keys.indexOf("messages") < optimized.keys.indexOf("vendor_option"))
-        assertEquals(JsonPrimitive(true), optimized["vendor_option"])
-        assertEquals(regular["messages"], optimized["messages"])
+        assertTrue(defaultRequest.keys.indexOf("tools") < defaultRequest.keys.indexOf("messages"))
+        assertTrue(defaultRequest.keys.indexOf("messages") < defaultRequest.keys.indexOf("vendor_option"))
+        assertTrue(legacyOrder.keys.indexOf("messages") < legacyOrder.keys.indexOf("tools"))
+        assertEquals(JsonPrimitive(true), defaultRequest["vendor_option"])
+        assertEquals(legacyOrder["messages"], defaultRequest["messages"])
     }
 
     @Test

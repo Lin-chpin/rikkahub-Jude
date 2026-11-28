@@ -1,10 +1,18 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import kotlinx.datetime.LocalDateTime
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.ChatVoiceReplySegment
+import me.rerere.ai.ui.ChatVoiceReplySegmentType
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
+import me.rerere.rikkahub.data.voice.withEditedChatVoiceReplySegments
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -60,21 +68,166 @@ class ChatToolContinuationGroupingTest {
     }
 
     @Test
-    fun `keeps final assistant text and different model steps as separate display items`() {
+    fun `merges consecutive tool steps with same-model final assistant answer into one display item`() {
+        val firstModel = Uuid.random()
+        val otherModel = Uuid.random()
+        val start = LocalDateTime(2026, 11, 25, 16, 0, 0)
+        val end = LocalDateTime(2026, 11, 25, 16, 0, 8)
+        val first = MessageNode.of(
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Text("   "), tool("call_a", "search_webcams", "result-a")),
+                modelId = firstModel,
+                createdAt = start,
+                usage = TokenUsage(promptTokens = 100, completionTokens = 20, cachedTokens = 80, cachedTokensReported = true),
+            )
+        )
+        val second = MessageNode.of(
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Text("Checking weather"), tool("call_b", "weather_at", "result-b")),
+                modelId = firstModel,
+                usage = TokenUsage(promptTokens = 150, completionTokens = 25, cachedTokens = 120, cachedTokensReported = true),
+            )
+        )
+        val answer = MessageNode.of(
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Text("Here is the result")),
+                modelId = firstModel,
+                finishedAt = end,
+                translation = "这是结果",
+                usage = TokenUsage(promptTokens = 200, completionTokens = 30, cachedTokens = 170, cachedTokensReported = true),
+            )
+        )
+        val subsequentReply = MessageNode.of(
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Text("Separate follow-up")),
+                modelId = firstModel,
+            )
+        )
+        val otherModelCall = MessageNode.of(toolMessage(otherModel, "call_c", "nearby"))
+
+        val display = listOf(first, second, answer, subsequentReply, otherModelCall).groupAssistantToolContinuations()
+
+        assertEquals(3, display.size)
+        assertEquals(listOf(first, second, answer), display[0].sourceNodes)
+        assertTrue(display[0].showActions)
+        assertTrue(display[0].showGenerationSpeed)
+        assertEquals(first.id, display[0].node.id)
+        assertEquals(answer.currentMessage.id, display[0].node.currentMessage.id)
+        assertEquals(start, display[0].node.currentMessage.createdAt)
+        assertEquals(end, display[0].node.currentMessage.finishedAt)
+        assertEquals("这是结果", display[0].node.currentMessage.translation)
+        assertEquals(450, display[0].node.currentMessage.usage?.promptTokens)
+        assertEquals(75, display[0].node.currentMessage.usage?.completionTokens)
+        assertEquals(370, display[0].node.currentMessage.usage?.cachedTokens)
+        assertEquals(true, display[0].node.currentMessage.usage?.cachedTokensReported)
+        assertEquals(
+            listOf("call_a", "call_b"),
+            display[0].node.currentMessage.getTools().map { it.toolCallId },
+        )
+        assertEquals(
+            listOf("Checking weather", "Here is the result"),
+            display[0].node.currentMessage.parts.filterIsInstance<UIMessagePart.Text>().map { it.text },
+        )
+        assertSame(subsequentReply, display[1].node)
+        assertSame(otherModelCall, display[2].node)
+    }
+
+    @Test
+    fun `does not merge tool steps across different models`() {
         val firstModel = Uuid.random()
         val otherModel = Uuid.random()
         val first = MessageNode.of(toolMessage(firstModel, "call_a", "search_webcams"))
-        val second = MessageNode.of(toolMessage(firstModel, "call_b", "weather_at"))
-        val answer = MessageNode.of(UIMessage.assistant("Here is the result"))
-        val otherModelCall = MessageNode.of(toolMessage(otherModel, "call_c", "nearby"))
+        val otherAnswer = MessageNode.of(
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Text("Other model answer")),
+                modelId = otherModel,
+            )
+        )
 
-        val display = listOf(first, second, answer, otherModelCall).groupAssistantToolContinuations()
+        val display = listOf(first, otherAnswer).groupAssistantToolContinuations()
 
-        assertEquals(3, display.size)
-        assertEquals(listOf(first, second), display[0].sourceNodes)
-        assertTrue(display[1].showActions)
-        assertSame(answer, display[1].node)
-        assertSame(otherModelCall, display[2].node)
+        assertEquals(2, display.size)
+        assertSame(first, display[0].node)
+        assertSame(otherAnswer, display[1].node)
+    }
+
+    @Test
+    fun `grouped voice reply edit does not duplicate prior tool parts and favorite targets existing node`() {
+        val modelId = Uuid.random()
+        val first = MessageNode.of(toolMessage(modelId, "call_a", "search_webcams"))
+        val voiceReplyMessage = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Text("Original spoken"),
+                UIMessagePart.Tool(
+                    toolCallId = "call_tts",
+                    toolName = CHAT_VOICE_REPLY_TOOL_NAME,
+                    input = """{"segments":[{"type":"voice","text":"Original spoken"}]}""",
+                ),
+            ),
+            annotations = listOf(
+                UIMessageAnnotation.ChatVoiceReply(
+                    segments = listOf(ChatVoiceReplySegment(ChatVoiceReplySegmentType.VOICE, "Original spoken"))
+                )
+            ),
+            modelId = modelId,
+        )
+        val last = MessageNode.of(voiceReplyMessage).copy(isFavorite = true)
+
+        val display = listOf(first, last).groupAssistantToolContinuations().single()
+        val editedDisplayMsg = display.node.currentMessage
+            .withEditedChatVoiceReplySegments(
+                listOf(ChatVoiceReplySegment(ChatVoiceReplySegmentType.TEXT, "Edited reply"))
+            )
+            .copy(id = Uuid.random())
+        val updatedDisplayNode = display.node.copy(
+            messages = display.node.messages + editedDisplayMsg,
+            selectIndex = display.node.messages.size,
+        )
+
+        val resolvedUpdate = resolveGroupedNodeUpdate(display.sourceNodes, updatedDisplayNode)
+        assertEquals(last.id, resolvedUpdate.id)
+        assertEquals(2, resolvedUpdate.messages.size)
+        assertEquals(1, resolvedUpdate.selectIndex)
+        assertEquals(listOf("call_tts"), resolvedUpdate.currentMessage.getTools().map { it.toolCallId })
+        assertEquals(
+            listOf("Edited reply"),
+            resolvedUpdate.currentMessage.parts.filterIsInstance<UIMessagePart.Text>().map { it.text },
+        )
+
+        assertEquals(last.id, resolveGroupedFavoriteTarget(display.sourceNodes).id)
+        assertEquals(last.id, resolveGroupedFavoriteTarget(listOf(first, last.copy(isFavorite = false))).id)
+    }
+
+    @Test
+    fun `keeps heartbeat proactive message after tool continuation in a separate bubble`() {
+        val modelId = Uuid.random()
+        val toolStep = MessageNode.of(toolMessage(modelId, "call_a", "search_webcams"))
+        val heartbeat = MessageNode.of(
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    UIMessagePart.Text(
+                        "Proactive check-in",
+                        metadata = buildJsonObject { put("heartbeat_proactive", true) },
+                    ),
+                ),
+                modelId = modelId,
+            ),
+        )
+
+        val display = listOf(toolStep, heartbeat).groupAssistantToolContinuations()
+
+        assertEquals(2, display.size)
+        assertEquals(listOf(toolStep), display[0].sourceNodes)
+        assertSame(toolStep, display[0].node)
+        assertEquals(listOf(heartbeat), display[1].sourceNodes)
+        assertSame(heartbeat, display[1].node)
     }
 
     private fun tool(callId: String, name: String, result: String) = UIMessagePart.Tool(

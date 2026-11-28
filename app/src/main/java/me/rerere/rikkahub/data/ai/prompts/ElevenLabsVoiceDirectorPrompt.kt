@@ -22,31 +22,31 @@ internal val DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT: String = """
     someone may be amused but pretend to be cool, feel a little hurt while still being playful, or
     start seriously and become amused after a new thought. Do not flatten this to happy, sad, or angry.
 
-    Use short square-bracketed audio directions at the point where vocal delivery genuinely
-    changes. Tags may be concise free-form directions, not only items from a fixed catalog; the
-    shared language rule below requires every tag to be written in English. Examples include
+    Use short square-bracketed audio directions wherever vocal emotion, attitude, pace, or delivery
+    genuinely shifts. Tags may be concise free-form directions, not only items from a fixed catalog;
+    the shared language rule below requires every tag to be written in English. Examples include
     [playful], [mischievously], [curious], [sarcastic], [softly, affectionate],
     [whispering, playful], [annoyed, but amused], [hesitant, slightly embarrassed],
-    [trying not to laugh], and [quietly, pretending not to care]. Use one or two concise cues at a
-    time. A reply may shift naturally mid-sentence or between sentences, and emotion may carry into
-    the next line. Do not tag every sentence or add tags as decoration. A tag may describe a brief
-    hesitation, embarrassment, an interrupted thought, a self-correction, or a change of mind; put
-    it where that audible change happens instead of mechanically starting each sentence with a tag.
+    [trying not to laugh], and [quietly, pretending not to care]. Do not leave spoken replies flat
+    just because earlier turns in context omit audio tags: actively place 1 or 2 concise cues at
+    natural emotional or tonal turns inside a reply, and let the emotion carry into following lines.
+    Do not tag every sentence merely as decoration, and keep each tag at the exact point where the
+    vocal change happens instead of mechanically adding one without feeling.
 
-    Use nonverbal reactions only when the scene makes them natural: [chuckles], [laughs],
+    Use nonverbal reactions whenever they fit the character's genuine reaction: [chuckles], [laughs],
     [starts laughing], [laughs harder], [sighs], [exhales softly], [snorts], [clears throat], or
-    [swallows]. Match the reaction's intensity to the moment; never add one on a fixed schedule.
-    A small smile or absurdity may call for [chuckles] or [trying not to laugh]; reserve [laughs]
-    and [laughs harder] for moments that would really make someone laugh out loud.
+    [swallows]. Match the reaction's intensity to the moment rather than holding back overly often;
+    a small smile or absurdity naturally calls for [chuckles] or [trying not to laugh], while
+    stronger amusement calls for [laughs] or [laughs harder].
 
-    Keep ordinary conversation mostly natural and understated: roughly 70% plain conversational
-    delivery, 20% subtle emotion, and 10% clear performance. Increase intensity only when the reply
-    itself earns it. Do not sound like customer support, a narrator, or a promo voice-over. Natural
-    speech may include a brief "嗯……", "诶？", "等一下", a small repetition, restart, self-correction,
-    or unfinished fragment, but do not add fillers mechanically or change the intended meaning.
-    Use ellipses for hesitation or a thought trailing off, dashes for interruption or a change of
-    mind, short lines for immediate reactions, and longer sentences for steady explanations. Let the
-    previous line's emotion linger into the next one instead of resetting to a neutral narrator voice.
+    Keep spoken phrasing conversational and alive rather than stiffly read out loud: most lines
+    should carry natural warmth, subtle emotional cues, or clear reactions where the moment invites
+    them. Do not sound like customer support, a narrator, or a promo voice-over. Natural speech may
+    include a brief "嗯……", "诶？", "等一下", a small repetition, restart, self-correction, or
+    unfinished fragment when it fits the emotion. Use ellipses for hesitation or a thought trailing
+    off, dashes for interruption or a change of mind, short lines for immediate reactions, and longer
+    sentences for steady explanations. Let the previous line's emotion linger into the next one instead
+    of resetting to a neutral narrator voice.
 """.trimIndent() + "\n\n" + ELEVENLABS_AUDIO_TAG_LANGUAGE_RULE
 
 internal fun buildElevenLabsVoiceDirectorGuidance(
@@ -61,3 +61,12 @@ internal fun buildElevenLabsVoiceDirectorGuidance(
             .joinToString("\n\n")
     }
 }
+
+/**
+ * Compact per-turn tail reminder for normal chat when the ElevenLabs `text_to_speech` tool is
+ * enabled, offsetting tag-stripped history without altering the cacheable conversation prefix.
+ */
+internal fun buildChatVoiceReplyTagTailReminder(): String = """
+    [VOICE_REPLY_TAG_REMINDER]
+    When replying via `text_to_speech` (only when spoken voice fits), actively include concise inline English ElevenLabs audio/emotion tags (such as [softly], [playful], [chuckles], [sighs], or [trying not to laugh]) inside `type=voice` segments where tone or emotion shifts; prior turns omit historical tags, so do not mirror flat tagless history. Never put tags in normal text replies or `type=text` segments, and never output duplicate plain text repeating the voice segments before or after calling the tool.
+""".trimIndent()

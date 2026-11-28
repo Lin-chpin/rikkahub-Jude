@@ -4,8 +4,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.TextGenerationParams
@@ -14,6 +18,7 @@ import me.rerere.ai.ui.UIMessagePart
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GoogleProviderReasoningTest {
@@ -117,5 +122,40 @@ class GoogleProviderReasoningTest {
             olderModelBody.getValue("generationConfig").jsonObject
                 .getValue("thinkingConfig").jsonObject.getValue("thinkingLevel").jsonPrimitive.content,
         )
+    }
+
+    @Test
+    fun `request body places static system tools and config before contents`() {
+        val provider = GoogleProvider(OkHttpClient())
+        val body = provider.buildCompletionRequestBody(
+            messages = listOf(
+                UIMessage(role = MessageRole.SYSTEM, parts = listOf(UIMessagePart.Text("base prompt"))),
+                UIMessage.user("hello"),
+            ),
+            params = TextGenerationParams(
+                model = Model(modelId = "gemini-3.8-flash"),
+                tools = listOf(Tool(name = "lookup", description = "lookup", execute = { emptyList() })),
+                customBody = listOf(CustomBody("vendor_option", JsonPrimitive(true))),
+            ),
+        )
+
+        val keys = body.keys.toList()
+        assertTrue(keys.indexOf("systemInstruction") < keys.indexOf("tools"))
+        assertTrue(keys.indexOf("tools") < keys.indexOf("generationConfig"))
+        assertTrue(keys.indexOf("generationConfig") < keys.indexOf("safetySettings"))
+        assertTrue(keys.indexOf("safetySettings") < keys.indexOf("contents"))
+        assertTrue(keys.indexOf("contents") < keys.indexOf("vendor_option"))
+
+        val builtInBody = provider.buildCompletionRequestBody(
+            messages = listOf(
+                UIMessage(role = MessageRole.SYSTEM, parts = listOf(UIMessagePart.Text("base prompt"))),
+                UIMessage.user("hello"),
+            ),
+            params = TextGenerationParams(
+                model = Model(modelId = "gemini-3.8-flash", tools = setOf(BuiltInTools.Search)),
+            ),
+        )
+        val builtInKeys = builtInBody.keys.toList()
+        assertTrue(builtInKeys.indexOf("tools") < builtInKeys.indexOf("contents"))
     }
 }

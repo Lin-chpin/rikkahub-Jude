@@ -681,9 +681,10 @@ fun VoiceCallOverlay(
                 "按键 ASR结束 status=" + result.status +
                     ", chars=" + result.transcript.length + ", completed=" + (completed != null)
             )
-            if (result.status != me.rerere.asr.ASRStatus.Error && sendCapturedText(result.transcript)) {
+            val transcript = callAsr.normalizeFinalizedTranscript(result.transcript)
+            if (result.status != me.rerere.asr.ASRStatus.Error && sendCapturedText(transcript)) {
                 keyboardInput = ""
-                submittedKeyboardInput = result.transcript.trim()
+                submittedKeyboardInput = transcript.trim()
             }
             submittingCallAsr = false
         }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -37,6 +38,7 @@ import me.rerere.rikkahub.data.ai.ToolExecutionException
 import me.rerere.rikkahub.data.ai.mcp.transport.StreamableHttpError
 import me.rerere.rikkahub.data.ai.mcp.transport.SseClientTransport
 import me.rerere.rikkahub.data.ai.mcp.transport.StreamableHttpClientTransport
+import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
@@ -105,6 +107,7 @@ class McpManager(
     private val settingsStore: SettingsStore,
     private val appScope: AppScope,
     private val filesManager: FilesManager,
+    private val toolSearchIndex: ToolSearchIndex,
 ) {
     private val httpClientProvider = McpHttpClientProvider {
         val okHttpClient = OkHttpClient.Builder()
@@ -138,7 +141,10 @@ class McpManager(
         appScope.launch {
             settingsStore.settingsFlow
                 .map { settings -> settings.mcpServers }
+                .distinctUntilChanged()
                 .collect { mcpServerConfigs ->
+                    runCatching { toolSearchIndex.rebuild(mcpServerConfigs) }
+                        .onFailure { Log.w(TAG, "tool index rebuild failed", it) }
                     runCatching {
                         val newConfigs = mcpServerConfigs.filter { it.commonOptions.enable }
                         val currentConfigs = clients.keys.toList()
@@ -370,6 +376,7 @@ class McpManager(
             )
         }
 
+        toolSearchIndex.rebuild(settingsStore.settingsFlow.value.mcpServers)
         setStatus(config = config, status = McpStatus.Connected)
     }
 

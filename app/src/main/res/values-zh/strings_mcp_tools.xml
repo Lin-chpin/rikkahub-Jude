@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_mcp_tool_loading_policy">MCP 工具加载策略</string>
+    <string name="setting_mcp_tool_loading_policy_desc">自动模式会为小型目录保留全部参数，并按需加载较大的 MCP 工具目录。</string>
+    <string name="setting_mcp_tool_loading_auto">自动</string>
+    <string name="setting_mcp_tool_loading_full">完整</string>
+    <string name="setting_mcp_tool_loading_on_demand">按需</string>
+    <string name="setting_mcp_usage_guide">使用指引</string>
+    <string name="setting_mcp_usage_guide_desc">此服务器的工具可用时，指引会加入动态系统提示词。</string>
+    <string name="setting_mcp_usage_guide_placeholder">推荐调用顺序、身份验证说明或参数注意事项</string>
+    <string name="setting_mcp_tool_pinned">常驻此工具</string>
+    <string name="setting_mcp_tool_pinned_desc">置顶后，此工具的完整参数会出现在每次普通聊天请求中。</string>
+</resources>

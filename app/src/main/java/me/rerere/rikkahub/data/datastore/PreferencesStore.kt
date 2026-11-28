@@ -44,6 +44,7 @@ import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.LorebookFolder
+import me.rerere.rikkahub.data.model.ModeInjectionFolder
 import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.data.model.Tag
@@ -134,6 +135,7 @@ class SettingsStore(
 
         // MCP
         val MCP_SERVERS = stringPreferencesKey("mcp_servers")
+        val MCP_TOOL_LOADING_POLICY = stringPreferencesKey("mcp_tool_loading_policy")
 
         // WebDAV
         val WEBDAV_CONFIG = stringPreferencesKey("webdav_config")
@@ -149,8 +151,10 @@ class SettingsStore(
         val ASR_PROVIDERS = stringPreferencesKey("asr_providers")
         val SELECTED_ASR_PROVIDER = stringPreferencesKey("selected_asr_provider")
 
+        val ASR_CUSTOM_VOCABULARY = stringPreferencesKey("asr_custom_vocabulary")
         // 提示词注入
         val MODE_INJECTIONS = stringPreferencesKey("mode_injections")
+        val MODE_INJECTION_FOLDERS = stringPreferencesKey("mode_injection_folders")
         val LOREBOOKS = stringPreferencesKey("lorebooks")
         val LOREBOOK_FOLDERS = stringPreferencesKey("lorebook_folders")
         val QUICK_MESSAGES = stringPreferencesKey("quick_messages")
@@ -243,6 +247,9 @@ class SettingsStore(
                 mcpServers = preferences[MCP_SERVERS]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
+                mcpToolLoadingPolicy = preferences[MCP_TOOL_LOADING_POLICY]
+                    ?.let { stored -> McpToolLoadingPolicy.entries.firstOrNull { it.name == stored } }
+                    ?: McpToolLoadingPolicy.AUTO,
                 webDavConfig = preferences[WEBDAV_CONFIG]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: WebDavConfig(),
@@ -258,7 +265,11 @@ class SettingsStore(
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
                 selectedASRProviderId = preferences[SELECTED_ASR_PROVIDER]?.let { Uuid.parse(it) },
+                asrCustomVocabulary = preferences[ASR_CUSTOM_VOCABULARY] ?: "",
                 modeInjections = preferences[MODE_INJECTIONS]?.let {
+                    JsonInstant.decodeFromString(it)
+                } ?: emptyList(),
+                modeInjectionFolders = preferences[MODE_INJECTION_FOLDERS]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
                 lorebooks = preferences[LOREBOOKS]?.let {
@@ -321,6 +332,8 @@ class SettingsStore(
             val validMcpServerIds = settings.mcpServers.map { it.id }.toSet()
             val validModeInjectionIds = settings.modeInjections.map { it.id }.toSet()
             val validLorebookIds = settings.lorebooks.map { it.id }.toSet()
+            val modeInjectionFolders = settings.modeInjectionFolders.distinctBy { it.id }
+            val validModeInjectionFolderIds = modeInjectionFolders.map { it.id }.toSet()
             val lorebookFolders = settings.lorebookFolders.distinctBy { it.id }
             val validLorebookFolderIds = lorebookFolders.map { it.id }.toSet()
             val validQuickMessageIds = settings.quickMessages.map { it.id }.toSet()
@@ -369,7 +382,10 @@ class SettingsStore(
                 favoriteModels = settings.favoriteModels.filter { uuid ->
                     settings.providers.flatMap { it.models }.any { it.id == uuid }
                 },
-                modeInjections = settings.modeInjections.distinctBy { it.id },
+                modeInjections = settings.modeInjections.distinctBy { it.id }.map { injection ->
+                    injection.copy(folderId = injection.folderId?.takeIf { it in validModeInjectionFolderIds })
+                },
+                modeInjectionFolders = modeInjectionFolders,
                 lorebooks = settings.lorebooks.distinctBy { it.id }.map { book ->
                     book.copy(folderId = book.folderId?.takeIf { it in validLorebookFolderIds })
                 },
@@ -550,6 +566,7 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         )
 
         preferences[SettingsStore.MCP_SERVERS] = JsonInstant.encodeToString(settings.mcpServers)
+        preferences[SettingsStore.MCP_TOOL_LOADING_POLICY] = settings.mcpToolLoadingPolicy.name
         preferences[SettingsStore.WEBDAV_CONFIG] = JsonInstant.encodeToString(settings.webDavConfig)
         preferences[SettingsStore.S3_CONFIG] = JsonInstant.encodeToString(settings.s3Config)
         preferences[SettingsStore.TTS_PROVIDERS] = JsonInstant.encodeToString(settings.ttsProviders)
@@ -560,7 +577,9 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         settings.selectedASRProviderId?.let {
             preferences[SettingsStore.SELECTED_ASR_PROVIDER] = it.toString()
         } ?: preferences.remove(SettingsStore.SELECTED_ASR_PROVIDER)
+        preferences[SettingsStore.ASR_CUSTOM_VOCABULARY] = settings.asrCustomVocabulary
         preferences[SettingsStore.MODE_INJECTIONS] = JsonInstant.encodeToString(settings.modeInjections)
+        preferences[SettingsStore.MODE_INJECTION_FOLDERS] = JsonInstant.encodeToString(settings.modeInjectionFolders)
         preferences[SettingsStore.LOREBOOKS] = JsonInstant.encodeToString(settings.lorebooks)
         preferences[SettingsStore.LOREBOOK_FOLDERS] = JsonInstant.encodeToString(settings.lorebookFolders)
         preferences[SettingsStore.QUICK_MESSAGES] = JsonInstant.encodeToString(settings.quickMessages)
@@ -569,6 +588,13 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.USAGE_REMINDER_CONFIG] = JsonInstant.encodeToString(settings.usageReminderConfig)
         preferences[SettingsStore.USAGE_REMINDER_STATE] = JsonInstant.encodeToString(settings.usageReminderState)
         preferences[SettingsStore.SPONSOR_ALERT_DISMISSED_AT] = settings.sponsorAlertDismissedAt
+}
+
+@Serializable
+enum class McpToolLoadingPolicy {
+    AUTO,
+    ALWAYS_FULL,
+    ALWAYS_ON_DEMAND,
 }
 
 @Serializable
@@ -617,13 +643,16 @@ data class Settings(
     val searchCommonOptions: SearchCommonOptions = SearchCommonOptions(),
     val searchServiceSelected: Int = 0,
     val mcpServers: List<McpServerConfig> = emptyList(),
+    val mcpToolLoadingPolicy: McpToolLoadingPolicy = McpToolLoadingPolicy.AUTO,
     val webDavConfig: WebDavConfig = WebDavConfig(),
     val s3Config: S3Config = S3Config(),
     val ttsProviders: List<TTSProviderSetting> = DEFAULT_TTS_PROVIDERS,
     val selectedTTSProviderId: Uuid = DEFAULT_SYSTEM_TTS_ID,
     val asrProviders: List<ASRProviderSetting> = emptyList(),
     val selectedASRProviderId: Uuid? = null,
+    val asrCustomVocabulary: String = "",
     val modeInjections: List<PromptInjection.ModeInjection> = DEFAULT_MODE_INJECTIONS,
+    val modeInjectionFolders: List<ModeInjectionFolder> = emptyList(),
     val lorebooks: List<Lorebook> = emptyList(),
     val lorebookFolders: List<LorebookFolder> = emptyList(),
     val quickMessages: List<QuickMessage> = emptyList(),
