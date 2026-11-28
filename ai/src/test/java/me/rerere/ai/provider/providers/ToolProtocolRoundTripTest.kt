@@ -195,6 +195,52 @@ class ToolProtocolRoundTripTest {
         }
     }
 
+    @Test
+    fun `Google and Claude merge trailing tool result with following user turn`() = runBlocking {
+        val toolOnlyTurn = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Tool(
+                    toolCallId = "voice_1",
+                    toolName = "text_to_speech",
+                    input = """{"segments":[{"type":"voice","text":"你好"}]}""",
+                    output = listOf(UIMessagePart.Text("accepted")),
+                    metadata = buildJsonObject { put("google_function_call_id", "fc_1") },
+                ),
+            ),
+        )
+        val conversation = listOf(
+            UIMessage.user("first"),
+            toolOnlyTurn,
+            UIMessage.user("second"),
+            UIMessage.assistant("reply"),
+            UIMessage.user("third"),
+        )
+
+        val googleContents = GoogleProvider(OkHttpClient())
+            .buildCompletionRequestBody(conversation, params)
+            .getValue("contents").jsonArray
+        assertEquals(listOf("user", "model", "user", "model", "user"), googleContents.map {
+            it.jsonObject.getValue("role").jsonPrimitive.content
+        })
+        val googleMergedParts = googleContents[2].jsonObject.getValue("parts").jsonArray
+        assertEquals(2, googleMergedParts.size)
+        assertTrue(googleMergedParts[0].jsonObject.containsKey("functionResponse"))
+        assertEquals("second", googleMergedParts[1].jsonObject.getValue("text").jsonPrimitive.content)
+
+        val claudeMessages = ClaudeProvider(OkHttpClient(), null)
+            .buildMessageRequest(ProviderSetting.Claude(apiKey = "test", promptCaching = true), conversation, params)
+            .getValue("messages").jsonArray
+        assertEquals(listOf("user", "assistant", "user", "assistant", "user"), claudeMessages.map {
+            it.jsonObject.getValue("role").jsonPrimitive.content
+        })
+        val claudeMergedBlocks = claudeMessages[2].jsonObject.getValue("content").jsonArray
+        assertEquals(2, claudeMergedBlocks.size)
+        assertEquals("tool_result", claudeMergedBlocks[0].jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals("second", claudeMergedBlocks[1].jsonObject.getValue("text").jsonPrimitive.content)
+        assertTrue(claudeMergedBlocks[1].jsonObject.containsKey("cache_control"))
+    }
+
     private suspend fun collect(flow: Flow<MessageChunk>): UIMessage = withTimeout(5000) {
         var message = UIMessage(role = MessageRole.ASSISTANT, parts = emptyList())
         flow.collect { message += it }

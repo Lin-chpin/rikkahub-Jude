@@ -1,0 +1,4 @@
+<resources>
+    <string name="asr_custom_vocabulary_title">&#x81EA;&#x5B9A;&#x4E49;&#x8BCD;&#x6C47;</string>
+    <string name="asr_custom_vocabulary_hint">&#x6BCF;&#x884C;&#x683C;&#x5F0F;&#xFF1A;wrong1,wrong2=correct</string>
+</resources>

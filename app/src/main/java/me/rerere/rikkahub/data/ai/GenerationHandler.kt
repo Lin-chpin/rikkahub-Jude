@@ -47,6 +47,10 @@ import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
 import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
+import me.rerere.rikkahub.data.ai.tools.DynamicToolSession
+import me.rerere.rikkahub.data.ai.tools.ToolCatalog
+import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
+import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
 import me.rerere.rikkahub.data.ai.gemini.withGeminiSubscriptionCompressedSummary
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -80,6 +84,9 @@ class GenerationHandler(
     private val memoryRepo: MemoryRepository,
     private val conversationRepo: ConversationRepository,
     private val aiLoggingManager: AILoggingManager,
+    private val toolCatalog: ToolCatalog,
+    private val toolSearchIndex: ToolSearchIndex,
+    private val toolUsageStatsStore: ToolUsageStatsStore,
 ) {
     private val requestContextDiagnostics = RequestContextDiagnostics()
 
@@ -122,35 +129,43 @@ class GenerationHandler(
 
         var messages: List<UIMessage> = messages
         var startNewAssistantMessagePending = startNewAssistantMessage
+        val memoryTools = if (assistant.enableMemory) {
+            val memoryScope = MemoryScope.assistant(assistant.id)
+            buildMemoryTools(
+                json = json,
+                onCreation = { content -> memoryRepo.addMemory(memoryScope, content) },
+                onUpdate = { id, content -> memoryRepo.updateMemory(memoryScope, id, content) },
+                onDelete = { id -> memoryRepo.deleteMemory(memoryScope, id) },
+            )
+        } else {
+            emptyList()
+        }
+        val allToolDefinitions = memoryTools + tools
+        val dynamicSession = if (requestSource.equals("Normal", ignoreCase = true) && voiceCallTiming == null) {
+            val plan = toolCatalog.createPlan(
+                settings = settings,
+                assistant = assistant,
+                allTools = allToolDefinitions,
+                totalToolCount = allToolDefinitions.size + model.tools.size,
+                usageScores = toolUsageStatsStore.decayedScores(),
+            )
+            DynamicToolSession(catalog = toolCatalog, plan = plan, searchTools = toolSearchIndex::search)
+        } else {
+            null
+        }
 
         for (stepIndex in 0 until maxSteps) {
             val timing = GenerationTimingTrace("generation:$conversationId:$stepIndex")
             timing.mark("step_started")
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
-            val toolsInternal = buildList {
-                if (!suppressContentLogs) Log.i(TAG, "generateInternal: build tools($assistant)")
-                if (assistant.enableMemory) {
-                    val memoryScope = MemoryScope.assistant(assistant.id)
-                    buildMemoryTools(
-                        json = json,
-                        onCreation = { content ->
-                            memoryRepo.addMemory(memoryScope, content)
-                        },
-                        onUpdate = { id, content ->
-                            memoryRepo.updateMemory(memoryScope, id, content)
-                        },
-                        onDelete = { id ->
-                            memoryRepo.deleteMemory(memoryScope, id)
-                        }
-                    ).let(this::addAll)
-                }
-                addAll(tools.map { tool ->
-                    if (tool.name in disabledToolNames) tool.copy(
-                        needsApproval = false,
-                        execute = { error("Tool unavailable in the current voice-call state") },
-                    ) else tool
-                })
+            if (!suppressContentLogs) Log.i(TAG, "generateInternal: build tools($assistant)")
+            val selectedTools = dynamicSession?.toolsForStep(messages) ?: allToolDefinitions
+            val toolsInternal = selectedTools.map { tool ->
+                if (tool.name in disabledToolNames) tool.copy(
+                    needsApproval = false,
+                    execute = { error("Tool unavailable in the current voice-call state") },
+                ) else tool
             }
 
             // Check if we have tool calls ready to continue after user interaction.
@@ -208,6 +223,7 @@ class GenerationHandler(
                         conversationModeInjectionIds = conversationModeInjectionIds,
                         conversationLorebookIds = conversationLorebookIds,
                         extraSystemPrompt = extraSystemPrompt,
+                        dynamicToolPrompt = dynamicSession?.dynamicPrompt(messages),
                         runtimeStateSystemPrompt = runtimeStateSystemPrompt,
                         runtimeUserContextPrompt = runtimeUserContextPrompt,
                         requestMessageParts = requestMessageParts.onlyWhile(requestMessagePartsEnabled),
@@ -366,6 +382,9 @@ class GenerationHandler(
                             } else {
                                 Log.i(TAG, if (suppressContentLogs) "generateText: executing tool ${toolDef.name}" else "generateText: executing tool ${toolDef.name} with args: $args")
                             }
+                            if (dynamicSession?.isMcpTool(toolDef.name) == true) {
+                                toolUsageStatsStore.recordCall(toolDef.name)
+                            }
                             val result = toolDef.execute(args)
                             executedTools += tool.copy(output = result)
                         }.onFailure {
@@ -433,6 +452,7 @@ class GenerationHandler(
         conversationModeInjectionIds: Set<Uuid> = emptySet(),
         conversationLorebookIds: Set<Uuid> = emptySet(),
         extraSystemPrompt: String? = null,
+        dynamicToolPrompt: String? = null,
         runtimeStateSystemPrompt: String? = null,
         runtimeUserContextPrompt: String? = null,
         requestMessageParts: List<UIMessagePart> = emptyList(),
@@ -481,6 +501,13 @@ class GenerationHandler(
                         appendLine()
                     }
                     append(extraSystemPrompt)
+                }
+                if (!dynamicToolPrompt.isNullOrBlank()) {
+                    if (isNotEmpty()) {
+                        appendLine()
+                        appendLine()
+                    }
+                    append(dynamicToolPrompt)
                 }
                 if (!moveCompressedSummaryToTail && !conversationContextSummary.isNullOrBlank()) {
                     appendLine()
@@ -555,7 +582,7 @@ class GenerationHandler(
         }
         val effectiveSessionId = sessionIdOverride?.takeIf { it.isNotBlank() }
             ?: conversationId?.toString()
-        val moveMessagesAfterTools = shouldOptimizeGeminiRelayCache(
+        val optimizeGeminiRelayCache = shouldOptimizeGeminiRelayCache(
             enabled = settings.sendSessionIdForApiKey,
             provider = provider,
             model = model,
@@ -575,7 +602,7 @@ class GenerationHandler(
             addAll(assistant.customBodies)
             addAll(model.customBodies)
         }
-        val geminiCacheOverrides = if (moveMessagesAfterTools) {
+        val geminiCacheOverrides = if (optimizeGeminiRelayCache) {
             applyGeminiRelayCacheSessionId(headers, body, effectiveSessionId)
         } else {
             GeminiRelayCacheOverrides(headers, body)
@@ -592,7 +619,7 @@ class GenerationHandler(
                 { requestBody ->
                     trace.request(
                         requestBody,
-                        moveMessagesAfterTools,
+                        optimizeGeminiRelayCache,
                         sessionHeaders.count(),
                         effectiveSessionId != null && sessionHeaders.any { it.value == effectiveSessionId },
                         effectiveSessionId,
@@ -603,7 +630,6 @@ class GenerationHandler(
             reasoningLevel = assistant.reasoningLevel,
             customHeaders = geminiCacheOverrides.headers,
             customBody = geminiCacheOverrides.body,
-            moveMessagesAfterTools = moveMessagesAfterTools,
             sessionId = effectiveSessionId,
         )
         timing.mark("model_request_prepared")

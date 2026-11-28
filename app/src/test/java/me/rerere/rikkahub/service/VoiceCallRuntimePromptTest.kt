@@ -73,4 +73,36 @@ class VoiceCallRuntimePromptTest {
         assertTrue(endedPrompt!!.contains("state=ENDED"))
         assertTrue(endedPrompt.contains("[VOICE_CALL_RUNTIME_EVENT]"))
     }
+
+    @Test
+    fun `normal chat voice bar tail reminder activates only for inactive elevenlabs chat`() {
+        val activeNormal = buildChatVoiceBarTagTailReminder(
+            requestMode = ChatRequestMode.Normal,
+            voiceCallRuntimeState = VoiceCallRuntimeState.INACTIVE,
+            ttsVoiceDirectorGuidance = "director guidance",
+        )
+
+        assertTrue(activeNormal!!.contains("VOICE_REPLY_TAG_REMINDER"))
+        assertNull(
+            buildChatVoiceBarTagTailReminder(
+                requestMode = ChatRequestMode.Normal,
+                voiceCallRuntimeState = VoiceCallRuntimeState.ENDED,
+                ttsVoiceDirectorGuidance = "director guidance",
+            )
+        )
+        assertNull(
+            buildChatVoiceBarTagTailReminder(
+                requestMode = ChatRequestMode.VoiceCall,
+                voiceCallRuntimeState = VoiceCallRuntimeState.ACTIVE,
+                ttsVoiceDirectorGuidance = "director guidance",
+            )
+        )
+        assertNull(
+            buildChatVoiceBarTagTailReminder(
+                requestMode = ChatRequestMode.Normal,
+                voiceCallRuntimeState = VoiceCallRuntimeState.INACTIVE,
+                ttsVoiceDirectorGuidance = null,
+            )
+        )
+    }
 }

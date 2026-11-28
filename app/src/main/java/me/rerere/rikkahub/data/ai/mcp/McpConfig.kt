@@ -10,7 +10,8 @@ data class McpCommonOptions(
     val enable: Boolean = true,
     val name: String = "",
     val headers: List<Pair<String, String>> = emptyList(),
-    val tools: List<McpTool> = emptyList()
+    val tools: List<McpTool> = emptyList(),
+    val usageGuide: String = "",
 )
 
 @Serializable
@@ -19,7 +20,8 @@ data class McpTool(
     val name: String = "",
     val description: String? = null,
     val inputSchema: InputSchema? = null,
-    val needsApproval: Boolean = false
+    val needsApproval: Boolean = false,
+    val pinned: Boolean = false,
 )
 
 @Serializable

@@ -23,7 +23,7 @@ data class ParsedChatVoiceReply(
 }
 
 private fun ChatVoiceReplySegment.displayText(): String =
-    if (type == ChatVoiceReplySegmentType.VOICE) text.withoutFlexibleVoiceCallAudioTags() else text
+    if (type == ChatVoiceReplySegmentType.VOICE) text.withoutFlexibleVoiceCallAudioTags().trim() else text
 
 internal fun parseChatVoiceReplyArguments(arguments: JsonElement): ParsedChatVoiceReply? {
     val items = ((arguments as? JsonObject)?.get("segments") as? JsonArray) ?: return null
@@ -107,8 +107,24 @@ private fun ParsedChatVoiceReply.withExistingText(message: UIMessage): ParsedCha
         .filter { it.isNotBlank() }
         .joinToString("\n\n")
     if (existingText.isBlank()) return this
+    if (duplicatesExistingText(existingText)) return this
     return copy(segments = listOf(ChatVoiceReplySegment(ChatVoiceReplySegmentType.TEXT, existingText)) + segments)
 }
+
+private fun ParsedChatVoiceReply.duplicatesExistingText(existingText: String): Boolean {
+    val normalizedExisting = existingText.normalizeForVoiceDeduplication()
+    if (normalizedExisting.isEmpty()) return false
+    val normalizedPlain = plainText.normalizeForVoiceDeduplication()
+    val normalizedVoiceOnly = segments
+        .filter { it.type == ChatVoiceReplySegmentType.VOICE }
+        .joinToString("") { it.text }
+        .normalizeForVoiceDeduplication()
+    return normalizedExisting == normalizedPlain || normalizedExisting == normalizedVoiceOnly
+}
+
+private fun String.normalizeForVoiceDeduplication(): String =
+    withoutFlexibleVoiceCallAudioTags()
+        .replace(Regex("[\\p{P}\\p{S}\\s]+"), "")
 
 private fun UIMessage.replaceChatVoiceReplyText(text: String): UIMessage {
     var textReplaced = false

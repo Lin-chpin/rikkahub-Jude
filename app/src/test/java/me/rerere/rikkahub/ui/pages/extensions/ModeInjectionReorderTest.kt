@@ -60,6 +60,60 @@ class ModeInjectionReorderTest {
     }
 
     @Test
+    fun reordersWithinOneFolderAndPreservesOtherGroupSlots() {
+        val folderId = kotlin.uuid.Uuid.random()
+        val otherFolderId = kotlin.uuid.Uuid.random()
+        val first = PromptInjection.ModeInjection(name = "First", folderId = folderId)
+        val other = PromptInjection.ModeInjection(name = "Other", folderId = otherFolderId)
+        val last = PromptInjection.ModeInjection(name = "Last", folderId = folderId)
+        val ungrouped = PromptInjection.ModeInjection(name = "Ungrouped")
+        val original = listOf(first, other, last, ungrouped)
+
+        assertEquals(
+            listOf(last, other, first, ungrouped),
+            reorderModeInjections(original, DragItem(0, last.id), DragItem(2, first.id)),
+        )
+        assertEquals(listOf(first, other, last, ungrouped), original)
+    }
+
+    @Test
+    fun blocksReorderingAcrossFoldersAndBetweenFolderAndUngrouped() {
+        val folderId = kotlin.uuid.Uuid.random()
+        val otherFolderId = kotlin.uuid.Uuid.random()
+        val first = PromptInjection.ModeInjection(folderId = folderId)
+        val other = PromptInjection.ModeInjection(folderId = otherFolderId)
+        val ungrouped = PromptInjection.ModeInjection()
+        val injections = listOf(first, other, ungrouped)
+
+        assertNull(reorderModeInjections(injections, DragItem(0, first.id), DragItem(1, other.id)))
+        assertNull(reorderModeInjections(injections, DragItem(0, first.id), DragItem(2, ungrouped.id)))
+    }
+
+    @Test
+    fun assignsSelectedInjectionsWithoutChangingListOrder() {
+        val folderId = kotlin.uuid.Uuid.random()
+        val otherFolderId = kotlin.uuid.Uuid.random()
+        val first = PromptInjection.ModeInjection(name = "First")
+        val other = PromptInjection.ModeInjection(name = "Other", folderId = otherFolderId)
+        val last = PromptInjection.ModeInjection(name = "Last")
+        val injections = listOf(first, other, last)
+
+        assertEquals(
+            listOf(first.copy(folderId = folderId), other, last.copy(folderId = folderId)),
+            assignModeInjectionsToFolder(injections, setOf(first.id.toString(), last.id.toString()), folderId),
+        )
+        assertEquals(listOf(first, other, last), injections)
+        assertEquals(
+            listOf(first.copy(folderId = folderId), other, last),
+            assignModeInjectionsToFolder(
+                listOf(first.copy(folderId = folderId), other, last.copy(folderId = folderId)),
+                setOf(last.id.toString()),
+                null,
+            ),
+        )
+    }
+
+    @Test
     fun ignoresEmptyListAndUnchangedPosition() {
         assertNull(reorderModeInjections(emptyList(), item(1, 0), item(2, 1)))
         assertNull(reorderModeInjections(listOf(prompts[0]), item(1, 0), item(1, 0)))

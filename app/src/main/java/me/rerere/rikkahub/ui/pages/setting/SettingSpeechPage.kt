@@ -46,6 +46,7 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import me.rerere.rikkahub.ui.theme.LiquidGlassModalBottomSheet as ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.RadioButton
@@ -78,6 +79,7 @@ import me.rerere.asr.ASRProviderSetting
 import me.rerere.rikkahub.data.datastore.DEFAULT_SYSTEM_TTS_ID
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
@@ -551,6 +553,20 @@ private fun ASRProviderList(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         state = lazyListState
     ) {
+        item(key = "asr_custom_vocabulary") {
+            FormItem(
+                label = { Text(stringResource(R.string.asr_custom_vocabulary_title)) },
+                description = { Text(stringResource(R.string.asr_custom_vocabulary_hint)) }
+            ) {
+                OutlinedTextField(
+                    value = settings.asrCustomVocabulary,
+                    onValueChange = { onUpdateSettings(settings.copy(asrCustomVocabulary = it)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 4
+                )
+            }
+        }
+
         items(settings.asrProviders, key = { it.id }) { provider ->
             ReorderableItem(
                 state = reorderableState,

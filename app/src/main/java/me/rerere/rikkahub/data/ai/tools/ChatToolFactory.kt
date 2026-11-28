@@ -71,7 +71,7 @@ class ChatToolFactory(
         val mcpTools = buildMcpTools(mcpManager.getAllAvailableTools(settings, assistant), legacyToolNames) { serverId, name, args ->
             mcpManager.callTool(serverId, name, args)
         }
-        return assembleChatTools(
+        return ToolCatalog.assembleChatTools(
             imageGenerationTool = imageGenerationTool,
             searchTools = searchTools,
             configuredLocalTools = configuredLocalTools,
@@ -93,21 +93,12 @@ internal fun assembleChatTools(
     skillTools: List<Tool>,
     mcpTools: List<Tool>,
     voiceCallActive: Boolean,
-): List<Tool> = buildList {
-    add(if (voiceCallActive) imageGenerationTool.disabledForActiveVoiceCall() else imageGenerationTool)
-    addAll(searchTools)
-    addAll(configuredLocalTools.map { tool ->
-        if (voiceCallActive && tool.name !in allowedLocalNames) {
-            tool.disabledForActiveVoiceCall()
-        } else {
-            tool
-        }
-    })
-    addAll(skillTools)
-    addAll(mcpTools)
-}
-
-private fun Tool.disabledForActiveVoiceCall(): Tool = copy(
-    needsApproval = false,
-    execute = { error("Tool unavailable during an active voice call") },
+): List<Tool> = ToolCatalog.assembleChatTools(
+    imageGenerationTool = imageGenerationTool,
+    searchTools = searchTools,
+    configuredLocalTools = configuredLocalTools,
+    allowedLocalNames = allowedLocalNames,
+    skillTools = skillTools,
+    mcpTools = mcpTools,
+    voiceCallActive = voiceCallActive,
 )

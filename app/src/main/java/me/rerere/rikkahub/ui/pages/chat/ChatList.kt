@@ -477,10 +477,10 @@ private fun ChatListNormal(
                                     onRegenerate(displayItem.sourceNodes.first().currentMessage)
                                 },
                                 onEdit = {
-                                    onEdit(displayItem.sourceNodes.first().currentMessage)
+                                    onEdit(displayItem.sourceNodes.last().currentMessage)
                                 },
                                 onFork = {
-                                    onForkMessage(displayItem.sourceNodes.first().currentMessage)
+                                    onForkMessage(displayItem.sourceNodes.last().currentMessage)
                                 },
                                 onDelete = {
                                     displayItem.sourceNodes.forEach { onDelete(it.currentMessage) }
@@ -494,13 +494,13 @@ private fun ChatListNormal(
                                             .map { it.id }
                                     )
                                 },
-                                onUpdate = {
-                                    onUpdateMessage(it)
+                                onUpdate = { updatedNode ->
+                                    onUpdateMessage(resolveGroupedNodeUpdate(displayItem.sourceNodes, updatedNode))
                                 },
                                 onUpdateTtsMessage = onUpdateTtsMessage,
                                 isFavorite = node.isFavorite,
                                 onToggleFavorite = {
-                                    onToggleFavorite?.invoke(node)
+                                    onToggleFavorite?.invoke(resolveGroupedFavoriteTarget(displayItem.sourceNodes))
                                 },
                                 onTranslate = onTranslate,
                                 onClearTranslation = onClearTranslation,

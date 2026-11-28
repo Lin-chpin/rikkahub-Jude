@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mode_folder_ungrouped">未分组的模式注入</string>
+    <string name="mode_folder_count_format">%1$d 个模式注入</string>
+    <string name="mode_folder_empty">暂无模式注入</string>
+    <string name="mode_folder_no_items_to_add">没有可加入的未分组模式注入</string>
+    <string name="mode_folder_add_items">添加模式注入</string>
+    <string name="mode_folder_select_items_to_remove">选择要移出的模式注入</string>
+    <string name="mode_folder_add_selected">将 %1$d 个模式注入加入“%2$s”</string>
+    <string name="mode_folder_remove_selected">将所选 %1$d 个模式注入移出此文件夹</string>
+    <string name="mode_folder_delete_message">删除“%1$s”并将其中的模式注入移到“未分组”？</string>
+</resources>

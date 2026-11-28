@@ -15,11 +15,15 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationHandler
+import me.rerere.rikkahub.data.ai.transformers.OCR_FAILURE_MARKER
+import me.rerere.rikkahub.data.ai.transformers.OcrFailureException
+import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.ai.transformers.chatInputTransformers
 import me.rerere.rikkahub.data.datastore.Settings
@@ -30,6 +34,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MemoryScope
 import me.rerere.rikkahub.data.model.messagesForGeneration
 import me.rerere.rikkahub.data.voice.supportsImageInput
+import me.rerere.rikkahub.data.voice.hasConfiguredVoiceCallOcr
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.voice.voiceCallSummaryPrompt
 import me.rerere.rikkahub.data.voice.withoutVoiceCallAudioTagsForNormalContext
@@ -55,8 +60,6 @@ class MomentsVM(
 ) : ViewModel() {
     private val _processing = MutableStateFlow(false)
     val processing: StateFlow<Boolean> = _processing.asStateFlow()
-    private val _visionModelSetupRequired = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val visionModelSetupRequired: SharedFlow<Unit> = _visionModelSetupRequired.asSharedFlow()
     private val _refreshReports = MutableSharedFlow<MomentsRefreshReport>(extraBufferCapacity = 1)
     val refreshReports: SharedFlow<MomentsRefreshReport> = _refreshReports.asSharedFlow()
     private val processingIds = mutableSetOf<String>()
@@ -151,7 +154,16 @@ class MomentsVM(
                             persistenceFailureCount = outcomes.count { it.issue == MomentsProcessIssue.PERSISTENCE_FAILED },
                             generationFailureCount = outcomes.count { it.issue == MomentsProcessIssue.GENERATION_FAILED },
                             noVisibleCommentCount = outcomes.count { it.issue == MomentsProcessIssue.NO_VISIBLE_COMMENT },
-                            visionModelRequiredCount = outcomes.count { it.issue == MomentsProcessIssue.VISION_MODEL_REQUIRED },
+                            ocrNotConfiguredAfterVisionFailureCount = outcomes.count {
+                                it.issue == MomentsProcessIssue.OCR_NOT_CONFIGURED_AFTER_VISION_FAILURE
+                            },
+                            ocrNotConfiguredWithoutVisionCount = outcomes.count {
+                                it.issue == MomentsProcessIssue.OCR_NOT_CONFIGURED_WITHOUT_VISION
+                            },
+                            ocrFailedCount = outcomes.count { it.issue == MomentsProcessIssue.OCR_FAILED },
+                            ocrFailureDetails = outcomes.mapNotNull { outcome ->
+                                outcome.detail.takeIf { outcome.issue == MomentsProcessIssue.OCR_FAILED }
+                            }.distinct(),
                         )
                     )
                 }
@@ -171,10 +183,14 @@ class MomentsVM(
         try {
             val result = generateMomentReaction(moment, assistant, conversation)
             val reaction = when (result) {
-                MomentReactionGeneration.VisionModelSetupRequired -> {
-                    _visionModelSetupRequired.emit(Unit)
-                    return MomentsProcessOutcome(MomentsProcessIssue.VISION_MODEL_REQUIRED)
-                }
+                MomentReactionGeneration.OcrNotConfiguredAfterVisionFailure ->
+                    return MomentsProcessOutcome(MomentsProcessIssue.OCR_NOT_CONFIGURED_AFTER_VISION_FAILURE)
+
+                MomentReactionGeneration.OcrNotConfiguredWithoutVision ->
+                    return MomentsProcessOutcome(MomentsProcessIssue.OCR_NOT_CONFIGURED_WITHOUT_VISION)
+
+                is MomentReactionGeneration.OcrFailed ->
+                    return MomentsProcessOutcome(MomentsProcessIssue.OCR_FAILED, result.detail)
 
                 MomentReactionGeneration.EmptyText ->
                     return MomentsProcessOutcome(MomentsProcessIssue.EMPTY_TEXT)
@@ -187,17 +203,16 @@ class MomentsVM(
 
                 is MomentReactionGeneration.Ready -> result.reaction
             }
-            val parsed = parseImageDescriptionOutput(reaction.comment)
             if (!momentRepository.completeReaction(
                     momentId = moment.id,
                     liked = reaction.liked,
-                    content = parsed.visibleText,
-                    imageDescription = parsed.imageDescription,
+                    content = reaction.comment,
+                    imageDescription = reaction.imageDescription,
                 )) {
                 return MomentsProcessOutcome(MomentsProcessIssue.ALREADY_PROCESSING)
             }
             return MomentsProcessOutcome(
-                issue = parsed.visibleText.takeIf { it.isBlank() }?.let {
+                issue = reaction.comment.takeIf { it.isBlank() }?.let {
                     MomentsProcessIssue.NO_VISIBLE_COMMENT
                 }
             )
@@ -253,20 +268,81 @@ class MomentsVM(
         val settings = settingsStore.settingsFlow.value
         val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
             ?: return MomentReactionGeneration.ModelUnavailable
-        val requiresOcrFallback = moment.imageUris.isNotEmpty() &&
-            moment.imageDescription.isBlank() &&
-            !model.supportsImageInput()
-        if (requiresOcrFallback && !settings.hasConfiguredVisionOcrModel()) {
-            return MomentReactionGeneration.VisionModelSetupRequired
+        val needsImageDescription = moment.imageUris.isNotEmpty() && moment.imageDescription.isBlank()
+        if (!needsImageDescription) {
+            return generateReactionAttempt(
+                settings = settings,
+                assistant = assistant,
+                model = model,
+                conversation = conversation,
+                moment = moment,
+                imageDescription = moment.imageDescription.takeIf(String::isNotBlank),
+                attachImages = false,
+            ).toGenerationResult()
         }
+
+        val resolved = resolveMomentsImageReaction(
+            directVisionSupported = model.supportsImageInput(),
+            ocrConfigured = settings.hasConfiguredVoiceCallOcr(),
+            directVisionAttempt = {
+                generateReactionAttempt(
+                    settings = settings,
+                    assistant = assistant.copy(reasoningLevel = ReasoningLevel.OFF),
+                    model = model,
+                    conversation = conversation,
+                    moment = moment,
+                    imageDescription = null,
+                    attachImages = true,
+                    maxTokens = 1024,
+                )
+            },
+            runOcr = { performMomentOcr(moment.imageUris.take(MomentRepository.MAX_IMAGES)) },
+            textReaction = { description ->
+                generateReactionAttempt(
+                    settings = settings,
+                    assistant = assistant.copy(reasoningLevel = ReasoningLevel.OFF),
+                    model = model,
+                    conversation = conversation,
+                    moment = moment,
+                    imageDescription = description,
+                    attachImages = false,
+                    maxTokens = 1024,
+                )
+            },
+        )
+        return when (resolved) {
+            is MomentsImageReactionResolution.Ready -> MomentReactionGeneration.Ready(resolved.reaction)
+            MomentsImageReactionResolution.OcrNotConfiguredAfterVisionFailure ->
+                MomentReactionGeneration.OcrNotConfiguredAfterVisionFailure
+            MomentsImageReactionResolution.OcrNotConfiguredWithoutVision ->
+                MomentReactionGeneration.OcrNotConfiguredWithoutVision
+            is MomentsImageReactionResolution.OcrFailed -> MomentReactionGeneration.OcrFailed(resolved.detail)
+            MomentsImageReactionResolution.EmptyText -> MomentReactionGeneration.EmptyText
+            MomentsImageReactionResolution.InvalidResponse -> MomentReactionGeneration.InvalidResponse
+        }
+    }
+
+    private suspend fun generateReactionAttempt(
+        settings: Settings,
+        assistant: Assistant,
+        model: me.rerere.ai.provider.Model,
+        conversation: Conversation,
+        moment: Moment,
+        imageDescription: String?,
+        attachImages: Boolean,
+        maxTokens: Int = 360,
+    ): MomentsReactionAttempt {
         val timelineContext = buildTimelineContext(moment.assistantId, excludeMomentId = moment.id)
-        val imageInstruction = if (moment.imageUris.isNotEmpty() && moment.imageDescription.isBlank()) {
-            """
-            This moment includes images. After the visible JSON response, include an [image_desc]...[/image_desc]
-            block with a concise objective visual description. Do not put image description text inside JSON.comment.
+        val imageInstruction = when {
+            attachImages -> """
+                This moment includes attached images. After the JSON response, include an [image_desc]...[/image_desc]
+                block with a concise objective visual description. Do not put image description text inside JSON.comment.
             """.trimIndent()
-        } else {
-            ""
+            imageDescription != null -> """
+                Use the standalone OCR description below as context. After the JSON response, include an optional
+                [image_desc]...[/image_desc] block with a concise objective description. Do not put it in JSON.comment.
+            """.trimIndent()
+            else -> ""
         }
         val prompt = """
             Generate the assistant's private reaction to this user Moment.
@@ -279,13 +355,13 @@ class MomentsVM(
             Current Moment:
             ${moment.content}
             Images: ${moment.imageUris.size}
-            Stored image description: ${moment.imageDescription.ifBlank { "(none yet)" }}
+            Stored image description: ${imageDescription?.takeIf(String::isNotBlank) ?: "(none yet)"}
 
             $imageInstruction
         """.trimIndent()
         val parts = buildList {
             add(UIMessagePart.Text(prompt))
-            if (moment.imageDescription.isBlank()) {
+            if (attachImages) {
                 moment.imageUris.take(MomentRepository.MAX_IMAGES).forEach { uri ->
                     add(UIMessagePart.Image(uri))
                 }
@@ -296,22 +372,42 @@ class MomentsVM(
             assistant = assistant,
             model = model,
             conversation = conversation,
-            messages = listOf(UIMessage(
-                role = MessageRole.USER,
-                parts = parts,
-            )),
-            maxTokens = 360,
+            messages = listOf(UIMessage(role = MessageRole.USER, parts = parts)),
+            maxTokens = maxTokens,
         )
-        if (text.isBlank()) return MomentReactionGeneration.EmptyText
-        val parsed = parseMomentReaction(text)
-            ?: return MomentReactionGeneration.InvalidResponse
-        val imageParsed = parseImageDescriptionOutput(text)
-        return MomentReactionGeneration.Ready(
-            parsed.copy(comment = listOf(parsed.comment, imageParsed.imageDescription?.let {
-                "[image_desc]$it[/image_desc]"
-            }).filterNotNull().joinToString("\n"))
+        if (text.isBlank()) return MomentsReactionAttempt.EmptyText
+        val parsed = parseMomentReaction(text) ?: return MomentsReactionAttempt.InvalidResponse
+        return MomentsReactionAttempt.Ready(
+            parsed.copy(imageDescription = parseImageDescriptionOutput(text).imageDescription)
         )
     }
+
+    private suspend fun performMomentOcr(imageUris: List<String>): MomentsOcrAttempt {
+        val descriptions = mutableListOf<String>()
+        imageUris.forEachIndexed { index, uri ->
+            var failure: OcrFailureException? = null
+            val result = OcrTransformer.performOcr(
+                part = UIMessagePart.Image(uri),
+                onError = { failure = it },
+            )
+            if (result == OCR_FAILURE_MARKER) {
+                val detail = failure?.let(::momentsOcrFailureDetail)
+                    ?: "OCR returned a failure marker without a reported reason."
+                return MomentsOcrAttempt.Failed(detail)
+            }
+            val label = if (imageUris.size > 1) "Image ${index + 1}: " else ""
+            descriptions += label + result.trim()
+        }
+        val description = descriptions.joinToString("\n").trim()
+        return if (description.isBlank()) {
+            MomentsOcrAttempt.Failed("OCR returned no image description.")
+        } else {
+            MomentsOcrAttempt.Success(description)
+        }
+    }
+
+    private fun momentsOcrFailureDetail(failure: OcrFailureException): String =
+        failure.userMessage().substringBefore("；本轮")
 
     private suspend fun generateCommentReply(
         moment: Moment,
@@ -404,32 +500,36 @@ class MomentsVM(
         return output
     }
 
-    private fun parseMomentReaction(text: String): MomentReaction? {
+    private fun parseMomentReaction(text: String): MomentsImageReaction? {
         val jsonText = text.extractJsonObject() ?: return null
         return runCatching {
             val obj = JsonInstant.parseToJsonElement(jsonText).jsonObject
-            MomentReaction(
+            MomentsImageReaction(
                 liked = obj["like"]?.jsonPrimitive?.booleanOrNull
                     ?: obj["liked"]?.jsonPrimitive?.booleanOrNull
                     ?: false,
                 comment = obj["comment"]?.jsonPrimitive?.contentOrNull
                     ?: obj["reply_content"]?.jsonPrimitive?.contentOrNull
                     ?: "",
+                imageDescription = parseImageDescriptionOutput(text).imageDescription,
             )
         }.getOrNull()
     }
 
-    private data class MomentReaction(
-        val liked: Boolean,
-        val comment: String,
-    )
+    private fun MomentsReactionAttempt.toGenerationResult(): MomentReactionGeneration = when (this) {
+        is MomentsReactionAttempt.Ready -> MomentReactionGeneration.Ready(reaction)
+        MomentsReactionAttempt.EmptyText -> MomentReactionGeneration.EmptyText
+        MomentsReactionAttempt.InvalidResponse -> MomentReactionGeneration.InvalidResponse
+    }
 
     private sealed interface MomentReactionGeneration {
-        data class Ready(val reaction: MomentReaction) : MomentReactionGeneration
+        data class Ready(val reaction: MomentsImageReaction) : MomentReactionGeneration
         data object EmptyText : MomentReactionGeneration
         data object InvalidResponse : MomentReactionGeneration
         data object ModelUnavailable : MomentReactionGeneration
-        data object VisionModelSetupRequired : MomentReactionGeneration
+        data object OcrNotConfiguredAfterVisionFailure : MomentReactionGeneration
+        data object OcrNotConfiguredWithoutVision : MomentReactionGeneration
+        data class OcrFailed(val detail: String) : MomentReactionGeneration
     }
 
     private sealed interface CommentGenerationResult {
@@ -448,15 +548,6 @@ class MomentsVM(
         val imageDescription = regex.findAll(text).lastOrNull()?.groupValues?.getOrNull(1)?.trim()?.take(1000)
         val visible = text.replace(regex, "").trim()
         return ParsedImageOutput(visibleText = visible, imageDescription = imageDescription)
-    }
-
-    private fun String.extractJsonObject(): String? {
-        val cleaned = replace("```json", "", ignoreCase = true)
-            .replace("```", "")
-            .trim()
-        val start = cleaned.indexOf('{')
-        val end = cleaned.lastIndexOf('}')
-        return if (start >= 0 && end > start) cleaned.substring(start, end + 1) else null
     }
 
     private fun List<UIMessagePart>.asPlainText(): String {
@@ -482,7 +573,10 @@ data class MomentsRefreshReport(
     val persistenceFailureCount: Int = 0,
     val generationFailureCount: Int = 0,
     val noVisibleCommentCount: Int = 0,
-    val visionModelRequiredCount: Int = 0,
+    val ocrNotConfiguredAfterVisionFailureCount: Int = 0,
+    val ocrNotConfiguredWithoutVisionCount: Int = 0,
+    val ocrFailedCount: Int = 0,
+    val ocrFailureDetails: List<String> = emptyList(),
     val processingSkipped: Boolean = false,
 )
 
@@ -493,23 +587,156 @@ private enum class MomentsProcessIssue {
     PERSISTENCE_FAILED,
     GENERATION_FAILED,
     NO_VISIBLE_COMMENT,
-    VISION_MODEL_REQUIRED,
+    OCR_NOT_CONFIGURED_AFTER_VISION_FAILURE,
+    OCR_NOT_CONFIGURED_WITHOUT_VISION,
+    OCR_FAILED,
     ALREADY_PROCESSING,
 }
 
 private data class MomentsProcessOutcome(
     val issue: MomentsProcessIssue? = null,
+    val detail: String? = null,
 ) {
     val completed: Boolean
         get() = issue == null || issue == MomentsProcessIssue.NO_VISIBLE_COMMENT
 }
 
-internal fun Settings.hasConfiguredVisionOcrModel(): Boolean {
-    val configuredModelSupportsImages = ocrModelId?.let(::findModelById)
-        ?.supportsImageInput() == true
-    val customOcrModelConfigured = ocrOpenAIConfig.enabled && ocrOpenAIConfig.modelId.isNotBlank()
-    return configuredModelSupportsImages || customOcrModelConfigured
+internal data class MomentsImageReaction(
+    val liked: Boolean,
+    val comment: String,
+    val imageDescription: String? = null,
+)
+
+internal sealed interface MomentsReactionAttempt {
+    data class Ready(val reaction: MomentsImageReaction) : MomentsReactionAttempt
+    data object EmptyText : MomentsReactionAttempt
+    data object InvalidResponse : MomentsReactionAttempt
 }
+
+internal sealed interface MomentsOcrAttempt {
+    data class Success(val description: String) : MomentsOcrAttempt
+    data class Failed(val detail: String) : MomentsOcrAttempt
+}
+
+internal sealed interface MomentsImageReactionResolution {
+    data class Ready(val reaction: MomentsImageReaction) : MomentsImageReactionResolution
+    data object OcrNotConfiguredAfterVisionFailure : MomentsImageReactionResolution
+    data object OcrNotConfiguredWithoutVision : MomentsImageReactionResolution
+    data class OcrFailed(val detail: String) : MomentsImageReactionResolution
+    data object EmptyText : MomentsImageReactionResolution
+    data object InvalidResponse : MomentsImageReactionResolution
+}
+
+internal suspend fun resolveMomentsImageReaction(
+    directVisionSupported: Boolean,
+    ocrConfigured: Boolean,
+    directVisionAttempt: suspend () -> MomentsReactionAttempt,
+    runOcr: suspend () -> MomentsOcrAttempt,
+    textReaction: suspend (description: String) -> MomentsReactionAttempt,
+): MomentsImageReactionResolution {
+    var directVisionFailed = false
+    if (directVisionSupported) {
+        val direct = try {
+            directVisionAttempt()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        when (direct) {
+            is MomentsReactionAttempt.Ready -> return MomentsImageReactionResolution.Ready(direct.reaction)
+            MomentsReactionAttempt.EmptyText, MomentsReactionAttempt.InvalidResponse, null ->
+                directVisionFailed = true
+        }
+    }
+
+    if (!ocrConfigured) {
+        return if (directVisionFailed) {
+            MomentsImageReactionResolution.OcrNotConfiguredAfterVisionFailure
+        } else {
+            MomentsImageReactionResolution.OcrNotConfiguredWithoutVision
+        }
+    }
+
+    val ocr = try {
+        runOcr()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        MomentsOcrAttempt.Failed(error.message ?: "Standalone OCR failed without additional details.")
+    }
+    val description = when (ocr) {
+        is MomentsOcrAttempt.Failed -> return MomentsImageReactionResolution.OcrFailed(ocr.detail)
+        is MomentsOcrAttempt.Success -> ocr.description.trim().takeIf(String::isNotBlank)
+            ?: return MomentsImageReactionResolution.OcrFailed("OCR returned no image description.")
+    }
+
+    return when (val reaction = textReaction(description)) {
+        is MomentsReactionAttempt.Ready -> MomentsImageReactionResolution.Ready(
+            reaction.reaction.copy(
+                imageDescription = reaction.reaction.imageDescription
+                    ?.takeIf(String::isNotBlank)
+                    ?: description.take(1000),
+            )
+        )
+        MomentsReactionAttempt.EmptyText -> MomentsImageReactionResolution.EmptyText
+        MomentsReactionAttempt.InvalidResponse -> MomentsImageReactionResolution.InvalidResponse
+    }
+}
+
+internal fun String.extractJsonObject(): String? {
+    val imageDescriptionBlock = Regex("\\[image_desc\\][\\s\\S]*?(?:\\[/image_desc\\]|$)", RegexOption.IGNORE_CASE)
+    val cleaned = imageDescriptionBlock.replace(this, "")
+        .replace("```json", "", ignoreCase = true)
+        .replace("```", "")
+
+    var start = 0
+    while (start < cleaned.length) {
+        if (cleaned[start] != '{') {
+            start++
+            continue
+        }
+        val end = cleaned.findBalancedJsonEnd(start)
+        if (end == null) {
+            start++
+            continue
+        }
+        val candidate = cleaned.substring(start, end + 1)
+        if (runCatching { JsonInstant.parseToJsonElement(candidate).jsonObject }.isSuccess) {
+            return candidate
+        }
+        start++
+    }
+    return null
+}
+
+private fun String.findBalancedJsonEnd(start: Int): Int? {
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (index in start until length) {
+        val char = this[index]
+        if (inString) {
+            when {
+                escaped -> escaped = false
+                char == '\\' -> escaped = true
+                char == '"' -> inString = false
+            }
+            continue
+        }
+        when (char) {
+            '"' -> inString = true
+            '{' -> depth++
+            '}' -> {
+                depth--
+                if (depth == 0) return index
+            }
+        }
+    }
+    return null
+}
+
+internal fun Settings.hasConfiguredVisionOcrModel(): Boolean = hasConfiguredVoiceCallOcr()
 
 internal fun trimMomentsChatHistory(
     messages: List<UIMessage>,

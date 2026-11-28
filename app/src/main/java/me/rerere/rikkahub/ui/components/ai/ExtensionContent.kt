@@ -41,6 +41,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.SkillMetadata
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.LorebookFolder
+import me.rerere.rikkahub.data.model.ModeInjectionFolder
 import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.QuickMessage
 
@@ -51,31 +52,106 @@ fun ModeInjectionsContent(
     onToggle: (kotlin.uuid.Uuid, Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onManage: (() -> Unit)? = null,
+    folders: List<ModeInjectionFolder> = emptyList(),
+    onSelectFolder: (Set<kotlin.uuid.Uuid>) -> Unit = {},
 ) {
+    val injectionsByFolder = remember(modeInjections) { modeInjections.groupBy { it.folderId } }
+    val folderIds = remember(folders) { folders.mapTo(hashSetOf()) { it.id } }
+    val ungroupedInjections = modeInjections.filter { it.folderId !in folderIds }
+    val expandedFolders = remember { mutableStateMapOf<kotlin.uuid.Uuid, Boolean>() }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        items(modeInjections) { injection ->
-            ListItem(
-                headlineContent = {
-                    Text(injection.name.ifBlank { stringResource(R.string.extension_content_unnamed) })
-                },
-                trailingContent = {
-                    Switch(
-                        checked = selectedIds.contains(injection.id),
-                        onCheckedChange = { checked -> onToggle(injection.id, checked) }
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            )
+        items(ungroupedInjections, key = { "mode-injection:${it.id}" }) { injection ->
+            ModeInjectionItem(injection, selectedIds, onToggle)
         }
+
+        folders.forEach { folder ->
+            val folderInjections = injectionsByFolder[folder.id].orEmpty()
+            val expanded = expandedFolders[folder.id] ?: true
+            item(key = "mode-folder:${folder.id}") {
+                ListItem(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f))
+                        .clickable { onSelectFolder(folderInjections.mapTo(linkedSetOf()) { it.id }) },
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (expanded) Lucide.FolderOpen else Lucide.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    headlineContent = {
+                        Text(folder.name.ifBlank { stringResource(R.string.prompt_page_folder) })
+                    },
+                    supportingContent = {
+                        Text(
+                            text = stringResource(R.string.mode_folder_count_format, folderInjections.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    trailingContent = {
+                        IconButton(onClick = { expandedFolders[folder.id] = !expanded }) {
+                            Icon(
+                                HugeIcons.ArrowDown01,
+                                contentDescription = stringResource(
+                                    if (expanded) R.string.prompt_page_collapse else R.string.prompt_page_expand
+                                ),
+                                modifier = Modifier.graphicsLayer { rotationZ = if (expanded) 0f else -90f },
+                            )
+                        }
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+            if (expanded) {
+                if (folderInjections.isEmpty()) {
+                    item(key = "mode-folder-empty:${folder.id}") {
+                        Text(
+                            text = stringResource(R.string.mode_folder_empty),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 8.dp),
+                        )
+                    }
+                } else {
+                    items(folderInjections, key = { "mode-injection:${it.id}" }) { injection ->
+                        ModeInjectionItem(injection, selectedIds, onToggle)
+                    }
+                }
+            }
+        }
+
         if (onManage != null) {
-            item {
+            item(key = "manage") {
                 ManageButton(onClick = onManage)
             }
         }
     }
+}
+
+@Composable
+private fun ModeInjectionItem(
+    injection: PromptInjection.ModeInjection,
+    selectedIds: Set<kotlin.uuid.Uuid>,
+    onToggle: (kotlin.uuid.Uuid, Boolean) -> Unit,
+) {
+    ListItem(
+        headlineContent = {
+            Text(injection.name.ifBlank { stringResource(R.string.extension_content_unnamed) })
+        },
+        trailingContent = {
+            Switch(
+                checked = selectedIds.contains(injection.id),
+                onCheckedChange = { checked -> onToggle(injection.id, checked) }
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }
 
 @Composable

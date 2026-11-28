@@ -1,0 +1,69 @@
+package me.rerere.rikkahub.data.ai.tools
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ToolSearchIndexTest {
+    @Test
+    fun identifierSplittingHandlesCamelSnakeAndKebabCase() {
+        assertEquals("get user info", ToolSearchIndex.splitIdentifier("getUserInfo"))
+        assertEquals("get user info", ToolSearchIndex.splitIdentifier("get_user-info"))
+    }
+
+    @Test
+    fun bm25OrderIsPreservedForAllowedDocuments() {
+        val user = document("user", nameTokens = "get user profile")
+        val weather = document("weather", nameTokens = "get weather")
+        val matches = ToolSearchIndex.rankByBm25Order(
+            allowedById = mapOf(user.documentId to user, weather.documentId to weather),
+            bm25DocumentIds = listOf(weather.documentId, user.documentId),
+            limit = 6,
+        )
+
+        assertEquals(listOf("weather", "user"), matches.map { it.document.toolName })
+        assertTrue(matches.none { it.usedFallback })
+    }
+
+    @Test
+    fun prefixAndSubstringFallbackFindEnglishAndChineseDescriptions() {
+        val profile = document("profile", nameTokens = "get user profile")
+        val weather = document("weather", nameTokens = "forecast", description = "查询城市天气预报")
+
+        val english = ToolSearchIndex.fallbackSearch("user prof", listOf(profile), limit = 6)
+        val chinese = ToolSearchIndex.fallbackSearch("天气", listOf(weather), limit = 6)
+
+        assertEquals(listOf("profile"), english.map { it.document.toolName })
+        assertEquals(listOf("weather"), chinese.map { it.document.toolName })
+        assertTrue(english.all { it.usedFallback } && chinese.all { it.usedFallback })
+    }
+
+    @Test
+    fun bm25ResultsRespectTheAssistantAllowedToolSet() {
+        val allowed = document("allowed")
+        val hidden = document("hidden")
+        val matches = ToolSearchIndex.rankByBm25Order(
+            allowedById = mapOf(allowed.documentId to allowed),
+            bm25DocumentIds = listOf(hidden.documentId, allowed.documentId),
+            limit = 6,
+        )
+
+        assertEquals(listOf("allowed"), matches.map { it.document.toolName })
+        assertFalse(matches.any { it.document.toolName == "hidden" })
+    }
+
+    private fun document(
+        toolName: String,
+        nameTokens: String = toolName,
+        description: String = "",
+    ) = ToolSearchDocument(
+        serverId = "server-id",
+        serverName = "server",
+        toolName = toolName,
+        description = description,
+        nameTokens = nameTokens,
+        serverNameTokens = "server",
+        paramKeyTokens = "",
+    )
+}

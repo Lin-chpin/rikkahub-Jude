@@ -1,0 +1,4 @@
+<resources>
+    <string name="asr_custom_vocabulary_title">ASR Custom Vocabulary</string>
+    <string name="asr_custom_vocabulary_hint">wrong1,wrong2=correct per line.</string>
+</resources>

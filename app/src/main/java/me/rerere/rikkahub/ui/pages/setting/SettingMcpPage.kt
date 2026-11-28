@@ -92,6 +92,7 @@ import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
 import me.rerere.rikkahub.data.ai.mcp.McpTool
+import me.rerere.rikkahub.data.datastore.McpToolLoadingPolicy
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.components.ui.Tag
@@ -182,6 +183,14 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(16.dp)
             ) {
+                item {
+                    McpToolLoadingPolicySelector(
+                        policy = settings.mcpToolLoadingPolicy,
+                        onChange = { policy ->
+                            vm.updateSettings(settings.copy(mcpToolLoadingPolicy = policy))
+                        },
+                    )
+                }
                 items(mcpConfigs, key = { it.id }) { mcpConfig ->
                     McpServerItem(
                         item = mcpConfig,
@@ -227,6 +236,40 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                 showImportDialog = false
             }
         )
+    }
+}
+
+@Composable
+private fun McpToolLoadingPolicySelector(
+    policy: McpToolLoadingPolicy,
+    onChange: (McpToolLoadingPolicy) -> Unit,
+) {
+    FormItem(
+        label = { Text(stringResource(R.string.setting_mcp_tool_loading_policy)) },
+        description = { Text(stringResource(R.string.setting_mcp_tool_loading_policy_desc)) },
+    ) {
+        val policies = McpToolLoadingPolicy.entries
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            policies.forEachIndexed { index, item ->
+                SegmentedButton(
+                    shape = SegmentedButtonDefaults.itemShape(index, policies.size),
+                    selected = policy == item,
+                    onClick = { onChange(item) },
+                ) {
+                    Text(
+                        stringResource(
+                            when (item) {
+                                McpToolLoadingPolicy.AUTO -> R.string.setting_mcp_tool_loading_auto
+                                McpToolLoadingPolicy.ALWAYS_FULL -> R.string.setting_mcp_tool_loading_full
+                                McpToolLoadingPolicy.ALWAYS_ON_DEMAND -> R.string.setting_mcp_tool_loading_on_demand
+                            },
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -575,6 +618,26 @@ private fun McpCommonOptionsConfigure(
 
         // 服务器地址配置
         FormItem(
+            label = { Text(stringResource(R.string.setting_mcp_usage_guide)) },
+            description = { Text(stringResource(R.string.setting_mcp_usage_guide_desc)) },
+        ) {
+            OutlinedTextField(
+                value = config.commonOptions.usageGuide,
+                onValueChange = { guide ->
+                    update(config.clone(
+                        commonOptions = config.commonOptions.copy(usageGuide = guide)
+                    ))
+                },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text(stringResource(R.string.setting_mcp_usage_guide_placeholder)) },
+                minLines = 3,
+                maxLines = 5,
+            )
+        }
+
+        HorizontalDivider()
+
+        FormItem(
             label = {
                 Text(stringResource(R.string.setting_mcp_page_server_url))
             },
@@ -786,6 +849,17 @@ private fun McpToolsConfigure(
                             )
                         )
                     )
+                },
+                onPinnedChange = { newVal ->
+                    update(
+                        config.clone(
+                            commonOptions = config.commonOptions.copy(
+                                tools = config.commonOptions.tools.map {
+                                    if (tool.name == it.name) it.copy(pinned = newVal) else it
+                                }
+                            )
+                        )
+                    )
                 }
             )
         }
@@ -797,6 +871,7 @@ private fun McpToolCard(
     tool: McpTool,
     onEnableChange: (Boolean) -> Unit,
     onNeedsApprovalChange: (Boolean) -> Unit,
+    onPinnedChange: (Boolean) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Card(
@@ -868,6 +943,27 @@ private fun McpToolCard(
             }
             // 展开后显示描述和参数
             if (expanded) {
+                Text(
+                    text = stringResource(R.string.setting_mcp_tool_pinned_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.setting_mcp_tool_pinned),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Switch(
+                        checked = tool.pinned,
+                        onCheckedChange = onPinnedChange,
+                        size = SwitchSize.Small,
+                    )
+                }
                 // 描述
                 if (!tool.description.isNullOrBlank()) {
                     Text(

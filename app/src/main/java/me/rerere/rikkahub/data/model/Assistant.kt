@@ -179,6 +179,7 @@ sealed class PromptInjection {
         override val content: String = "",
         override val injectDepth: Int = 4,
         override val role: MessageRole = MessageRole.USER,
+        val folderId: Uuid? = null,
     ) : PromptInjection()
 
     /**
@@ -225,6 +226,12 @@ data class Lorebook(
 data class LorebookFolder(
     val id: Uuid = Uuid.random(),
     val name: String = "",
+)
+
+@Serializable
+data class ModeInjectionFolder(
+    val id: Uuid = Uuid.random(),
+    val name: String,
 )
 
 /**

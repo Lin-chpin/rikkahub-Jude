@@ -508,6 +508,45 @@ class VoiceCallAudioTaggingTest {
         )
     }
 
+    @Test
+    fun omitsMaterializedVoiceTextInNormalContextWhileKeepingFallbackTextOnError() {
+        val parsed = requireNotNull(parseChatVoiceReplyArguments(Json.parseToJsonElement(
+            """{"segments":[{"type":"voice","text":"[softly] 晚上好。"}]}"""
+        )))
+        val succeededVoiceReply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Tool(
+                    toolCallId = "voice-ok",
+                    toolName = CHAT_VOICE_REPLY_TOOL_NAME,
+                    input = """{"segments":[{"type":"voice","text":"[softly] 晚上好。"}]}""",
+                    output = listOf(UIMessagePart.Text(CHAT_VOICE_REPLY_TOOL_RESULT_PROMPT)),
+                ),
+            ),
+        ).withChatVoiceReply(parsed)
+
+        val projectedOk = succeededVoiceReply.withoutVoiceCallAudioTagsForNormalContext()
+        assertTrue(projectedOk.parts.none { it is UIMessagePart.Text })
+        assertEquals(1, projectedOk.getTools().size)
+
+        val failedVoiceReply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Tool(
+                    toolCallId = "voice-err",
+                    toolName = CHAT_VOICE_REPLY_TOOL_NAME,
+                    input = """{"segments":[{"type":"voice","text":"晚上好。"}]}""",
+                    output = listOf(UIMessagePart.Text("done")),
+                ),
+            ),
+        )
+            .withChatVoiceReplyPlainText(parsed)
+            .withChatVoiceReplyToolError(ChatVoiceReplyError(ChatVoiceReplyErrorCode.BALANCE))
+
+        val projectedErr = failedVoiceReply.withoutVoiceCallAudioTagsForNormalContext()
+        assertTrue(projectedErr.toText().contains("晚上好。"))
+    }
+
     private fun assistantMessage(text: String): UIMessage {
         return UIMessage(
             role = MessageRole.ASSISTANT,

@@ -65,11 +65,7 @@ fun ChatMessageNerdLine(
                         },
                         content = {
                             Text(text = "${usage.promptTokens.formatNumber()} tokens")
-                            if (usage.cachedTokensReported) {
-                                Text(text = "(${usage.cachedTokens.formatNumber()} cached)")
-                            } else {
-                                Text(text = stringResource(R.string.message_cached_tokens_unreported))
-                            }
+                            Text(text = "(${usage.cachedTokens.formatNumber()} cached)")
                         }
                     )
                     // Output tokens

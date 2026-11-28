@@ -467,7 +467,18 @@ private fun UIMessage.voiceCallMetadataText(key: String): String? {
 
 internal fun UIMessage.withoutVoiceCallAudioTagsForNormalContext(): UIMessage {
     if (role != MessageRole.ASSISTANT) return this
-    return copy(parts = parts.map(UIMessagePart::withoutVoiceCallAudioTagData))
+    // Materialized voice replies mirror spoken text into Text parts for local search/copy,
+    // which would teach the LLM on later turns to repeat voice tool calls in plain text.
+    val omitMaterializedVoiceReplyText =
+        chatVoiceReply() != null &&
+            hasChatVoiceReplyTool() &&
+            !hasChatVoiceReplyToolError()
+    val projectedParts = if (omitMaterializedVoiceReplyText) {
+        parts.filterNot { it is UIMessagePart.Text }
+    } else {
+        parts
+    }
+    return copy(parts = projectedParts.map(UIMessagePart::withoutVoiceCallAudioTagData))
 }
 
 internal fun List<UIMessagePart>.withoutVoiceCallAudioTagsForChatDisplay(): List<UIMessagePart> {

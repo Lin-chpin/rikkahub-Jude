@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_mcp_tool_loading_policy">MCP tool loading</string>
+    <string name="setting_mcp_tool_loading_policy_desc">Automatic keeps all schemas for small catalogs and loads larger MCP catalogs on demand.</string>
+    <string name="setting_mcp_tool_loading_auto">Auto</string>
+    <string name="setting_mcp_tool_loading_full">Full</string>
+    <string name="setting_mcp_tool_loading_on_demand">On demand</string>
+    <string name="setting_mcp_usage_guide">Usage guide</string>
+    <string name="setting_mcp_usage_guide_desc">Added to the dynamic system prompt when a tool from this server is available.</string>
+    <string name="setting_mcp_usage_guide_placeholder">Recommended call order, authentication notes, or parameter cautions</string>
+    <string name="setting_mcp_tool_pinned">Keep this tool resident</string>
+    <string name="setting_mcp_tool_pinned_desc">Pinned tools keep their complete schema in every normal chat request.</string>
+</resources>

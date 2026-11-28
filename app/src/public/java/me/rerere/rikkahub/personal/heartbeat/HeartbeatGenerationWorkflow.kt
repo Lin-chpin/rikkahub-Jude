@@ -565,7 +565,13 @@ class HeartbeatGenerationWorkflow(
         runStartedAtMillis: Long,
         createIfMissing: Boolean,
     ): Uuid? {
-        val appended = chatService.appendExternalMessage(conversationId, assistant, message, createIfMissing) {
+        val deliveredMessage = message.withHeartbeatProactiveMetadata()
+        val appended = chatService.appendExternalMessage(
+            conversationId,
+            assistant,
+            deliveredMessage,
+            createIfMissing,
+        ) {
             deliveryGuard.beforeDelivery(
                 conversationId = conversationId,
                 runStartedAtMillis = runStartedAtMillis,
@@ -574,6 +580,21 @@ class HeartbeatGenerationWorkflow(
         }
         return conversationId.takeIf { appended }
     }
+
+    private fun UIMessage.withHeartbeatProactiveMetadata(): UIMessage = copy(
+        parts = parts.map { part ->
+            if (part is UIMessagePart.Text) {
+                part.copy(
+                    metadata = buildJsonObject {
+                        part.metadata?.forEach { (key, value) -> put(key, value) }
+                        put("heartbeat_proactive", true)
+                    },
+                )
+            } else {
+                part
+            }
+        },
+    )
 
     private fun List<UIMessage>.filterCompletedToolMessages(): List<UIMessage> =
         filterNot { message ->
