@@ -116,7 +116,7 @@ class SettingsStore(
         val COMPRESS_PROMPT = stringPreferencesKey("compress_prompt")
         val ELEVENLABS_VOICE_DIRECTOR_PROMPT = stringPreferencesKey("elevenlabs_voice_director_prompt")
         val COMPRESS_OPENAI_CONFIG = stringPreferencesKey("compress_openai_config")
-        val MCP_TOOL_EMBEDDING_CONFIG = stringPreferencesKey("mcp_tool_embedding_config")
+        val MCP_TOOL_SEMANTIC_CONFIG = stringPreferencesKey("mcp_tool_embedding_config")
         val VOICE_CALL_AUDIO_TAG_CONFIG = stringPreferencesKey("voice_call_audio_tag_config")
         val VOICE_CALL_AUDIO_TAG_MODEL = stringPreferencesKey("voice_call_audio_tag_model")
         val ASR_CUSTOM_VOCABULARY = stringPreferencesKey("asr_custom_vocabulary")
@@ -214,9 +214,9 @@ class SettingsStore(
                 compressOpenAIConfig = preferences[COMPRESS_OPENAI_CONFIG]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: CompressOpenAIConfig(),
-                mcpToolEmbeddingConfig = preferences[MCP_TOOL_EMBEDDING_CONFIG]?.let {
+                mcpToolSemanticConfig = preferences[MCP_TOOL_SEMANTIC_CONFIG]?.let {
                     JsonInstant.decodeFromString(it)
-                } ?: McpToolEmbeddingConfig(),
+                } ?: McpToolSemanticConfig(),
                 assistantId = preferences[SELECT_ASSISTANT]?.let { Uuid.parse(it) }
                     ?: DEFAULT_ASSISTANT_ID,
                 assistantTags = preferences[ASSISTANT_TAGS]?.let {
@@ -545,8 +545,8 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.COMPRESS_PROMPT] = settings.compressPrompt
         preferences[SettingsStore.ELEVENLABS_VOICE_DIRECTOR_PROMPT] = settings.elevenLabsVoiceDirectorPrompt
         preferences[SettingsStore.COMPRESS_OPENAI_CONFIG] = JsonInstant.encodeToString(settings.compressOpenAIConfig)
-        preferences[SettingsStore.MCP_TOOL_EMBEDDING_CONFIG] =
-            JsonInstant.encodeToString(settings.mcpToolEmbeddingConfig)
+        preferences[SettingsStore.MCP_TOOL_SEMANTIC_CONFIG] =
+            JsonInstant.encodeToString(settings.mcpToolSemanticConfig)
         preferences.remove(SettingsStore.VOICE_CALL_AUDIO_TAG_CONFIG)
         preferences.remove(SettingsStore.VOICE_CALL_AUDIO_TAG_MODEL)
         preferences.remove(SettingsStore.ASR_CUSTOM_VOCABULARY)
@@ -629,7 +629,7 @@ data class Settings(
     val compressPrompt: String = DEFAULT_COMPRESS_PROMPT,
     val elevenLabsVoiceDirectorPrompt: String = DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT,
     val compressOpenAIConfig: CompressOpenAIConfig = CompressOpenAIConfig(),
-    val mcpToolEmbeddingConfig: McpToolEmbeddingConfig = McpToolEmbeddingConfig(),
+    val mcpToolSemanticConfig: McpToolSemanticConfig = McpToolSemanticConfig(),
     val assistantId: Uuid = DEFAULT_ASSISTANT_ID,
     val providers: List<ProviderSetting> = DEFAULT_PROVIDERS,
     val assistants: List<Assistant> = DEFAULT_ASSISTANTS,
@@ -693,12 +693,19 @@ data class ImageGenerationOpenAIConfig(
 )
 
 @Serializable
-data class McpToolEmbeddingConfig(
+data class McpToolSemanticConfig(
     val enabled: Boolean = false,
-    val modelId: String = "",
+    // The connected chat model is stored by UUID so its own provider credentials remain in use.
+    val modelUuid: Uuid? = null,
     val useSeparateApi: Boolean = false,
     val apiKey: String = "",
     val baseUrl: String = "https://api.openai.com/v1",
+    val chatModelId: String = "",
+    val chatCompletionsPath: String = "/chat/completions",
+    val useResponseApi: Boolean = false,
+    // Retained under their old serialized names so saved API credentials still load.
+    @SerialName("modelId") val legacyModelId: String = "",
+    @SerialName("selectedModelId") val legacySelectedModelId: String = "",
 )
 
 @Serializable

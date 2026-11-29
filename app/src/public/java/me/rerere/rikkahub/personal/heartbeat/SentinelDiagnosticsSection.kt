@@ -34,7 +34,11 @@ internal fun SentinelDiagnosticsSection(diagnostics: SentinelDiagnostics, state:
         null -> R.string.sentinel_diagnostics_called_unknown
     }))
     HeartbeatInfoRow(stringResource(R.string.heartbeat_run_reason_label), sentinelReasonText(diagnostics.reason))
-    diagnostics.reason.takeUnless { it == "not_started" }?.let { Text(stringResource(R.string.sentinel_diagnostics_reason_code, it)) }
+    diagnostics.reason.takeUnless { it == "not_started" }?.let { reason ->
+        HeartbeatDiagnosticBubble {
+            Text(stringResource(R.string.sentinel_diagnostics_reason_code, reason))
+        }
+    }
     HeartbeatInfoRow(stringResource(R.string.heartbeat_trigger_source_label), diagnostics.triggerSource ?: noRecord)
     HeartbeatInfoRow(stringResource(R.string.heartbeat_run_updated_at_label), timestamp(diagnostics.updatedAtMillis) ?: noRecord)
     HeartbeatInfoRow(stringResource(R.string.heartbeat_run_duration_label), diagnostics.durationMillis?.let { "${it / 1000}s" } ?: noRecord)

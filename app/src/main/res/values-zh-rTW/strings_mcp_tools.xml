@@ -7,7 +7,7 @@
     <string name="setting_mcp_tool_loading_full">完整（預設）</string>
     <string name="setting_mcp_tool_loading_on_demand_desc">先提供精簡工具目錄，呼叫時再載入完整參數；工具很多時改用伺服器搜尋。</string>
     <string name="setting_mcp_tool_loading_on_demand">按需（推薦）</string>
-    <string name="setting_mcp_tool_embedding_hint">選擇自動或按需且工具數量較多時，可在「預設模型／提示詞」設定語意檢索模型，提升工具匹配效果。</string>
+    <string name="setting_mcp_tool_semantic_hint">工具較多時，可在「預設模型／提示詞」中為 MCP 語意檢索選擇聊天模型。</string>
     <string name="setting_mcp_usage_guide">使用指引</string>
     <string name="setting_mcp_usage_guide_desc">此伺服器的工具可用時，指引會加入動態系統提示詞。</string>
     <string name="setting_mcp_usage_guide_placeholder">推薦呼叫順序、身分驗證說明或參數注意事項</string>

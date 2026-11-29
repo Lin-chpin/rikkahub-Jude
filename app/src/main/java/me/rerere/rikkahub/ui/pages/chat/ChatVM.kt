@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
@@ -156,11 +155,6 @@ class ChatVM(
     val settings: StateFlow<Settings> =
         settingsStore.settingsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, Settings.dummy())
 
-    // 网络搜索
-    val enableWebSearch = settings.map {
-        it.enableWebSearch
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
     // 错误状态
     val errors: StateFlow<List<ChatError>> = chatService.errors
 
@@ -194,6 +188,14 @@ class ChatVM(
                     (assistant.avatar as? Avatar.Image)?.url == old.url || assistant.background == old.url || assistant.voiceCallBackground == old.url
                 }
                 if (!referenced) filesManager.deleteChatFiles(listOf(old.url.toUri()))
+            }
+        }
+    }
+
+    fun setAssistantWebSearchEnabled(assistantId: Uuid, enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.update { current ->
+                current.withAssistantWebSearchEnabled(assistantId, enabled)
             }
         }
     }
@@ -558,4 +560,20 @@ class ChatVM(
         }
     }
 
+}
+
+internal fun Settings.withAssistantWebSearchEnabled(assistantId: Uuid, enabled: Boolean): Settings {
+    if (assistants.none { it.id == assistantId }) return this
+    val enablingFromGlobalOff = enabled && !enableWebSearch
+    // Opening the legacy global gate must not activate other assistants whose old defaults were on.
+    return copy(
+        enableWebSearch = enableWebSearch || enabled,
+        assistants = assistants.map { assistant ->
+            when {
+                assistant.id == assistantId -> assistant.copy(webSearchEnabled = enabled)
+                enablingFromGlobalOff -> assistant.copy(webSearchEnabled = false)
+                else -> assistant
+            }
+        },
+    )
 }

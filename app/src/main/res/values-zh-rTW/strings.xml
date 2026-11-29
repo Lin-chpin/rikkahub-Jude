@@ -57,6 +57,7 @@
   <string name="assistant_page_background_crop_title">調整背景顯示區域</string>
   <string name="assistant_page_background_crop_desc">拖動圖片選擇顯示區域，雙指捏合可縮放。</string>
   <string name="assistant_page_background_crop_reset">重設</string>
+  <string name="assistant_page_background_crop_save">儲存</string>
   <string name="assistant_page_balanced">平衡</string>
   <string name="assistant_page_body_key">Body Key</string>
   <string name="assistant_page_body_value">Body 值 (JSON)</string>

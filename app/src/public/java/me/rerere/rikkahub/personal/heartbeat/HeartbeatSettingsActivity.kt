@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.getCurrentChatModel
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.ui.components.ui.permission.PermissionManager
@@ -57,15 +58,29 @@ import org.koin.android.ext.android.inject
 import java.text.DateFormat
 import java.util.Date
 
+internal fun resolveHeartbeatSettingsAssistant(
+    settings: me.rerere.rikkahub.data.datastore.Settings,
+    assistantId: String?,
+) =
+    assistantId?.let { id -> settings.assistants.firstOrNull { it.id.toString() == id } }
+        ?: settings.getCurrentAssistant()
+
 class HeartbeatSettingsActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_ASSISTANT_ID = "heartbeat_assistant_id"
+    }
+
     private val settingsStore: SettingsStore by inject()
     private var activeAssistantStore: HeartbeatConfigStore? = null
+    private var requestedAssistantId by mutableStateOf<String?>(null)
+    private var noticeAssistantIdToClear: String? = null
     private var exactAlarmAllowed by mutableStateOf(true)
     private var batteryOptimizationIgnored by mutableStateOf<Boolean?>(null)
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setRequestedAssistant(intent)
         enableEdgeToEdge()
         refreshSetupChecks()
         setContent {
@@ -79,8 +94,8 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                 )
                 PermissionManager(permissionState = notificationPermissionState)
                 val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
-                val currentAssistant = settings.getCurrentAssistant()
-                val currentModel = settings.getCurrentChatModel()
+                val currentAssistant = resolveHeartbeatSettingsAssistant(settings, requestedAssistantId)
+                val currentModel = settings.findModelById(currentAssistant.chatModelId ?: settings.chatModelId)
                 val currentAssistantId = currentAssistant.id.toString()
                 val assistantStore = remember(currentAssistantId) {
                     activeAssistantStore?.close()
@@ -98,6 +113,9 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                 val nextTriggerAt by assistantStore.nextTriggerAt.collectAsStateWithLifecycle()
                 var draft by remember(currentAssistantId, storedConfig) {
                     mutableStateOf(storedConfig)
+                }
+                var promptExpanded by rememberSaveable(currentAssistantId) {
+                    mutableStateOf(assistantStore.readPromptExpanded())
                 }
                 var showSentinelIntervalMismatch by remember(currentAssistantId) {
                     mutableStateOf(storedConfig.sentinelIntervalsExceedHeartbeat())
@@ -192,7 +210,11 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                         }
                         HeartbeatExpandableSection(
                             title = stringResource(R.string.heartbeat_prompt_label),
-                            initiallyExpanded = true,
+                            expandedState = promptExpanded,
+                            onExpandedChange = { expanded ->
+                                promptExpanded = expanded
+                                assistantStore.recordPromptExpanded(expanded)
+                            },
                         ) {
                             OutlinedTextField(
                                 value = draft.heartbeatPrompt,
@@ -348,7 +370,22 @@ class HeartbeatSettingsActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshSetupChecks()
+        noticeAssistantIdToClear?.let { assistantId ->
+            SentinelReadiness.clearPendingNotice(this, assistantId)
+            noticeAssistantIdToClear = null
+        }
         HeartbeatScheduler.sync(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        setRequestedAssistant(intent)
+    }
+
+    private fun setRequestedAssistant(intent: Intent) {
+        requestedAssistantId = intent.getStringExtra(EXTRA_ASSISTANT_ID)
+        noticeAssistantIdToClear = requestedAssistantId
     }
 
     private fun refreshSetupChecks() {

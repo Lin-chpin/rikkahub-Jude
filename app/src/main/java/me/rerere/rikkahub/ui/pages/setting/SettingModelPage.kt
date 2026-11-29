@@ -70,6 +70,7 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TRANSLATION_PROMPT
 import me.rerere.rikkahub.ui.components.ai.ReasoningButton
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.FormItem
@@ -133,7 +134,7 @@ fun SettingModelPage(vm: SettingVM = koinViewModel()) {
             }
 
             item {
-                DefaultMcpToolEmbeddingSetting(settings = settings, vm = vm)
+                DefaultMcpToolSemanticSetting(settings = settings, vm = vm)
             }
         }
     }
@@ -757,27 +758,53 @@ private fun DefaultCompressModelSetting(
 }
 
 @Composable
-private fun DefaultMcpToolEmbeddingSetting(
+private fun DefaultMcpToolSemanticSetting(
     settings: Settings,
     vm: SettingVM,
 ) {
     var showModal by remember { mutableStateOf(false) }
-    val config = settings.mcpToolEmbeddingConfig
+    val config = settings.mcpToolSemanticConfig
     ModelFeatureCard(
-        title = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model), maxLines = 1) },
-        description = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model_desc)) },
+        title = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model), maxLines = 1) },
+        description = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model_desc)) },
         icon = { Icon(HugeIcons.Notebook01, null) },
         actions = {
-            Text(
-                text = when {
-                    !config.enabled -> stringResource(R.string.setting_model_page_mcp_embedding_disabled)
-                    config.modelId.isBlank() -> stringResource(R.string.setting_model_page_mcp_embedding_auto_model)
-                    else -> config.modelId
-                },
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-            )
+            Box(modifier = Modifier.weight(1f)) {
+                if (config.useSeparateApi) {
+                    SeparateOpenAIModelSelector(
+                        providerName = stringResource(R.string.setting_model_page_mcp_semantic_provider_name),
+                        modelId = config.chatModelId,
+                        apiKey = config.apiKey,
+                        baseUrl = config.baseUrl,
+                        chatCompletionsPath = config.chatCompletionsPath,
+                        useResponseApi = config.useResponseApi,
+                        onModelIdChange = { modelId ->
+                            vm.updateSettings(
+                                settings.copy(mcpToolSemanticConfig = config.copy(chatModelId = modelId)),
+                            )
+                        },
+                        modelType = ModelType.CHAT,
+                        modifier = Modifier.wrapContentWidth(),
+                    )
+                } else {
+                    ModelSelector(
+                        modelId = config.modelUuid ?: settings.getCurrentChatModel()?.id ?: settings.chatModelId,
+                        type = ModelType.CHAT,
+                        onSelect = { model ->
+                            vm.updateSettings(
+                                settings.copy(
+                                    mcpToolSemanticConfig = config.copy(
+                                        modelUuid = model.id.takeIf { model.modelId.isNotBlank() },
+                                    ),
+                                ),
+                            )
+                        },
+                        providers = settings.providers,
+                        allowClear = true,
+                        modifier = Modifier.wrapContentWidth(),
+                    )
+                }
+            }
             IconButton(
                 onClick = { showModal = true },
                 colors = IconButtonDefaults.filledTonalIconButtonColors(),
@@ -799,77 +826,54 @@ private fun DefaultMcpToolEmbeddingSetting(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FormItem(
-                    label = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model)) },
-                    description = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model_desc)) },
+                    label = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model)) },
+                    description = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model_desc)) },
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(stringResource(R.string.setting_model_page_mcp_embedding_enabled))
+                        Text(stringResource(R.string.setting_model_page_mcp_semantic_enabled))
                         Switch(
                             checked = config.enabled,
                             onCheckedChange = { enabled ->
-                                vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(enabled = enabled)))
+                                vm.updateSettings(settings.copy(mcpToolSemanticConfig = config.copy(enabled = enabled)))
                             },
-                        )
-                    }
-                    OutlinedTextField(
-                        value = config.modelId,
-                        onValueChange = { modelId ->
-                            vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(modelId = modelId)))
-                        },
-                        label = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model_id)) },
-                        placeholder = { Text("text-embedding-3-small / gemini-embedding-001") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
-                }
-
-                FormItem(
-                    label = { Text(stringResource(R.string.setting_model_page_mcp_embedding_api)) },
-                    description = { Text(stringResource(R.string.setting_model_page_mcp_embedding_api_desc)) },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(stringResource(R.string.setting_model_page_mcp_embedding_separate_api))
-                        Switch(
-                            checked = config.useSeparateApi,
-                            onCheckedChange = { useSeparateApi ->
-                                vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(useSeparateApi = useSeparateApi)))
-                            },
-                        )
-                    }
-                    if (config.useSeparateApi) {
-                        OutlinedTextField(
-                            value = config.apiKey,
-                            onValueChange = { apiKey ->
-                                vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(apiKey = apiKey)))
-                            },
-                            label = { Text(stringResource(R.string.setting_provider_page_api_key)) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
-                        OutlinedTextField(
-                            value = config.baseUrl,
-                            onValueChange = { baseUrl ->
-                                vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(baseUrl = baseUrl)))
-                            },
-                            label = { Text(stringResource(R.string.setting_provider_page_api_base_url)) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
                         )
                     }
                 }
 
-                Text(
-                    text = stringResource(R.string.setting_model_page_mcp_embedding_recommendations),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                SeparateOpenAIConfigForm(
+                    title = stringResource(R.string.setting_model_page_mcp_semantic_api),
+                    description = stringResource(R.string.setting_model_page_mcp_semantic_api_desc),
+                    toggleLabel = stringResource(R.string.setting_model_page_mcp_semantic_separate_api),
+                    enabled = config.useSeparateApi,
+                    apiKey = config.apiKey,
+                    baseUrl = config.baseUrl,
+                    chatCompletionsPath = config.chatCompletionsPath,
+                    useResponseApi = config.useResponseApi,
+                    onEnabledChange = { enabled ->
+                        vm.updateSettings(
+                            settings.copy(mcpToolSemanticConfig = config.copy(useSeparateApi = enabled)),
+                        )
+                    },
+                    onApiKeyChange = { apiKey ->
+                        vm.updateSettings(settings.copy(mcpToolSemanticConfig = config.copy(apiKey = apiKey)))
+                    },
+                    onBaseUrlChange = { baseUrl ->
+                        vm.updateSettings(settings.copy(mcpToolSemanticConfig = config.copy(baseUrl = baseUrl)))
+                    },
+                    onChatCompletionsPathChange = { path ->
+                        vm.updateSettings(
+                            settings.copy(mcpToolSemanticConfig = config.copy(chatCompletionsPath = path)),
+                        )
+                    },
+                    onUseResponseApiChange = { useResponseApi ->
+                        vm.updateSettings(
+                            settings.copy(mcpToolSemanticConfig = config.copy(useResponseApi = useResponseApi)),
+                        )
+                    },
                 )
             }
         }
@@ -989,17 +993,6 @@ private fun ImageGenerationOpenAIConfigForm(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
-                    value = config.modelId,
-                    onValueChange = { modelId ->
-                        vm.updateSettings(
-                            settings.copy(imageGenerationOpenAIConfig = config.copy(modelId = modelId))
-                        )
-                    },
-                    label = { Text(stringResource(R.string.setting_model_page_image_generation_api_model)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
-                )
                 OutlinedTextField(
                     value = config.apiKey,
                     onValueChange = { apiKey ->

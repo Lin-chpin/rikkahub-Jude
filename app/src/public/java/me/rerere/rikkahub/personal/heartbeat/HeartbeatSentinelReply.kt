@@ -6,13 +6,25 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+
+internal fun sentinelNoBodyReceipt(
+    explicitPass: Boolean,
+    finalResponseRequestedTool: Boolean,
+): String = when {
+    explicitPass -> "模型主动跳过本轮回复。截图和工具执行结果见随附卡片。"
+    finalResponseRequestedTool -> "模型未生成正文：最终回复仍请求了工具，已达到工具步数上限。执行结果见随附卡片。"
+    else -> "模型未生成正文。截图和工具执行结果见随附卡片。"
+}
 
 internal suspend fun preserveSentinelReplyOnFailure(
     messages: List<UIMessage>,
@@ -42,12 +54,38 @@ internal fun sentinelReplyEvidence(
     messages: List<UIMessage>,
     screenshot: UIMessagePart.Image?,
 ): List<UIMessagePart> = buildList {
-    messages.filter { it.role == MessageRole.ASSISTANT }
-        .flatMap { it.parts }
-        .filterIsInstance<UIMessagePart.Tool>()
-        .filter { it.toolName == SentinelRun.NAME && it.isExecuted }
-        .forEach { add(it) }
+    messages.asSequence()
+        .filter { it.role == MessageRole.ASSISTANT }
+        .forEach { message ->
+            val turnSignature = message.turnThoughtSignature()
+            message.parts.asSequence()
+                .filterIsInstance<UIMessagePart.Tool>()
+                .filter { it.toolName == SentinelRun.NAME && it.isExecuted }
+                .forEach { tool ->
+                    add(tool.withTurnThoughtSignature(turnSignature))
+                }
+        }
     screenshot?.let { add(it) }
+}
+
+private fun UIMessage.turnThoughtSignature(): JsonElement? =
+    parts.asSequence()
+        .filterIsInstance<UIMessagePart.Tool>()
+        .mapNotNull { it.metadata?.get("thoughtSignature")?.takeUnless { sig -> sig is JsonNull } }
+        .firstOrNull()
+        ?: parts.asSequence()
+            .mapNotNull { it.metadata?.get("thoughtSignature")?.takeUnless { sig -> sig is JsonNull } }
+            .firstOrNull()
+
+private fun UIMessagePart.Tool.withTurnThoughtSignature(turnSignature: JsonElement?): UIMessagePart.Tool {
+    val existing = metadata?.get("thoughtSignature")?.takeUnless { it is JsonNull }
+    if (existing != null || turnSignature == null) return this
+    return copy(
+        metadata = buildJsonObject {
+            metadata?.forEach { (key, value) -> put(key, value) }
+            put("thoughtSignature", turnSignature)
+        },
+    )
 }
 
 /** A completed observation survives failure of the subsequent model request. */
@@ -90,7 +128,7 @@ internal fun sentinelFailureReply(
             appendLine("截图：${if (captured) "成功" else "未完成（$status）"}。")
             if (captured && screenshot == null) appendLine("截图附件未能保存。")
             appendLine("识图：${if (recognized) "成功" else "未完成（$status）"}。")
-            append("后续回复：$reason，未取得完整的 AI 回复。实际工具结果见随附卡片。")
+            append("后续回复：续轮失败。$reason。未取得完整的 AI 回复。实际工具结果见随附卡片。")
         })) + evidence,
     )
     return receipt.copy(finishedAt = receipt.createdAt)

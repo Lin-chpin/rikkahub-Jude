@@ -284,7 +284,7 @@ private fun McpToolLoadingPolicySelector(
             )
             if (policy != McpToolLoadingPolicy.ALWAYS_FULL) {
                 Text(
-                    text = stringResource(R.string.setting_mcp_tool_embedding_hint),
+                    text = stringResource(R.string.setting_mcp_tool_semantic_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

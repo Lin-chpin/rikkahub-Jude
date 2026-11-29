@@ -146,6 +146,41 @@ class ToolProtocolRoundTripTest {
             .jsonObject["result"]!!.jsonPrimitive.content)
     }
 
+    @Test
+    fun `Google degrades unsigned historical tool on Gemini 3 without dropping signed parallel tools`() {
+        val api = GoogleProvider(OkHttpClient())
+        val gemini3Params = TextGenerationParams(Model(modelId = "gemini-3.8-flash-medium"), suppressContentLogs = true)
+        val unsignedSentinel = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Text("proactive text"),
+                UIMessagePart.Tool(
+                    toolCallId = "call_unsigned",
+                    toolName = "sentinel_observe",
+                    input = """{"purpose":"check"}""",
+                    output = listOf(UIMessagePart.Text("""{"status":"accessibility_disconnected"}""")),
+                    metadata = buildJsonObject { put("google_function_call_id", "call_unsigned") },
+                ),
+            ),
+        )
+        val signedTool = completedGoogleTool("get_time_info", "native_sig", "sig_A", "15:32")
+
+        val contents = api.buildCompletionRequestBody(
+            messages = listOf(unsignedSentinel, UIMessage.user("hello"), signedTool),
+            params = gemini3Params,
+        ).getValue("contents").jsonArray
+
+        assertEquals(listOf("model", "user", "model", "user"), contents.map {
+            it.jsonObject.getValue("role").jsonPrimitive.content
+        })
+        val firstParts = contents[0].jsonObject.getValue("parts").jsonArray
+        assertFalse(firstParts.any { it.jsonObject.containsKey("functionCall") })
+        assertTrue(firstParts.any { it.jsonObject["text"]?.jsonPrimitive?.content?.contains("sentinel_observe") == true })
+        val signedParts = contents[2].jsonObject.getValue("parts").jsonArray
+        assertTrue(signedParts.single().jsonObject.containsKey("functionCall"))
+        assertEquals("sig_A", signedParts.single().jsonObject["thoughtSignature"]!!.jsonPrimitive.content)
+    }
+
     private fun completedGoogleTool(name: String, id: String, signature: String, result: String) =
         UIMessage(
             role = MessageRole.ASSISTANT,

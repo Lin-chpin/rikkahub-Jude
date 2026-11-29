@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.ai.core.InputSchema
+import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpTool
 import me.rerere.rikkahub.data.db.AppDatabase
@@ -34,7 +35,7 @@ internal data class ToolSearchMatch(
 
 class ToolSearchIndex internal constructor(
     private val database: AppDatabase,
-    private val embeddingSearch: McpToolEmbeddingSearch? = null,
+    private val semanticSearch: McpToolSemanticSearch? = null,
 ) {
     private val mutex = Mutex()
 
@@ -82,6 +83,7 @@ class ToolSearchIndex internal constructor(
         allowedDocumentIds: Set<String> = emptySet(),
         limit: Int = 6,
         settings: Settings? = null,
+        chatModel: Model? = null,
     ): List<ToolSearchMatch> = withContext(Dispatchers.IO) {
         if (query.isBlank() || limit <= 0) return@withContext emptyList()
 
@@ -89,42 +91,68 @@ class ToolSearchIndex internal constructor(
             allowedDocumentIds.isEmpty() || it.documentId in allowedDocumentIds
         }
         if (searchSnapshot.isEmpty()) return@withContext emptyList()
-        if (settings != null && settings.mcpToolEmbeddingConfig.enabled) {
-            embeddingSearch?.search(query, searchSnapshot, limit, settings)
+        val config = settings?.mcpToolSemanticConfig
+        val semanticEnabled = config?.enabled == true
+        val lexicalLimit = if (semanticEnabled) {
+            MAX_SEMANTIC_CANDIDATES
+        } else {
+            limit
+        }
+        val lexicalMatches = searchLexically(query, searchSnapshot, lexicalLimit)
+
+        if (settings != null && semanticEnabled) {
+            val semanticCandidates = if (searchSnapshot.size <= MAX_SEMANTIC_CANDIDATES) {
+                searchSnapshot
+            } else {
+                val lexicalDocuments = lexicalMatches.map { it.document }
+                val lexicalIds = lexicalDocuments.mapTo(mutableSetOf(), ToolSearchDocument::documentId)
+                (lexicalDocuments + searchSnapshot.filterNot { it.documentId in lexicalIds })
+                    .take(MAX_SEMANTIC_CANDIDATES)
+            }
+            semanticSearch?.search(
+                query = query,
+                candidateDocuments = semanticCandidates,
+                limit = limit,
+                settings = settings,
+                currentChatModel = chatModel,
+            )
                 ?.let { return@withContext it }
         }
 
-        mutex.withLock {
-            val allowed = indexedDocuments.filter {
-                allowedDocumentIds.isEmpty() || it.documentId in allowedDocumentIds
-            }
-            if (allowed.isEmpty()) return@withLock emptyList()
+        lexicalMatches.take(limit)
+    }
 
-            val allowedById = allowed.associateBy { it.documentId }
-            val rankedIds = runCatching {
-                val cursor = db.query(
-                    """
-                    SELECT document_id
-                    FROM mcp_tool_fts
-                    WHERE mcp_tool_fts MATCH jieba_query(?)
-                    ORDER BY bm25(mcp_tool_fts, 8.0, 4.0, 2.0, 1.0)
-                    """.trimIndent(),
-                    arrayOf(query),
-                )
-                cursor.use {
-                    buildList {
-                        while (it.moveToNext()) add(it.getString(0))
-                    }
+    private suspend fun searchLexically(
+        query: String,
+        allowed: List<ToolSearchDocument>,
+        limit: Int,
+    ): List<ToolSearchMatch> = mutex.withLock {
+        if (allowed.isEmpty()) return@withLock emptyList()
+        val allowedById = allowed.associateBy { it.documentId }
+        val rankedIds = runCatching {
+            val cursor = db.query(
+                """
+                SELECT document_id
+                FROM mcp_tool_fts
+                WHERE mcp_tool_fts MATCH jieba_query(?)
+                ORDER BY bm25(mcp_tool_fts, 8.0, 4.0, 2.0, 1.0)
+                """.trimIndent(),
+                arrayOf(query),
+            )
+            cursor.use {
+                buildList {
+                    while (it.moveToNext()) add(it.getString(0))
                 }
-            }.getOrDefault(emptyList())
+            }
+        }.getOrDefault(emptyList())
 
-            val bm25 = rankByBm25Order(allowedById, rankedIds, limit)
-            if (bm25.isNotEmpty()) return@withLock bm25
-            fallbackSearch(query, allowed, limit)
-        }
+        rankByBm25Order(allowedById, rankedIds, limit)
+            .ifEmpty { fallbackSearch(query, allowed, limit) }
     }
 
     companion object {
+        internal const val MAX_SEMANTIC_CANDIDATES = 32
+
         internal fun documentsFor(servers: List<McpServerConfig>): List<ToolSearchDocument> =
             servers.asSequence()
                 .filter { it.commonOptions.enable }

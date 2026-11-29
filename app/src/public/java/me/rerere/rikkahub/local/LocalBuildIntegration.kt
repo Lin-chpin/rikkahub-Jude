@@ -7,8 +7,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -22,6 +29,7 @@ import me.rerere.rikkahub.personal.heartbeat.HeartbeatScheduleTool
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatScheduler
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatSettingsActivity
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatUserActivity
+import me.rerere.rikkahub.personal.heartbeat.SentinelReadiness
 import me.rerere.rikkahub.ui.components.ui.CardGroupScope
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.icons.HeartIcon
@@ -33,6 +41,8 @@ import kotlin.uuid.Uuid
  * English mode remains a personal-only integration; the heartbeat is now part of public.
  */
 object LocalBuildIntegration {
+    private val sentinelCheckScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     fun onApplicationCreated(application: Application) {
         HeartbeatNotifications.createChannel(application)
         HeartbeatScheduler.sync(application)
@@ -40,6 +50,19 @@ object LocalBuildIntegration {
         val enabled = store.read().enabled
         store.close()
         if (!enabled) HeartbeatForegroundService.stopPersistent(application)
+        SentinelReadiness.restorePendingNotice(application)
+        sentinelCheckScope.launch {
+            SentinelReadiness.checkAllAssistantsAsync(application)
+        }
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : LifecycleEventObserver {
+            override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
+                if (event == Lifecycle.Event.ON_START) {
+                    sentinelCheckScope.launch {
+                        SentinelReadiness.checkAllAssistantsAsync(application)
+                    }
+                }
+            }
+        })
     }
 
     fun onUserMessageSent(context: Context, message: UIMessage, assistantId: Uuid?) {

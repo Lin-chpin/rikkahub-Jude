@@ -75,7 +75,7 @@ fun SearchPickerButton(
 
     ToggleSurface(
         modifier = modifier,
-        checked = enableSearch || model?.tools?.contains(BuiltInTools.Search) == true,
+        checked = enableSearch,
         onClick = {
             showSearchPicker = true
         }
@@ -90,7 +90,7 @@ fun SearchPickerButton(
                 modifier = Modifier.size(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (model?.tools?.contains(BuiltInTools.Search) == true) {
+                if (enableSearch && model?.tools?.contains(BuiltInTools.Search) == true) {
                     Icon(
                         imageVector = HugeIcons.AiSearch02,
                         contentDescription = stringResource(R.string.use_web_search),
@@ -166,13 +166,12 @@ private fun SearchPicker(
 ) {
     val navBackStack = LocalNavController.current
 
-    // 模型内置搜索
-    if (model != null && isBuiltInSearchModel(model)) {
-        BuiltInSearchSetting(model = model, provider = provider)
-    }
+    // Model capability stays model-scoped; whether this assistant may use it stays assistant-scoped.
+    if (model != null && isBuiltInSearchModel(model)) BuiltInSearchSetting(model = model, provider = provider)
 
-    // 如果没有开启内置搜索，显示搜索服务选择
-    if (model?.tools?.contains(BuiltInTools.Search) != true) {
+    if (model?.tools?.contains(BuiltInTools.Search) == true) {
+        AssistantWebSearchSetting(enableSearch = enableSearch, onToggleSearch = onToggleSearch)
+    } else {
         AppSearchSettings(
             enableSearch = enableSearch,
             onDismiss = onDismiss,
@@ -182,6 +181,39 @@ private fun SearchPicker(
             settings = settings,
             onUpdateSearchService = onUpdateSearchService
         )
+    }
+}
+
+@Composable
+private fun AssistantWebSearchSetting(
+    enableSearch: Boolean,
+    onToggleSearch: (Boolean) -> Unit,
+) {
+    Card {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(HugeIcons.GlobalSearch, null)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.assistant_page_web_search_title),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = stringResource(R.string.assistant_page_web_search_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalContentColor.current.copy(alpha = 0.8f),
+                )
+            }
+            Switch(checked = enableSearch, onCheckedChange = onToggleSearch)
+        }
     }
 }
 
@@ -229,11 +261,7 @@ private fun AppSearchSettings(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    text = if (enableSearch) {
-                        stringResource(R.string.web_search_enabled)
-                    } else {
-                        stringResource(R.string.web_search_disabled)
-                    },
+                    text = stringResource(R.string.assistant_page_web_search_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = LocalContentColor.current.copy(alpha = 0.8f)
                 )

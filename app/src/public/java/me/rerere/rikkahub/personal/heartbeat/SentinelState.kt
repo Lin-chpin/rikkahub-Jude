@@ -41,6 +41,7 @@ data class SentinelState(
         active = true,
         consecutiveRounds = consecutiveRounds + 1,
         anchorAtMillis = now,
+        ordinaryNotBeforeMillis = 0,
         pauseReason = null,
     )
     fun exit(now: Long, reason: String? = null) = copy(
@@ -48,7 +49,7 @@ data class SentinelState(
         ordinaryNotBeforeMillis = 0, pauseReason = reason,
     )
     fun invalidate() = copy(revision = revision + 1)
-    fun canObserve(now: Long) = pauseReason == null && now >= ordinaryNotBeforeMillis
+    fun canObserve(now: Long) = pauseReason == null && (active || now >= ordinaryNotBeforeMillis)
 }
 
 fun HeartbeatConfig.forCurrentCycle(state: SentinelState): HeartbeatConfig =

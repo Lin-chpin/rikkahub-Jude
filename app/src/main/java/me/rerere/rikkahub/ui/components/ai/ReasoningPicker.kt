@@ -48,7 +48,6 @@ import me.rerere.rikkahub.ui.components.ui.icons.ReasoningMedium
 import kotlin.math.roundToInt
 
 private val levels = ReasoningLevel.entries
-private val levelCount = levels.size
 
 @Composable
 fun ReasoningButton(
@@ -56,20 +55,31 @@ fun ReasoningButton(
     onlyIcon: Boolean = false,
     reasoningLevel: ReasoningLevel,
     onUpdateReasoningLevel: (ReasoningLevel) -> Unit,
+    supportedLevels: List<ReasoningLevel> = levels,
 ) {
+    val availableLevels = supportedLevels.ifEmpty { levels }
+    val displayedLevel = reasoningLevel.takeIf { it in availableLevels }
+        ?: when (reasoningLevel) {
+            ReasoningLevel.XHIGH -> availableLevels.firstOrNull { it == ReasoningLevel.HIGH }
+            ReasoningLevel.OFF -> availableLevels.firstOrNull { it == ReasoningLevel.LOW }
+            else -> null
+        }
+        ?: availableLevels.firstOrNull { it != ReasoningLevel.AUTO }
+        ?: availableLevels.first()
     var showPicker by remember { mutableStateOf(false) }
     val description = stringResource(R.string.reasoning_picker_title)
 
     if (showPicker) {
         ReasoningPicker(
-            reasoningLevel = reasoningLevel,
+            reasoningLevel = displayedLevel,
             onDismissRequest = { showPicker = false },
-            onUpdateReasoningLevel = onUpdateReasoningLevel
+            onUpdateReasoningLevel = onUpdateReasoningLevel,
+            supportedLevels = availableLevels,
         )
     }
 
     ToggleSurface(
-        checked = reasoningLevel.isEnabled,
+        checked = displayedLevel.isEnabled,
         onClick = { showPicker = true },
         modifier = modifier.semantics { contentDescription = description },
     ) {
@@ -82,7 +92,7 @@ fun ReasoningButton(
                 modifier = Modifier.size(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                ReasoningIcon(reasoningLevel)
+                ReasoningIcon(displayedLevel)
             }
             if (!onlyIcon) Text(stringResource(R.string.setting_provider_page_reasoning))
         }
@@ -94,11 +104,22 @@ fun ReasoningPicker(
     reasoningLevel: ReasoningLevel,
     onDismissRequest: () -> Unit = {},
     onUpdateReasoningLevel: (ReasoningLevel) -> Unit,
+    supportedLevels: List<ReasoningLevel> = levels,
 ) {
-    val currentIndex = levels.indexOf(reasoningLevel).coerceAtLeast(0)
+    val availableLevels = supportedLevels.ifEmpty { levels }
+    val selectedLevel = reasoningLevel.takeIf { it in availableLevels }
+        ?: when (reasoningLevel) {
+            ReasoningLevel.XHIGH -> availableLevels.firstOrNull { it == ReasoningLevel.HIGH }
+            ReasoningLevel.OFF -> availableLevels.firstOrNull { it == ReasoningLevel.LOW }
+            else -> null
+        }
+        ?: availableLevels.firstOrNull { it != ReasoningLevel.AUTO }
+        ?: availableLevels.first()
+    val levelCount = availableLevels.size
+    val currentIndex = availableLevels.indexOf(selectedLevel).coerceAtLeast(0)
     var sliderValue by remember { mutableFloatStateOf(currentIndex.toFloat()) }
 
-    LaunchedEffect(currentIndex) {
+    LaunchedEffect(currentIndex, availableLevels) {
         sliderValue = currentIndex.toFloat()
     }
 
@@ -137,11 +158,11 @@ fun ReasoningPicker(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val iconColor by animateColorAsState(
-                    if (reasoningLevel.isEnabled) MaterialTheme.colorScheme.primary
+                    if (selectedLevel.isEnabled) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurface
                 )
                 Icon(
-                    imageVector = when (reasoningLevel) {
+                    imageVector = when (selectedLevel) {
                         ReasoningLevel.OFF -> HugeIcons.Idea
                         ReasoningLevel.AUTO -> HugeIcons.Idea01
                         ReasoningLevel.LOW -> ReasoningLow
@@ -154,7 +175,7 @@ fun ReasoningPicker(
                     tint = iconColor,
                 )
                 Text(
-                    text = reasoningLevel.label(),
+                    text = selectedLevel.label(),
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
@@ -169,7 +190,7 @@ fun ReasoningPicker(
                     onValueChangeFinished = {
                         val snappedIndex = sliderValue.roundToInt().coerceIn(0, levelCount - 1)
                         sliderValue = snappedIndex.toFloat()
-                        onUpdateReasoningLevel(levels[snappedIndex])
+                        onUpdateReasoningLevel(availableLevels[snappedIndex])
                     },
                     valueRange = 0f..(levelCount - 1).toFloat(),
                     steps = levelCount - 2,
@@ -200,9 +221,10 @@ fun ReasoningPicker(
                 )
 
                 ReasoningScale(
-                    selectedLevel = reasoningLevel,
+                    selectedLevel = selectedLevel,
+                    supportedLevels = availableLevels,
                     onSelect = { level ->
-                        sliderValue = levels.indexOf(level).toFloat()
+                        sliderValue = availableLevels.indexOf(level).toFloat()
                         onUpdateReasoningLevel(level)
                     }
                 )
@@ -214,13 +236,14 @@ fun ReasoningPicker(
 @Composable
 private fun ReasoningScale(
     selectedLevel: ReasoningLevel,
+    supportedLevels: List<ReasoningLevel>,
     onSelect: (ReasoningLevel) -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        levels.forEach { level ->
+        supportedLevels.forEach { level ->
             val selected = level == selectedLevel
             val tickColor by animateColorAsState(
                 if (selected) MaterialTheme.colorScheme.primary

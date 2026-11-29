@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,6 +125,7 @@ fun AssistantBackgroundImage(
     model: String,
     modifier: Modifier = Modifier,
     crop: BackgroundCropTransform = BackgroundCropTransform(),
+    cropState: State<BackgroundCropTransform>? = null,
     opacity: Float = 1f,
     sourceAspectRatio: Float? = null,
     onSourceAspectRatio: ((Float) -> Unit)? = null,
@@ -143,14 +145,6 @@ fun AssistantBackgroundImage(
         val baseImageWidth = if (aspect > frameAspectRatio) maxHeight * aspect else maxWidth
         val baseImageHeight = if (aspect > frameAspectRatio) maxHeight else maxWidth / aspect
         val normalizedCrop = crop.normalized()
-        val imageWidth = baseImageWidth * normalizedCrop.zoom
-        val imageHeight = baseImageHeight * normalizedCrop.zoom
-        val translation = backgroundCropTranslation(
-            transform = normalizedCrop,
-            viewportWidth = viewportWidthPx,
-            viewportHeight = viewportHeightPx,
-            imageAspectRatio = aspect,
-        )
 
         AsyncImage(
             model = model,
@@ -167,8 +161,18 @@ fun AssistantBackgroundImage(
                 }
             },
             modifier = Modifier
-                .requiredSize(imageWidth, imageHeight)
+                .requiredSize(baseImageWidth, baseImageHeight)
                 .graphicsLayer {
+                    // Read the live draft in the draw layer so each gesture frame avoids layout work.
+                    val currentCrop = (cropState?.value ?: normalizedCrop).normalized()
+                    val translation = backgroundCropTranslation(
+                        transform = currentCrop,
+                        viewportWidth = viewportWidthPx,
+                        viewportHeight = viewportHeightPx,
+                        imageAspectRatio = aspect,
+                    )
+                    scaleX = currentCrop.zoom
+                    scaleY = currentCrop.zoom
                     translationX = translation.x
                     translationY = translation.y
                     alpha = opacity.coerceIn(0f, 1f)

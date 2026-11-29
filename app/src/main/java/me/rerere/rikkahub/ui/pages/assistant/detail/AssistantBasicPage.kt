@@ -35,6 +35,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ai.provider.ModelType
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.providers.isOfficialGoogleEndpoint
+import me.rerere.ai.provider.providers.officialGoogleReasoningLevels
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
@@ -50,6 +55,7 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 import kotlin.math.roundToInt
+import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.model.Tag as DataTag
 
 @Composable
@@ -60,6 +66,7 @@ fun AssistantBasicPage(id: String) {
         }
     )
     val assistant by vm.assistant.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
     val providers by vm.providers.collectAsStateWithLifecycle()
     val tags by vm.tags.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -83,6 +90,7 @@ fun AssistantBasicPage(id: String) {
         AssistantBasicContent(
             modifier = Modifier.padding(innerPadding),
             assistant = assistant,
+            defaultChatModelId = settings.chatModelId,
             providers = providers,
             tags = tags,
             onUpdate = { vm.update(it, assistant) },
@@ -95,6 +103,7 @@ fun AssistantBasicPage(id: String) {
 internal fun AssistantBasicContent(
     modifier: Modifier = Modifier,
     assistant: Assistant,
+    defaultChatModelId: Uuid,
     providers: List<me.rerere.ai.provider.ProviderSetting>,
     tags: List<DataTag>,
     onUpdate: (Assistant) -> Unit,
@@ -463,11 +472,17 @@ internal fun AssistantBasicContent(
                     Text(stringResource(R.string.assistant_page_thinking_budget))
                 },
             ) {
+                val modelId = assistant.chatModelId ?: defaultChatModelId
+                val model = providers.findModelById(modelId)
+                val supportedLevels = (model?.findProvider(providers) as? ProviderSetting.Google)
+                    ?.takeIf { it.isOfficialGoogleEndpoint() }
+                    ?.let { officialGoogleReasoningLevels(model.modelId) }
                 ReasoningButton(
                     reasoningLevel = assistant.reasoningLevel,
                     onUpdateReasoningLevel = { level ->
                         onUpdate(assistant.copy(reasoningLevel = level))
-                    }
+                    },
+                    supportedLevels = supportedLevels ?: me.rerere.ai.core.ReasoningLevel.entries,
                 )
             }
             HorizontalDivider()
@@ -570,6 +585,7 @@ internal fun AssistantBasicContent(
                 backgroundOpacityProvider = { voiceCallBackgroundOpacityState.displayValue },
                 labelResId = R.string.assistant_page_voice_call_background,
                 descriptionResId = R.string.assistant_page_voice_call_background_desc,
+                isVoiceCallBackground = true,
                 onUpdate = { background, crop ->
                     onUpdate(
                         assistant.copy(

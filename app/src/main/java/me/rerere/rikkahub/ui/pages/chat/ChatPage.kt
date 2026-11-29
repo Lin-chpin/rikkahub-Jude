@@ -130,7 +130,6 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
     val currentChatModel = remember(setting) { setting.getCurrentChatModel() }
-    val enableWebSearch by vm.enableWebSearch.collectAsStateWithLifecycle()
     val errors by vm.errors.collectAsStateWithLifecycle()
     val initialization = vm.conversationInitialization
     val initializationError = (initialization as? UiState.Error)?.error
@@ -231,7 +230,6 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
                             navController = navController,
                             vm = vm,
                             chatListState = chatListState,
-                            enableWebSearch = enableWebSearch,
                             currentChatModel = currentChatModel,
                             bigScreen = true,
                             errors = errors,
@@ -263,7 +261,6 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
                             navController = navController,
                             vm = vm,
                             chatListState = chatListState,
-                            enableWebSearch = enableWebSearch,
                             currentChatModel = currentChatModel,
                             bigScreen = false,
                             errors = errors,
@@ -333,7 +330,6 @@ private fun ChatPageContent(
     navController: Navigator,
     vm: ChatVM,
     chatListState: LazyListState,
-    enableWebSearch: Boolean,
     currentChatModel: Model?,
     errors: List<ChatError>,
     onDismissError: (Uuid) -> Unit,
@@ -479,9 +475,9 @@ private fun ChatPageContent(
                     onCancelClick = {
                         vm.stopGeneration()
                     },
-                    enableSearch = enableWebSearch,
-                    onToggleSearch = {
-                        vm.updateSettings(setting.copy(enableWebSearch = !enableWebSearch))
+                    enableSearch = setting.enableWebSearch && assistant.webSearchEnabled,
+                    onToggleSearch = { enabled ->
+                        vm.setAssistantWebSearchEnabled(assistant.id, enabled)
                     },
                     onSendClick = {
                         if (currentChatModel == null) {

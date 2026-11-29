@@ -57,6 +57,7 @@
   <string name="assistant_page_background_crop_title">调整背景显示区域</string>
   <string name="assistant_page_background_crop_desc">拖动图片选择显示区域，双指捏合可缩放。</string>
   <string name="assistant_page_background_crop_reset">重置</string>
+  <string name="assistant_page_background_crop_save">保存</string>
   <string name="assistant_page_balanced">平衡</string>
   <string name="assistant_page_body_key">Body Key</string>
   <string name="assistant_page_body_value">Body 值 (JSON)</string>
@@ -849,9 +850,8 @@
   <string name="setting_model_page_image_generation_model">生图模型</string>
   <string name="setting_model_page_image_generation_model_desc">选择支持生图的模型；可以使用已有聊天模型，或配置独立生图 API。</string>
   <string name="setting_model_page_image_generation_api_title">生图专用 API</string>
-  <string name="setting_model_page_image_generation_api_desc">连接 OpenAI Images 兼容接口。DeepSeek Janus 可通过自建 brain 服务接入：Base URL 填 http://主机:8788/v1，模型填 brain/januspro；Janus-Pro 默认按 384x384 请求。该服务需要 GPU 和服务端 API Key，DeepSeek 官方 API Key 不提供生图。</string>
+  <string name="setting_model_page_image_generation_api_desc">DeepSeek 官方 API Key 不提供生图。</string>
   <string name="setting_model_page_image_generation_api_toggle">单独使用生图 API</string>
-  <string name="setting_model_page_image_generation_api_model">生图模型 ID</string>
   <string name="setting_model_page_image_generation_api_size">图片尺寸覆盖（可选）</string>
   <string name="setting_model_page_ocr_model">OCR 模型</string>
   <string name="setting_model_page_ocr_model_desc">用于图像光学字符识别的模型</string>

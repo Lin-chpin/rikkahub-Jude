@@ -6,6 +6,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import me.rerere.common.android.Logging
 
 object HeartbeatScheduler {
@@ -300,7 +304,8 @@ class HeartbeatAlarmReceiver : BroadcastReceiver() {
 
 class HeartbeatBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
+        val action = intent?.action
+        if (action == Intent.ACTION_BOOT_COMPLETED) {
             HeartbeatConfigStore(context).run {
                 readAllConfigs().forEach { config ->
                     HeartbeatConfigStore(context, config.assistantId).run {
@@ -312,6 +317,19 @@ class HeartbeatBootReceiver : BroadcastReceiver() {
                 close()
             }
         }
-        HeartbeatScheduler.sync(context)
+        val appContext = context.applicationContext
+        val pendingResult = runCatching { goAsync() }.getOrNull()
+        if (pendingResult != null) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    SentinelReadiness.checkAllAssistantsAsync(appContext)
+                    HeartbeatScheduler.sync(appContext)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        } else {
+            HeartbeatScheduler.sync(appContext)
+        }
     }
 }

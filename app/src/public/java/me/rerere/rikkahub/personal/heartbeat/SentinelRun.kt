@@ -79,7 +79,7 @@ class SentinelRun(
     fun tool(): Tool? {
         if (autonomousWake) return null
         if (!config.enabled || !config.sentinel.enabled) return null
-        if (!manualTrigger && System.currentTimeMillis() < initialState.ordinaryNotBeforeMillis) {
+        if (!manualTrigger && !initialState.active && System.currentTimeMillis() < initialState.ordinaryNotBeforeMillis) {
             store.updateSentinelDiagnostics { it.complete("skipped", "ordinary_wait", System.currentTimeMillis(), false) }
             return null
         }
@@ -129,7 +129,7 @@ class SentinelRun(
         used = true
         val now = System.currentTimeMillis()
         val current = store.readSentinelState()
-        if (!manualTrigger && now < current.ordinaryNotBeforeMillis) {
+        if (!manualTrigger && !initialState.active && now < current.ordinaryNotBeforeMillis) {
             store.updateSentinelDiagnostics { it.complete("skipped", "ordinary_wait", now, true) }
             return response("ordinary_wait", "No screenshot taken because the ordinary heartbeat interval has not elapsed.")
         }

@@ -87,6 +87,18 @@ sealed interface GenerationChunk {
     ) : GenerationChunk
 }
 
+internal data class GenerationStepLimit(
+    val maxToolSteps: Int,
+    val finalResponseAfterLimit: Boolean,
+) {
+    val requestCount: Int
+        get() = maxToolSteps + if (finalResponseAfterLimit) 1 else 0
+
+    fun allowsTools(stepIndex: Int): Boolean = stepIndex < maxToolSteps
+
+    fun allowsDynamicToolPrompt(stepIndex: Int): Boolean = allowsTools(stepIndex)
+}
+
 class GenerationHandler(
     private val context: Context,
     private val providerManager: ProviderManager,
@@ -111,6 +123,7 @@ class GenerationHandler(
         includeMemoriesInPrompt: Boolean = assistant.enableMemory,
         tools: List<Tool> = emptyList(),
         maxSteps: Int = 256,
+        finalResponseAfterMaxSteps: Boolean = false,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
         conversationSystemPrompt: String? = null,
         conversationContextSummary: String? = null,
@@ -136,6 +149,7 @@ class GenerationHandler(
             ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
         val projectGeminiRelayToolHistory = shouldProjectGeminiRelayToolHistory(model, provider)
+        val stepLimit = GenerationStepLimit(maxSteps, finalResponseAfterMaxSteps)
 
         var messages: List<UIMessage> = messages
         var startNewAssistantMessagePending = startNewAssistantMessage
@@ -163,21 +177,25 @@ class GenerationHandler(
                 catalog = toolCatalog,
                 plan = plan,
                 searchTools = { query, allowedIds, limit ->
-                    toolSearchIndex.search(query, allowedIds, limit, settings)
+                    toolSearchIndex.search(query, allowedIds, limit, settings, model)
                 },
             )
         } else {
             null
         }
 
-        for (stepIndex in 0 until maxSteps) {
+        for (stepIndex in 0 until stepLimit.requestCount) {
             val timing = GenerationTimingTrace("generation:$conversationId:$stepIndex")
             timing.mark("step_started")
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
             if (!suppressContentLogs) Log.i(TAG, "generateInternal: build tools($assistant)")
             val contextMessages = contextMessagesForGeneration(assistant, messages)
-            val selectedTools = dynamicSession?.toolsForStep(contextMessages) ?: allToolDefinitions
+            val selectedTools = if (stepLimit.allowsTools(stepIndex)) {
+                dynamicSession?.toolsForStep(contextMessages) ?: allToolDefinitions
+            } else {
+                emptyList()
+            }
             val toolsInternal = selectedTools.map { tool ->
                 if (tool.name in disabledToolNames) tool.copy(
                     needsApproval = false,
@@ -231,6 +249,7 @@ class GenerationHandler(
                         providerImpl = providerImpl,
                         provider = provider,
                         tools = toolsInternal,
+                        builtInToolsEnabled = stepLimit.allowsTools(stepIndex),
                         memories = memories ?: emptyList(),
                         includeMemoriesInPrompt = includeMemoriesInPrompt,
                         stream = assistant.streamOutput,
@@ -241,7 +260,11 @@ class GenerationHandler(
                         conversationModeInjectionIds = conversationModeInjectionIds,
                         conversationLorebookIds = conversationLorebookIds,
                         extraSystemPrompt = extraSystemPrompt,
-                        dynamicToolPrompt = dynamicSession?.dynamicPrompt(contextMessages),
+                        dynamicToolPrompt = if (stepLimit.allowsDynamicToolPrompt(stepIndex)) {
+                            dynamicSession?.dynamicPrompt(contextMessages)
+                        } else {
+                            null
+                        },
                         runtimeStateSystemPrompt = runtimeStateSystemPrompt,
                         runtimeUserContextPrompt = runtimeUserContextPrompt,
                         requestMessageParts = requestMessageParts.onlyWhile(requestMessagePartsEnabled),
@@ -461,6 +484,7 @@ class GenerationHandler(
         providerImpl: Provider<ProviderSetting>,
         provider: ProviderSetting,
         tools: List<Tool>,
+        builtInToolsEnabled: Boolean,
         memories: List<AssistantMemory>,
         includeMemoriesInPrompt: Boolean,
         stream: Boolean,
@@ -622,7 +646,7 @@ class GenerationHandler(
         }
         val sessionHeaders = geminiCacheOverrides.headers.filter { it.name.equals("session-id", ignoreCase = true) }
         val params = TextGenerationParams(
-            model = model,
+            model = if (builtInToolsEnabled) model else model.copy(tools = emptySet()),
             temperature = assistant.temperature,
             topP = assistant.topP,
             maxTokens = maxTokensOverride ?: assistant.maxTokens,

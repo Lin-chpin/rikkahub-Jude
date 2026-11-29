@@ -207,7 +207,11 @@ class GoogleProvider(
             return subscriptionProvider().generateText(messages, params)
         }
         return withContext(Dispatchers.IO) {
-            val requestBody = buildCompletionRequestBody(messages, params)
+            val requestBody = buildCompletionRequestBody(
+                messages,
+                params,
+                officialGoogleEndpoint = providerSetting.isOfficialGoogleEndpoint(),
+            )
 
             val url = buildUrl(
                 providerSetting = providerSetting,
@@ -274,7 +278,11 @@ class GoogleProvider(
     ): Flow<MessageChunk> = if (providerSetting.authType == GoogleAuthType.GEMINI_SUBSCRIPTION) {
         subscriptionProvider().streamText(messages, params)
     } else callbackFlow {
-        val requestBody = buildCompletionRequestBody(messages, params)
+        val requestBody = buildCompletionRequestBody(
+            messages,
+            params,
+            officialGoogleEndpoint = providerSetting.isOfficialGoogleEndpoint(),
+        )
 
         val url = buildUrl(
             providerSetting = providerSetting,
@@ -455,6 +463,7 @@ class GoogleProvider(
         params: TextGenerationParams,
         safetyCategories: List<String> = GOOGLE_SAFETY_CATEGORIES,
         sanitizeGeminiToolSchemas: Boolean = true,
+        officialGoogleEndpoint: Boolean = true,
     ): JsonObject = buildJsonObject {
         val systemInstructionText = buildGoogleSystemInstructionText(messages)
         if (systemInstructionText != null && !params.model.outputModalities.contains(Modality.IMAGE)) {
@@ -528,14 +537,28 @@ class GoogleProvider(
                 put("thinkingConfig", buildJsonObject {
                     put("includeThoughts", true)
 
+                    val reasoningLevel = if (officialGoogleEndpoint) {
+                        normalizeOfficialGoogleReasoningLevel(params.model.modelId, params.reasoningLevel)
+                    } else {
+                        params.reasoningLevel
+                    }
                     val isGeminiPro =
                         params.model.modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
+                    val isOfficialGemini4 =
+                        officialGoogleEndpoint && ModelRegistry.GEMINI_4.match(params.model.modelId)
+                    val isOfficialGemini3Image = officialGoogleEndpoint && (
+                        ModelRegistry.GEMINI_3_PRO_IMAGE.match(params.model.modelId) ||
+                            ModelRegistry.GEMINI_3_1_FLASH_IMAGE.match(params.model.modelId)
+                        )
 
-                    when (params.reasoningLevel) {
+                    when (reasoningLevel) {
                         ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
 
                         ReasoningLevel.OFF -> {
-                            if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
+                            if (isOfficialGemini4) {
+                                // Gemini 4 has no OFF level; map legacy saved OFF to its lowest supported level.
+                                put("thinkingLevel", "low")
+                            } else if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
                                 // Gemini 3.8 Flash rejects minimal; low is its lowest supported level.
                                 put("thinkingLevel", if (ModelRegistry.GEMINI_3_8_FLASH.match(params.model.modelId)) "low" else "minimal")
                             } else if (!isGeminiPro) {
@@ -545,14 +568,30 @@ class GoogleProvider(
                         }
 
                         else -> {
-                            if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
-                                when (params.reasoningLevel) {
+                            if (isOfficialGemini4) {
+                                put(
+                                    "thinkingLevel",
+                                    when (reasoningLevel) {
+                                        ReasoningLevel.LOW -> "low"
+                                        ReasoningLevel.MEDIUM -> "medium"
+                                        ReasoningLevel.HIGH -> "high"
+                                        ReasoningLevel.XHIGH -> if (
+                                            ModelRegistry.GEMINI_4_XHIGH.match(params.model.modelId)
+                                        ) "xhigh" else "high"
+                                        else -> error("Handled separately above")
+                                    },
+                                )
+                            } else if (
+                                ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
+                                isOfficialGemini3Image
+                            ) {
+                                when (reasoningLevel) {
                                     ReasoningLevel.LOW -> put("thinkingLevel", "low")
                                     ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
                                     else -> put("thinkingLevel", "high") // HIGH, XHIGH
                                 }
                             } else {
-                                put("thinkingBudget", params.reasoningLevel.budgetTokens)
+                                put("thinkingBudget", reasoningLevel.budgetTokens)
                             }
                         }
                     }
@@ -573,7 +612,7 @@ class GoogleProvider(
         // Contents (user messages)
         put(
             "contents",
-            buildContents(messages)
+            buildContents(messages, params.model.modelId)
         )
     }.mergeCustomBody(params.customBody)
 
@@ -687,13 +726,15 @@ class GoogleProvider(
         }
     }
 
-    private fun buildContents(messages: List<UIMessage>): JsonArray {
+    private fun buildContents(messages: List<UIMessage>, modelId: String = ""): JsonArray {
+        val requiresThoughtSignature = ModelRegistry.GEMINI_3_SERIES.match(modelId) ||
+            ModelRegistry.GEMINI_4.match(modelId)
         return buildJsonArray {
             messages
                 .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
                 .forEach { message ->
                     if (message.role == MessageRole.ASSISTANT) {
-                        addModelMessage(message)
+                        addModelMessage(message, requiresThoughtSignature)
                     } else {
                         addUserMessage(message)
                     }
@@ -701,7 +742,10 @@ class GoogleProvider(
         }.let { mergeAdjacentUserEntries(it, "parts") }
     }
 
-    private fun JsonArrayBuilder.addModelMessage(message: UIMessage) {
+    private fun JsonArrayBuilder.addModelMessage(
+        message: UIMessage,
+        requiresThoughtSignature: Boolean,
+    ) {
         val groups = groupPartsByToolBoundary(message.parts)
         val partsBuffer = mutableListOf<JsonObject>()
 
@@ -712,6 +756,18 @@ class GoogleProvider(
                 }
 
                 is PartGroup.Tools -> {
+                    val hasGroupSignature = group.tools.any { it.hasThoughtSignature() }
+                    if (requiresThoughtSignature && !hasGroupSignature) {
+                        // Gemini 3/4 rejects historical functionCall turns that lost their thoughtSignature;
+                        // degrade orphaned unsigned steps cleanly to text without forging a signature.
+                        group.tools.forEach { tool ->
+                            partsBuffer.add(buildJsonObject {
+                                put("text", tool.toUnsignedHistoryText())
+                            })
+                        }
+                        continue
+                    }
+
                     // 添加 functionCall 到 parts 缓冲
                     group.tools.forEach { partsBuffer.add(it.toFunctionCallPart()) }
 
@@ -802,6 +858,26 @@ class GoogleProvider(
         }
 
         else -> null
+    }
+
+    private fun UIMessagePart.Tool.hasThoughtSignature(): Boolean =
+        metadata?.get("thoughtSignature")
+            ?.takeUnless { it is kotlinx.serialization.json.JsonNull }
+            ?.jsonPrimitiveOrNull
+            ?.contentOrNull
+            ?.isNotBlank() == true
+
+    private fun UIMessagePart.Tool.toUnsignedHistoryText(): String = buildString {
+        append("[Historical tool call: $toolName; id=$toolCallId]\nArguments: ")
+        append(input.ifBlank { "{}" })
+        val resultText = output.filterIsInstance<UIMessagePart.Text>()
+            .joinToString("\n") { it.text }
+        if (resultText.isBlank()) {
+            append("\nResult: no result was stored")
+        } else {
+            append("\nResult:\n")
+            append(resultText)
+        }
     }
 
     private fun UIMessagePart.Tool.toFunctionCallPart() = buildJsonObject {

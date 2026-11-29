@@ -57,6 +57,7 @@
   <string name="assistant_page_background_crop_title">Adjust background display area</string>
   <string name="assistant_page_background_crop_desc">Drag the image to choose the visible area; pinch to zoom.</string>
   <string name="assistant_page_background_crop_reset">Reset</string>
+  <string name="assistant_page_background_crop_save">Save</string>
   <string name="assistant_page_balanced">Balanced</string>
   <string name="assistant_page_body_key">Body Key</string>
   <string name="assistant_page_body_value">Body Value (JSON)</string>
@@ -883,9 +884,8 @@
   <string name="setting_model_page_image_generation_model">Image Generation Model</string>
   <string name="setting_model_page_image_generation_model_desc">Choose a model that can generate images, or configure a separate image API.</string>
   <string name="setting_model_page_image_generation_api_title">Dedicated Image API</string>
-  <string name="setting_model_page_image_generation_api_desc">Connect an OpenAI Images compatible endpoint. For DeepSeek Janus with a self-hosted brain server, use Base URL http://HOST:8788/v1 and model brain/januspro; Janus-Pro defaults to size 384x384. The server needs a GPU and its own API key. The official DeepSeek API does not provide image generation.</string>
+  <string name="setting_model_page_image_generation_api_desc">The official DeepSeek API key does not provide image generation.</string>
   <string name="setting_model_page_image_generation_api_toggle">Use a separate image API</string>
-  <string name="setting_model_page_image_generation_api_model">Image model ID</string>
   <string name="setting_model_page_image_generation_api_size">Image size override (optional)</string>
   <string name="setting_model_page_ocr_model">OCR Model</string>
   <string name="setting_model_page_ocr_model_desc">Model used for optical character recognition on images</string>

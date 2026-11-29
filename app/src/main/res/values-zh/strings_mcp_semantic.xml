@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_model_page_mcp_semantic_model">MCP 工具语义检索</string>
+    <string name="setting_model_page_mcp_semantic_model_desc">可选择已连接的聊天模型，也可通过扳手配置独立 API。</string>
+    <string name="setting_model_page_mcp_semantic_enabled">启用工具语义检索</string>
+    <string name="setting_model_page_mcp_semantic_api">MCP 独立 API</string>
+    <string name="setting_model_page_mcp_semantic_api_desc">开启后，语义排序使用这份 API 自己的地址、密钥和所选聊天模型。</string>
+    <string name="setting_model_page_mcp_semantic_separate_api">单独使用 MCP API</string>
+    <string name="setting_model_page_mcp_semantic_provider_name">MCP API</string>
+</resources>

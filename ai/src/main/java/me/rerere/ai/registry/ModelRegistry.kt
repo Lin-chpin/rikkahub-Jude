@@ -162,6 +162,18 @@ object ModelRegistry {
         toolReasoningAbility()
     }
 
+    val GEMINI_4 = defineModel {
+        tokens("gemini", "4")
+        reasoningAbility()
+    }
+
+    val GEMINI_4_XHIGH = defineGroup {
+        add(
+            defineModel { tokens("gemini", "4", "neon") },
+            defineModel { tokens("gemini", "4", "hydrogen") },
+        )
+    }
+
     val GEMINI_2_5_IMAGE = defineModel {
         tokens("gemini", "2", "5", "flash", "image")
         visionInput()
@@ -172,6 +184,7 @@ object ModelRegistry {
         tokens("gemini", "3", "pro", "image")
         visionInput()
         imageOutput()
+        reasoningAbility()
     }
 
     val GEMINI_NANO_BANANA = defineModel {
@@ -188,6 +201,18 @@ object ModelRegistry {
 
     val GEMINI_3_FLASH = defineModel {
         tokens("gemini", "3", "flash")
+        visionInput()
+        toolReasoningAbility()
+    }
+
+    val GEMINI_3_7_FLASH = defineModel {
+        tokens("gemini", "3", "7", "flash")
+        visionInput()
+        toolReasoningAbility()
+    }
+
+    val GEMINI_3_6_FLASH = defineModel {
+        tokens("gemini", "3", "6", "flash")
         visionInput()
         toolReasoningAbility()
     }
@@ -240,11 +265,20 @@ object ModelRegistry {
     }
 
     val GEMINI_3_SERIES = defineGroup {
-        add(GEMINI_3_PRO, GEMINI_3_FLASH, GEMINI_3_1_PRO_PREVIEW, GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS, GEMINI_3_5, GEMINI_3_8_FLASH)
+        add(
+            GEMINI_3_PRO,
+            GEMINI_3_FLASH,
+            GEMINI_3_1_PRO_PREVIEW,
+            GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS,
+            GEMINI_3_5,
+            GEMINI_3_6_FLASH,
+            GEMINI_3_7_FLASH,
+            GEMINI_3_8_FLASH,
+        )
     }
 
     val GEMINI_SERIES = defineGroup {
-        add(GEMINI_20_FLASH, GEMINI_2_5_FLASH, GEMINI_2_5_PRO, GEMINI_3_SERIES, GEMINI_LATEST)
+        add(GEMINI_20_FLASH, GEMINI_2_5_FLASH, GEMINI_2_5_PRO, GEMINI_3_SERIES, GEMINI_4, GEMINI_LATEST)
     }
 
     private val CLAUDE_SONNET_3_5 = defineModel {
@@ -518,6 +552,7 @@ object ModelRegistry {
         GEMINI_20_FLASH,
         GEMINI_2_5_FLASH,
         GEMINI_2_5_PRO,
+        GEMINI_4,
         GEMINI_2_5_IMAGE,
         GEMINI_3_PRO_IMAGE,
         GEMINI_NANO_BANANA,

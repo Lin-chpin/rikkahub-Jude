@@ -28,4 +28,11 @@ class HeartbeatConfigTest {
         assertTrue(longer.sentinelIntervalsExceedHeartbeat())
         assertFalse(longer.normalized().sentinel.enabled)
     }
+
+    @Test
+    fun toolStepLimitDefaultsToFiveAndAllowsTwenty() {
+        assertEquals(5, HeartbeatConfig().maxToolSteps)
+        assertEquals(20, HeartbeatConfig(maxToolSteps = 20).normalized().maxToolSteps)
+        assertEquals(20, HeartbeatConfig(maxToolSteps = 21).normalized().maxToolSteps)
+    }
 }

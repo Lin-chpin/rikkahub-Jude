@@ -27,12 +27,22 @@ import androidx.compose.ui.unit.dp
 internal fun HeartbeatExpandableSection(
     title: String,
     initiallyExpanded: Boolean = false,
+    expandedState: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    var rememberedExpanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    val expanded = expandedState ?: rememberedExpanded
     val description = stringResource(if (expanded) R.string.heartbeat_section_expanded else R.string.heartbeat_section_collapsed)
     HeartbeatGlassSection {
-        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { stateDescription = description }) {
+        TextButton(
+            onClick = {
+                val nextExpanded = !expanded
+                if (expandedState == null) rememberedExpanded = nextExpanded
+                onExpandedChange?.invoke(nextExpanded)
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { stateDescription = description },
+        ) {
             Text(title + if (expanded) " ▴" else " ▾", style = MaterialTheme.typography.titleMedium)
         }
         if (expanded) content()

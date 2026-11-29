@@ -91,6 +91,10 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.providers.isOfficialGoogleEndpoint
+import me.rerere.ai.provider.providers.officialGoogleReasoningLevels
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.appTempFolder
@@ -511,6 +515,10 @@ fun ChatInput(
                                             onUpdateAssistant(assistant.copy(reasoningLevel = it))
                                         },
                                         onlyIcon = true,
+                                        supportedLevels = ((chatProvider as? ProviderSetting.Google)
+                                            ?.takeIf { it.isOfficialGoogleEndpoint() }
+                                            ?.let { officialGoogleReasoningLevels(model.modelId) })
+                                            ?: ReasoningLevel.entries,
                                     )
                                 }
 

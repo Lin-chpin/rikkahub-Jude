@@ -29,6 +29,15 @@ class HeartbeatSentinelReplyTest {
         UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("unfinished reply"))),
     )
 
+    @Test fun noBodyReceiptDistinguishesModelSkipAndExhaustedToolRequest() {
+        assertTrue(sentinelNoBodyReceipt(explicitPass = true, finalResponseRequestedTool = false)
+            .contains("模型主动跳过"))
+        assertTrue(sentinelNoBodyReceipt(explicitPass = false, finalResponseRequestedTool = false)
+            .contains("模型未生成正文"))
+        assertTrue(sentinelNoBodyReceipt(explicitPass = false, finalResponseRequestedTool = true)
+            .contains("已达到工具步数上限"))
+    }
+
     @Test fun rateLimitAfterObservationPreservesActualToolAndScreenshot() = runBlocking {
         val failure = HttpException("secret-response-body", statusCode = 429)
         var delivered: UIMessage? = null
@@ -43,6 +52,7 @@ class HeartbeatSentinelReplyTest {
         assertTrue(receipt.toText().contains("系统回执"))
         assertTrue(receipt.toText().contains("截图：成功"))
         assertTrue(receipt.toText().contains("识图：成功"))
+        assertTrue(receipt.toText().contains("后续回复：续轮失败"))
         assertTrue(receipt.toText().contains("回复模型服务限流"))
         assertFalse(receipt.toText().contains("unfinished reply"))
         assertFalse(receipt.toText().contains("secret-response-body"))
@@ -110,5 +120,38 @@ class HeartbeatSentinelReplyTest {
         }.exceptionOrNull()
         assertTrue(thrown is TimeoutCancellationException)
         assertEquals(listOf(observed, screenshot), requireNotNull(delivered).parts.drop(1))
+    }
+
+    @Test fun sentinelReplyEvidenceInheritsParallelTurnThoughtSignature() {
+        val leadingTimeTool = UIMessagePart.Tool(
+            toolCallId = "call_time",
+            toolName = "get_time_info",
+            input = "{}",
+            output = listOf(UIMessagePart.Text("15:26")),
+            metadata = kotlinx.serialization.json.buildJsonObject {
+                put("google_function_call_id", kotlinx.serialization.json.JsonPrimitive("call_time"))
+                put("thoughtSignature", kotlinx.serialization.json.JsonPrimitive("sig_parallel_0"))
+            },
+        )
+        val unsignedSentinel = observed.copy(
+            toolCallId = "call_sentinel",
+            metadata = kotlinx.serialization.json.buildJsonObject {
+                put("google_function_call_id", kotlinx.serialization.json.JsonPrimitive("call_sentinel"))
+            },
+        )
+        val stepMessages = listOf(
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(leadingTimeTool, unsignedSentinel)),
+        )
+        val evidence = sentinelReplyEvidence(stepMessages, screenshot = null)
+        val preserved = evidence.single() as UIMessagePart.Tool
+        assertEquals("sentinel_observe", preserved.toolName)
+        assertEquals(
+            kotlinx.serialization.json.JsonPrimitive("sig_parallel_0"),
+            preserved.metadata?.get("thoughtSignature"),
+        )
+        assertEquals(
+            kotlinx.serialization.json.JsonPrimitive("call_sentinel"),
+            preserved.metadata?.get("google_function_call_id"),
+        )
     }
 }

@@ -37,7 +37,7 @@
   <string name="heartbeat_min_interval">&#x6700;&#x77ED;&#x95F4;&#x9694;&#xFF08;&#x5206;&#x949F;&#xFF09;</string>
   <string name="heartbeat_max_interval">&#x6700;&#x957F;&#x95F4;&#x9694;&#xFF08;&#x5206;&#x949F;&#xFF09;</string>
   <string name="heartbeat_timeout">&#x5355;&#x6B21;&#x8D85;&#x65F6;&#xFF08;&#x79D2;&#xFF09;</string>
-  <string name="heartbeat_max_steps">&#x6700;&#x5927;&#x5DE5;&#x5177;&#x8C03;&#x7528;&#x6B65;&#x6570;</string>
+  <string name="heartbeat_max_steps">&#x6700;&#x5927;&#x5DE5;&#x5177;&#x8C03;&#x7528;&#x6B65;&#x6570;&#xFF08;1&#x2013;20&#xFF09;</string>
   <string name="heartbeat_allow_low_risk_writes">&#x5141;&#x8BB8;&#x4F4E;&#x98CE;&#x9669;&#x5199;&#x5165;&#x5DE5;&#x5177;</string>
   <string name="heartbeat_tool_policy_note">MCP &#x5DE5;&#x5177;&#x6309;&#x5F53;&#x524D;&#x754C;&#x9762;&#x52A9;&#x624B;&#x5DF2;&#x542F;&#x7528;&#x7684;&#x670D;&#x52A1;&#x5668;&#x548C;&#x5DE5;&#x5177;&#x4E3A;&#x51C6;&#xFF1B;&#x9700;&#x8981;&#x5BA1;&#x6279;&#x7684; MCP &#x5DE5;&#x5177;&#x4E0D;&#x4F1A;&#x5728;&#x540E;&#x53F0;&#x6267;&#x884C;&#x3002;</string>
   <string name="heartbeat_read_only_tools">&#x81EA;&#x52A8;&#x6267;&#x884C;&#x7684;&#x53EA;&#x8BFB;&#x5DE5;&#x5177;&#x540D;</string>
@@ -147,6 +147,13 @@
   <string name="sentinel_recheck">重新检查并恢复观察</string>
   <string name="sentinel_vision_problem">请检查识图模型、接口和网络。</string>
   <string name="sentinel_permission_problem">无障碍截图服务不可用，请检查授权。</string>
+  <string name="sentinel_both_prereqs_problem">无障碍截图服务与识图模型均未就绪，哨兵已自动关闭，原参数已保留；请检查两项前置条件后重新开启。</string>
+  <string name="sentinel_auto_disabled_title">哨兵已自动关闭</string>
+  <string name="sentinel_auto_disabled_both">“%1$s”的无障碍截图权限和识图模型均未就绪，已自动关闭哨兵开关（频率、识图模型、黑名单等参数已保留），后台已切换回普通心跳。请检查无障碍与识图设置后再重新开启。</string>
+  <string name="sentinel_auto_disabled_accessibility">“%1$s”的无障碍截图权限已关闭或失效，已自动关闭哨兵开关（频率、识图模型、黑名单等参数已保留），后台已切换回普通心跳。重新开启前请一并确认无障碍权限与识图模型就绪。</string>
+  <string name="sentinel_auto_disabled_vision">“%1$s”的识图模型配置不可用或不支持图片识别，已自动关闭哨兵开关（频率、无障碍权限、黑名单等参数已保留），后台已切换回普通心跳。重新开启前请一并确认识图模型与无障碍权限就绪。</string>
+  <string name="sentinel_auto_disabled_action">去检查哨兵设置</string>
+  <string name="sentinel_auto_disabled_dismiss">知道了</string>
   <string name="sentinel_capture_problem">截图工具发生故障，请重新检查服务；详细原因见日志。</string>
   <string name="sentinel_runtime_title">哨兵运行参数</string>
   <string name="sentinel_min_hint">例：3 分钟；必须不大于普通心跳最短间隔，最短可设为 1 分钟。</string>

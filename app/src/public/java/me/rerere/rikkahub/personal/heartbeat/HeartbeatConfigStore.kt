@@ -11,6 +11,14 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.responseMetadata
 
 private const val HEARTBEAT_LOG_TAG = "Heartbeat"
+private const val PROMPT_EXPANDED_KEY = "prompt_expanded"
+internal const val DEFAULT_HEARTBEAT_PROMPT_EXPANDED = true
+
+internal fun heartbeatPromptExpandedPreferenceKey(assistantId: String?): String =
+    assistantId?.let { "${PROMPT_EXPANDED_KEY}_$it" } ?: PROMPT_EXPANDED_KEY
+
+internal fun resolveHeartbeatPromptExpanded(savedValue: Boolean?): Boolean =
+    savedValue ?: DEFAULT_HEARTBEAT_PROMPT_EXPANDED
 
 /** SharedPreferences-backed heartbeat state, optionally isolated to one assistant. */
 class HeartbeatConfigStore(
@@ -101,6 +109,22 @@ class HeartbeatConfigStore(
     }
 
     fun read(): HeartbeatConfig = readFromDisk()
+
+    fun readPromptExpanded(): Boolean {
+        val key = heartbeatPromptExpandedPreferenceKey(assistantId)
+        val savedValue = if (preferences.contains(key)) {
+            preferences.getBoolean(key, DEFAULT_HEARTBEAT_PROMPT_EXPANDED)
+        } else {
+            null
+        }
+        return resolveHeartbeatPromptExpanded(savedValue)
+    }
+
+    fun recordPromptExpanded(expanded: Boolean) {
+        preferences.edit()
+            .putBoolean(heartbeatPromptExpandedPreferenceKey(assistantId), expanded)
+            .apply()
+    }
 
     fun update(config: HeartbeatConfig) {
         val normalized = config.normalized()

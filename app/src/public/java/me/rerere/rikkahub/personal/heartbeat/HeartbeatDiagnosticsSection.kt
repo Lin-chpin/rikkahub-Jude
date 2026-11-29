@@ -2,10 +2,13 @@ package me.rerere.rikkahub.personal.heartbeat
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -95,10 +98,12 @@ internal fun HeartbeatHistoryDiagnosticsSection(
             value = diagnostics.consecutiveFailures.toString(),
         )
         if (diagnostics.consecutiveFailures >= 3) {
-            Text(
-                text = stringResource(R.string.heartbeat_repeated_failure_hint),
-                color = MaterialTheme.colorScheme.error,
-            )
+            HeartbeatDiagnosticBubble {
+                Text(
+                    text = stringResource(R.string.heartbeat_repeated_failure_hint),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
         diagnostics.nextRetryAtMillis?.let { retryAt ->
             HeartbeatInfoRow(
@@ -131,20 +136,37 @@ internal fun HeartbeatInfoRow(
     label: String,
     value: String,
 ) {
-    Row(
+    HeartbeatDiagnosticBubble {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.Top,
+        ) {
+            Text(
+                text = label,
+                modifier = Modifier.width(112.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = value,
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun HeartbeatDiagnosticBubble(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.Top,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Text(
-            text = label,
-            modifier = Modifier.width(112.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = value,
-            modifier = Modifier.weight(1f),
-            color = MaterialTheme.colorScheme.onSurface,
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            content = content,
         )
     }
 }

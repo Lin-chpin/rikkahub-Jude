@@ -17,6 +17,7 @@ object HeartbeatNotifications {
     const val RUNNING_NOTIFICATION_ID = 47022
     private const val MESSAGE_NOTIFICATION_ID = 47023
     private const val FAILURE_NOTIFICATION_ID = 47024
+    private const val SENTINEL_DISABLED_NOTIFICATION_ID = 47025
     private const val QUESTION_NOTIFICATION_BASE = 47100
 
     fun createChannel(context: Context) {
@@ -114,6 +115,42 @@ object HeartbeatNotifications {
             .setContentIntent(contentIntent)
             .build()
         NotificationManagerCompat.from(context).notify(FAILURE_NOTIFICATION_ID, notification)
+    }
+
+    fun showSentinelDisabled(
+        context: Context,
+        assistantId: String,
+        title: String,
+        content: String,
+    ) {
+        createChannel(context)
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            SENTINEL_DISABLED_NOTIFICATION_ID,
+            Intent(context, HeartbeatSettingsActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(HeartbeatSettingsActivity.EXTRA_ASSISTANT_ID, assistantId)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.small_icon)
+            .setContentTitle(title)
+            .setContentText(content)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(SENTINEL_DISABLED_NOTIFICATION_ID, notification)
+        }
+    }
+
+    fun cancelSentinelDisabled(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(SENTINEL_DISABLED_NOTIFICATION_ID)
+        }
     }
 
     private fun notifyMessage(

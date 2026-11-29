@@ -83,7 +83,10 @@ internal fun SentinelSettingsSection(
                 else if (!config.enabled) Toast.makeText(context, R.string.sentinel_heartbeat_required, Toast.LENGTH_SHORT).show()
                 else if (config.sentinelIntervalsExceedHeartbeat()) showIntervalMismatch = true
                 else if (!config.sentinel.guideAccepted || !captureReady || !visionReady || config.heartbeatPrompt.isBlank()) showSetup = true
-                else onChange(config.copy(sentinel = config.sentinel.copy(enabled = true)))
+                else {
+                    SentinelReadiness.clearPendingNotice(context, assistant.id.toString())
+                    onChange(config.copy(sentinel = config.sentinel.copy(enabled = true)))
+                }
             })
         }
         TextButton(onClick = { showBlockedApps = true }) {
@@ -92,6 +95,7 @@ internal fun SentinelSettingsSection(
         if (state.pauseReason != null) {
             Text(stringResource(when {
                 state.pauseReason == "heartbeat_prompt_required" -> R.string.sentinel_prompt_required
+                state.pauseReason == SentinelReadinessCheck.REASON_BOTH_UNAVAILABLE -> R.string.sentinel_both_prereqs_problem
                 state.pauseReason.startsWith("vision") -> R.string.sentinel_vision_problem
                 state.pauseReason.startsWith("accessibility") -> R.string.sentinel_permission_problem
                 else -> R.string.sentinel_capture_problem
@@ -169,6 +173,7 @@ internal fun SentinelSettingsSection(
         confirmButton = { TextButton(
             enabled = config.enabled && captureReady && visionReady && !config.sentinelIntervalsExceedHeartbeat() && config.heartbeatPrompt.isNotBlank() && (acknowledged || config.sentinel.guideAccepted),
             onClick = {
+                SentinelReadiness.clearPendingNotice(context, assistant.id.toString())
                 onChange(config.copy(sentinel = config.sentinel.copy(enabled = true, guideAccepted = true)))
                 onResumeObservation(); showSetup = false
             },

@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.ProducerScope
@@ -44,6 +45,8 @@ import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
+import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.safeProviderIdentifier
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
@@ -188,6 +191,7 @@ internal class GeminiOAuthProvider(
         params = params,
         safetyCategories = CODE_ASSIST_SAFETY_CATEGORIES,
         sanitizeGeminiToolSchemas = false,
+        officialGoogleEndpoint = true,
     ).withAntigravitySessionId(projectId, params.sessionId)
 
     suspend fun generateImage(params: ImageGenerationParams): ImageGenerationResult = withContext(Dispatchers.IO) {
@@ -372,9 +376,28 @@ internal class GeminiOAuthProvider(
                 val failure = if (params.suppressContentLogs) {
                     privateRequestFailure(t, status, response)
                 } else if (response != null && !response.isSuccessful) {
-                    HttpException("Google Cloud Code Assist request failed", statusCode = status, cause = t)
+                    val rawBody = runCatching { response.body.string() }.getOrNull().orEmpty()
+                    val parsed = rawBody.takeIf(String::isNotBlank)?.let {
+                        runCatching { json.parseToJsonElement(it).parseErrorDetail() }.getOrNull()
+                    }
+                    val detailSummary = summarizeUpstreamErrorBody(rawBody)
+                    val httpFailure = HttpException(
+                        message = parsed?.message ?: "Google Cloud Code Assist request failed",
+                        statusCode = status,
+                        cause = parsed?.cause ?: t,
+                        providerCode = parsed?.providerCode,
+                        providerType = parsed?.providerType,
+                    )
+                    Log.w(
+                        TAG,
+                        "Gemini OAuth stream request failed: ${httpFailure.safeFailureDiagnostic()}" +
+                            (detailSummary?.let { " upstream=$it" } ?: ""),
+                    )
+                    httpFailure
                 } else {
-                    t ?: IOException("Google Cloud Code Assist stream failed")
+                    val otherFailure = t ?: IOException("Google Cloud Code Assist stream failed")
+                    Log.w(TAG, "Gemini OAuth stream request failed: ${otherFailure.safeFailureDiagnostic()}")
+                    otherFailure
                 }
                 response?.close()
                 resumeOnce(
@@ -436,7 +459,21 @@ internal class GeminiOAuthProvider(
         val failure: Throwable?,
     )
 
+    private fun summarizeUpstreamErrorBody(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        val parsed = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
+        val errorObj = parsed?.get("error") as? JsonObject ?: parsed
+        val statusText = errorObj?.get("status")?.let { (it as? JsonPrimitive)?.contentOrNull }
+        val messageText = errorObj?.get("message")?.let { (it as? JsonPrimitive)?.contentOrNull }
+        val combined = listOfNotNull(statusText, messageText).joinToString(": ")
+            .ifBlank { rawBody }
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return combined.take(400).takeIf(String::isNotBlank)
+    }
+
     private companion object {
+        private const val TAG = "GeminiOAuthProvider"
         val JSON_MEDIA_TYPE = "application/json".toMediaType()
         val MODEL_LIST_ENDPOINTS = GEMINI_GENERATE_ENDPOINTS
     }

@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +69,7 @@ import me.rerere.rikkahub.data.db.DatabaseMigrationTracker
 import me.rerere.rikkahub.data.db.MigrationState
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
+import me.rerere.rikkahub.data.event.AppStartupNoticeRegistry
 import me.rerere.rikkahub.service.UsageReminderService
 import me.rerere.rikkahub.ui.activity.SafeModeActivity
 import me.rerere.rikkahub.ui.components.ui.TTSController
@@ -262,6 +265,7 @@ class RouteActivity : ComponentActivity() {
             }
         }
         val migrationState by DatabaseMigrationTracker.state.collectAsStateWithLifecycle()
+        val startupNotice by AppStartupNoticeRegistry.notice.collectAsStateWithLifecycle()
 
         val startScreen = Screen.Chat(
             id = if (readBooleanPreference("create_new_conversation_on_start", true)) {
@@ -610,6 +614,39 @@ class RouteActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+                    startupNotice?.takeIf { migrationState !is MigrationState.Migrating }?.let { notice ->
+                        AlertDialog(
+                            onDismissRequest = {
+                                notice.onDismiss?.invoke()
+                                AppStartupNoticeRegistry.clear(notice.id)
+                            },
+                            title = { Text(notice.title) },
+                            text = { Text(notice.message) },
+                            confirmButton = {
+                                val actionLabel = notice.actionLabel
+                                if (actionLabel != null) {
+                                    TextButton(
+                                        onClick = {
+                                            notice.onAction?.invoke()
+                                            AppStartupNoticeRegistry.clear(notice.id)
+                                        },
+                                    ) {
+                                        Text(actionLabel)
+                                    }
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = {
+                                        notice.onDismiss?.invoke()
+                                        AppStartupNoticeRegistry.clear(notice.id)
+                                    },
+                                ) {
+                                    Text(notice.dismissLabel ?: stringResource(android.R.string.ok))
+                                }
+                            },
+                        )
                     }
                 }
             }

@@ -4,44 +4,55 @@ import android.net.Uri
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.BackgroundCropTransform
 import me.rerere.rikkahub.ui.components.ui.FormItem
-import me.rerere.rikkahub.ui.pages.chat.backgroundCropAfterGesture
 import me.rerere.rikkahub.ui.pages.chat.AssistantBackgroundImage
+import me.rerere.rikkahub.ui.pages.chat.backgroundCropAfterGesture
 import org.koin.compose.koinInject
 
 @Composable
@@ -53,6 +64,7 @@ fun BackgroundPicker(
     backgroundOpacityProvider: (() -> Float)? = null,
     labelResId: Int = R.string.assistant_page_chat_background,
     descriptionResId: Int = R.string.assistant_page_chat_background_desc,
+    isVoiceCallBackground: Boolean = false,
     onUpdate: (String?, BackgroundCropTransform) -> Unit
 ) {
     val filesManager: FilesManager = koinInject()
@@ -60,16 +72,46 @@ fun BackgroundPicker(
     var showUrlInput by remember { mutableStateOf(false) }
     var showCropEditor by remember { mutableStateOf(false) }
     var urlInput by remember { mutableStateOf("") }
-    var cropDraft by remember(crop, background) { mutableStateOf(crop.normalized()) }
+    var editorBackground by remember { mutableStateOf<String?>(null) }
+    var editorInitialCrop by remember { mutableStateOf(BackgroundCropTransform()) }
+    var stagedBackgroundUri by remember { mutableStateOf<Uri?>(null) }
     val previewOpacity = (backgroundOpacityProvider?.invoke() ?: backgroundOpacity).coerceIn(0f, 1f)
+    val configuration = LocalConfiguration.current
+    val shortScreenEdge = minOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(1)
+    val longScreenEdge = maxOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(1)
+    val screenAspectRatio = shortScreenEdge.toFloat() / longScreenEdge
+
+    fun beginCropEditor(
+        source: String,
+        initialCrop: BackgroundCropTransform,
+        stagedUri: Uri? = null,
+    ) {
+        editorBackground = source
+        editorInitialCrop = initialCrop.normalized()
+        stagedBackgroundUri = stagedUri
+        showCropEditor = true
+    }
+
+    fun dismissCropEditor(discardStagedImage: Boolean = true) {
+        if (discardStagedImage) {
+            stagedBackgroundUri?.let { filesManager.deleteChatFiles(listOf(it)) }
+        }
+        stagedBackgroundUri = null
+        editorBackground = null
+        showCropEditor = false
+    }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         uri?.let {
-            val localUris = filesManager.createChatFilesByContents(listOf(it))
-            localUris.firstOrNull()?.let { localUri ->
-                onUpdate(localUri.toString(), BackgroundCropTransform())
+            val localUri = filesManager.createChatFilesByContents(listOf(it)).firstOrNull()
+            localUri?.let { copiedUri ->
+                beginCropEditor(
+                    source = copiedUri.toString(),
+                    initialCrop = BackgroundCropTransform(),
+                    stagedUri = copiedUri,
+                )
             }
         }
     }
@@ -119,19 +161,24 @@ fun BackgroundPicker(
                 }
             }
 
-            BackgroundCropPreview(
-                model = background,
-                crop = crop,
-                opacity = previewOpacity,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(180.dp),
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                BackgroundCropPreview(
+                    model = background,
+                    crop = crop,
+                    opacity = previewOpacity,
+                    isVoiceCallBackground = isVoiceCallBackground,
+                    modifier = Modifier
+                        .widthIn(max = 160.dp)
+                        .aspectRatio(screenAspectRatio),
+                )
+            }
 
             TextButton(
                 onClick = {
-                    cropDraft = crop.normalized()
-                    showCropEditor = true
+                    beginCropEditor(background, crop)
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -218,7 +265,7 @@ fun BackgroundPicker(
                 TextButton(
                     onClick = {
                         if (urlInput.isNotBlank()) {
-                            onUpdate(urlInput.trim(), BackgroundCropTransform())
+                            beginCropEditor(urlInput.trim(), BackgroundCropTransform())
                             showUrlInput = false
                         }
                     }
@@ -238,65 +285,21 @@ fun BackgroundPicker(
         )
     }
 
-    if (showCropEditor && background != null) {
-        AlertDialog(
-            onDismissRequest = {
-                showCropEditor = false
-            },
-            title = {
-                Text(stringResource(R.string.assistant_page_background_crop_title))
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.assistant_page_background_crop_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    BackgroundCropPreview(
-                        model = background,
-                        crop = cropDraft,
-                        opacity = previewOpacity,
-                        onCropChange = { cropDraft = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(220.dp),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onUpdate(background, cropDraft.normalized())
-                        showCropEditor = false
-                    }
-                ) {
-                    Text(stringResource(R.string.assistant_page_confirm))
-                }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            cropDraft = BackgroundCropTransform()
-                        }
-                    ) {
-                        Text(stringResource(R.string.assistant_page_background_crop_reset))
-                    }
-                    TextButton(
-                        onClick = {
-                            showCropEditor = false
-                        }
-                    ) {
-                        Text(stringResource(R.string.assistant_page_cancel))
-                    }
-                }
-            }
-        )
+    if (showCropEditor) {
+        val source = editorBackground
+        if (source != null) {
+            BackgroundCropEditor(
+                model = source,
+                crop = editorInitialCrop,
+                opacity = previewOpacity,
+                isVoiceCallBackground = isVoiceCallBackground,
+                onCancel = { dismissCropEditor() },
+                onSave = { draft ->
+                    onUpdate(source, draft.normalized())
+                    dismissCropEditor(discardStagedImage = false)
+                },
+            )
+        }
     }
 }
 
@@ -305,52 +308,183 @@ private fun BackgroundCropPreview(
     model: String,
     crop: BackgroundCropTransform,
     opacity: Float,
-    onCropChange: ((BackgroundCropTransform) -> Unit)? = null,
+    isVoiceCallBackground: Boolean,
     modifier: Modifier = Modifier,
+    editing: Boolean = false,
+    onCancel: () -> Unit = {},
+    onSave: (BackgroundCropTransform) -> Unit = {},
+    clipToFrame: Boolean = true,
 ) {
-    val configuration = LocalConfiguration.current
-    val viewportAspectRatio = configuration.screenWidthDp.coerceAtLeast(1).toFloat() /
-        configuration.screenHeightDp.coerceAtLeast(1).toFloat()
     var sourceAspectRatio by remember(model) { mutableStateOf<Float?>(null) }
-
-    BoxWithConstraints(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        val previewHeight = minOf(maxHeight, maxWidth / viewportAspectRatio)
-        val previewWidth = previewHeight * viewportAspectRatio
-        val frameShape = RoundedCornerShape(16.dp)
-        val gestureModifier = onCropChange?.let { onChange ->
-            Modifier.pointerInput(crop, onChange, sourceAspectRatio) {
-                detectTransformGestures { centroid, pan, zoomChange, _ ->
-                    onChange(
-                        backgroundCropAfterGesture(
-                            transform = crop,
+    val transientCrop = remember(model, crop) { mutableStateOf(crop.normalized()) }
+    val latestOnSave = rememberUpdatedState(onSave)
+    val latestSourceAspectRatio = rememberUpdatedState(sourceAspectRatio)
+    val gestureModifier = if (!editing) {
+        Modifier
+    } else {
+        // Keep the gesture coroutine alive while draft state changes; read changing values through state holders.
+        Modifier.pointerInput(model) {
+            awaitEachGesture {
+                awaitFirstDown()
+                var gestureCrop = transientCrop.value
+                do {
+                    val event = awaitPointerEvent()
+                    val pan = event.calculatePan()
+                    val zoom = event.calculateZoom()
+                    if (pan.x != 0f || pan.y != 0f || zoom != 1f) {
+                        val centroid = event.calculateCentroid()
+                        gestureCrop = backgroundCropAfterGesture(
+                            transform = gestureCrop,
                             panX = pan.x,
                             panY = pan.y,
-                            zoomChange = zoomChange,
+                            zoomChange = zoom,
                             centroidX = centroid.x,
                             centroidY = centroid.y,
                             viewportWidth = size.width.toFloat(),
                             viewportHeight = size.height.toFloat(),
-                            imageAspectRatio = sourceAspectRatio ?: viewportAspectRatio,
-                        ),
-                    )
-                }
+                            imageAspectRatio = latestSourceAspectRatio.value
+                                ?: size.width.toFloat() / size.height.coerceAtLeast(1).toFloat(),
+                        )
+                        transientCrop.value = gestureCrop
+                        event.changes.forEach { it.consume() }
+                    }
+                } while (event.changes.any { it.pressed })
             }
-        } ?: Modifier
+        }
+    }
+    val frameShape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = if (clipToFrame) {
+            modifier
+                .clip(frameShape)
+                .border(1.dp, MaterialTheme.colorScheme.outline, frameShape)
+        } else modifier,
+    ) {
         AssistantBackgroundImage(
             model = model,
             crop = crop,
+            cropState = transientCrop,
             opacity = opacity,
             sourceAspectRatio = sourceAspectRatio,
             onSourceAspectRatio = { sourceAspectRatio = it },
-            modifier = Modifier
-                .size(previewWidth, previewHeight)
-                .clip(frameShape)
-                .border(1.dp, MaterialTheme.colorScheme.outline, frameShape)
-                .then(gestureModifier)
-                .fillMaxSize(),
+            modifier = Modifier.fillMaxSize(),
         )
+        if (editing) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(gestureModifier),
+            )
+        }
+        if (!isVoiceCallBackground) {
+            ChatBackgroundScrim(Modifier.fillMaxSize())
+        }
+        if (editing) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.assistant_page_background_crop_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
+                        TextButton(onClick = { transientCrop.value = BackgroundCropTransform() }) {
+                            Text(stringResource(R.string.assistant_page_background_crop_reset))
+                        }
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.assistant_page_background_crop_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onCancel) {
+                        Text(stringResource(R.string.assistant_page_cancel))
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    Button(onClick = { latestOnSave.value(transientCrop.value.normalized()) }) {
+                        Text(stringResource(R.string.assistant_page_background_crop_save))
+                    }
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun BackgroundCropEditor(
+    model: String,
+    crop: BackgroundCropTransform,
+    opacity: Float,
+    isVoiceCallBackground: Boolean,
+    onSave: (BackgroundCropTransform) -> Unit,
+    onCancel: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                BackgroundCropPreview(
+                    model = model,
+                    crop = crop,
+                    opacity = opacity,
+                    isVoiceCallBackground = isVoiceCallBackground,
+                    modifier = Modifier.fillMaxSize(),
+                    editing = true,
+                    onSave = onSave,
+                    onCancel = onCancel,
+                    clipToFrame = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBackgroundScrim(modifier: Modifier = Modifier) {
+    val backgroundColor = MaterialTheme.colorScheme.background
+    Box(
+        modifier = modifier.background(
+            Brush.verticalGradient(
+                colors = listOf(
+                    backgroundColor.copy(alpha = 0.2f),
+                    backgroundColor.copy(alpha = 0.5f),
+                ),
+            ),
+        ),
+    )
 }

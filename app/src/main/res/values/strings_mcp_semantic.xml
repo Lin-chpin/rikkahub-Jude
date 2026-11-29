@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_model_page_mcp_semantic_model">MCP Semantic Tool Search</string>
+    <string name="setting_model_page_mcp_semantic_model_desc">Choose a connected chat model, or configure a standalone API with the wrench.</string>
+    <string name="setting_model_page_mcp_semantic_enabled">Enable semantic tool search</string>
+    <string name="setting_model_page_mcp_semantic_api">MCP independent API</string>
+    <string name="setting_model_page_mcp_semantic_api_desc">When enabled, semantic ranking uses the configured endpoint, API key, and selected chat model.</string>
+    <string name="setting_model_page_mcp_semantic_separate_api">Use independent MCP API</string>
+    <string name="setting_model_page_mcp_semantic_provider_name">MCP API</string>
+</resources>

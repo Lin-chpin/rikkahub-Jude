@@ -12,6 +12,7 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -118,9 +119,152 @@ class GoogleProviderReasoningTest {
             params = TextGenerationParams(Model(modelId = "gemini-3-flash"), reasoningLevel = ReasoningLevel.OFF),
         )
         assertEquals(
-            "minimal",
+            "low",
             olderModelBody.getValue("generationConfig").jsonObject
                 .getValue("thinkingConfig").jsonObject.getValue("thinkingLevel").jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `official Gemini 4 uses thinking levels instead of thinking budgets`() {
+        val provider = GoogleProvider(OkHttpClient())
+        for ((level, expected) in mapOf(
+            ReasoningLevel.OFF to "low",
+            ReasoningLevel.AUTO to null,
+            ReasoningLevel.LOW to "low",
+            ReasoningLevel.MEDIUM to "medium",
+            ReasoningLevel.HIGH to "high",
+            ReasoningLevel.XHIGH to "xhigh",
+        )) {
+            val body = provider.buildCompletionRequestBody(
+                messages = listOf(UIMessage.user("hello")),
+                params = TextGenerationParams(Model(modelId = "gemini-4-neon"), reasoningLevel = level),
+                officialGoogleEndpoint = true,
+            )
+            val config = body.getValue("generationConfig").jsonObject.getValue("thinkingConfig").jsonObject
+            assertEquals(level.name, expected, config["thinkingLevel"]?.jsonPrimitive?.content)
+            assertFalse(config.containsKey("thinkingBudget"))
+        }
+    }
+
+    @Test
+    fun `Gemini 4 proxy keeps its previous thinking budget mapping`() {
+        val provider = GoogleProvider(OkHttpClient())
+        val body = provider.buildCompletionRequestBody(
+            messages = listOf(UIMessage.user("hello")),
+            params = TextGenerationParams(Model(modelId = "gemini-4-carbon"), reasoningLevel = ReasoningLevel.LOW),
+            officialGoogleEndpoint = false,
+        )
+        val config = body.getValue("generationConfig").jsonObject.getValue("thinkingConfig").jsonObject
+
+        assertEquals(ReasoningLevel.LOW.budgetTokens, config.getValue("thinkingBudget").jsonPrimitive.content.toInt())
+        assertFalse(config.containsKey("thinkingLevel"))
+    }
+
+    @Test
+    fun `official Gemini 4 models without XHIGH map legacy XHIGH to HIGH`() {
+        val provider = GoogleProvider(OkHttpClient())
+        val body = provider.buildCompletionRequestBody(
+            messages = listOf(UIMessage.user("hello")),
+            params = TextGenerationParams(Model(modelId = "gemini-4-carbon"), reasoningLevel = ReasoningLevel.XHIGH),
+            officialGoogleEndpoint = true,
+        )
+        val config = body.getValue("generationConfig").jsonObject.getValue("thinkingConfig").jsonObject
+
+        assertEquals("high", config.getValue("thinkingLevel").jsonPrimitive.content)
+        assertFalse(config.containsKey("thinkingBudget"))
+    }
+
+    @Test
+    fun `official Google model choices omit unsupported OFF and expose supported levels`() {
+        assertEquals(
+            listOf(ReasoningLevel.AUTO, ReasoningLevel.LOW, ReasoningLevel.MEDIUM, ReasoningLevel.HIGH),
+            officialGoogleReasoningLevels("gemini-3.8-flash"),
+        )
+        assertEquals(
+            listOf(ReasoningLevel.AUTO, ReasoningLevel.LOW, ReasoningLevel.MEDIUM, ReasoningLevel.HIGH),
+            officialGoogleReasoningLevels("models/gemini-3.7-flash"),
+        )
+        assertEquals(
+            listOf(ReasoningLevel.AUTO, ReasoningLevel.LOW, ReasoningLevel.MEDIUM, ReasoningLevel.HIGH),
+            officialGoogleReasoningLevels("gemini-3.1-pro-preview"),
+        )
+        assertEquals(
+            listOf(ReasoningLevel.AUTO, ReasoningLevel.LOW, ReasoningLevel.HIGH),
+            officialGoogleReasoningLevels("gemini-3-pro-preview"),
+        )
+        assertEquals(
+            listOf(ReasoningLevel.AUTO, ReasoningLevel.HIGH),
+            officialGoogleReasoningLevels("gemini-3-pro-image"),
+        )
+        assertEquals(
+            listOf(ReasoningLevel.AUTO, ReasoningLevel.LOW, ReasoningLevel.MEDIUM, ReasoningLevel.HIGH),
+            officialGoogleReasoningLevels("models/gemini-4-carbon"),
+        )
+        assertEquals(
+            listOf(
+                ReasoningLevel.AUTO,
+                ReasoningLevel.LOW,
+                ReasoningLevel.MEDIUM,
+                ReasoningLevel.HIGH,
+                ReasoningLevel.XHIGH,
+            ),
+            officialGoogleReasoningLevels("models/gemini-4-neon"),
+        )
+        assertEquals(null, officialGoogleReasoningLevels("custom-model-v1"))
+    }
+
+    @Test
+    fun `legacy unsupported Google levels resolve to the displayed request level`() {
+        assertEquals(
+            ReasoningLevel.LOW,
+            normalizeOfficialGoogleReasoningLevel("gemini-3.8-flash", ReasoningLevel.OFF),
+        )
+        assertEquals(
+            ReasoningLevel.HIGH,
+            normalizeOfficialGoogleReasoningLevel("gemini-4-carbon", ReasoningLevel.XHIGH),
+        )
+        assertEquals(
+            ReasoningLevel.LOW,
+            normalizeOfficialGoogleReasoningLevel("gemini-3-pro-preview", ReasoningLevel.MEDIUM),
+        )
+    }
+
+    @Test
+    fun `official Gemini 3 point 7 uses LOW instead of unsupported MINIMAL`() {
+        val body = GoogleProvider(OkHttpClient()).buildCompletionRequestBody(
+            messages = listOf(UIMessage.user("hello")),
+            params = TextGenerationParams(Model(modelId = "gemini-3.7-flash"), reasoningLevel = ReasoningLevel.OFF),
+            officialGoogleEndpoint = true,
+        )
+        val config = body.getValue("generationConfig").jsonObject.getValue("thinkingConfig").jsonObject
+
+        assertEquals("low", config.getValue("thinkingLevel").jsonPrimitive.content)
+        assertFalse(config.containsKey("thinkingBudget"))
+    }
+
+    @Test
+    fun `official Gemini 3 image models use thinking level fields`() {
+        val body = GoogleProvider(OkHttpClient()).buildCompletionRequestBody(
+            messages = listOf(UIMessage.user("hello")),
+            params = TextGenerationParams(Model(modelId = "gemini-3-pro-image"), reasoningLevel = ReasoningLevel.HIGH),
+            officialGoogleEndpoint = true,
+        )
+        val config = body.getValue("generationConfig").jsonObject.getValue("thinkingConfig").jsonObject
+
+        assertEquals("high", config.getValue("thinkingLevel").jsonPrimitive.content)
+        assertFalse(config.containsKey("thinkingBudget"))
+    }
+
+    @Test
+    fun `official endpoint detection is limited to Google API domains and subscription`() {
+        assertTrue(ProviderSetting.Google().isOfficialGoogleEndpoint())
+        assertTrue(
+            ProviderSetting.Google(baseUrl = "https://proxy.example/v1beta").copy(vertexAI = true)
+                .isOfficialGoogleEndpoint(),
+        )
+        assertFalse(
+            ProviderSetting.Google(baseUrl = "https://proxy.example/v1beta").isOfficialGoogleEndpoint(),
         )
     }
 

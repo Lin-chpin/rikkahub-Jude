@@ -28,7 +28,7 @@ data class HeartbeatConfig(
             minIntervalMinutes = normalizedMin,
             maxIntervalMinutes = normalizedMax,
             generationTimeoutSeconds = generationTimeoutSeconds.coerceIn(30, 10 * 60),
-            maxToolSteps = maxToolSteps.coerceIn(1, 8),
+            maxToolSteps = maxToolSteps.coerceIn(1, 20),
             heartbeatPrompt = heartbeatPrompt.take(MAX_HEARTBEAT_PROMPT_LENGTH),
             readOnlyToolNames = readOnlyToolNames.map(String::trim).filter(String::isNotEmpty).toSet(),
             lowRiskWriteToolNames = lowRiskWriteToolNames.map(String::trim).filter(String::isNotEmpty).toSet(),

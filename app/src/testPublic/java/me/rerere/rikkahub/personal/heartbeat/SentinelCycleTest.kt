@@ -27,6 +27,19 @@ class SentinelCycleTest {
         assertEquals(1, skipped.enter(500).consecutiveRounds)
     }
 
+    @Test fun enteringSentinelCycleClearsOrdinaryCooldown() {
+        val coolingDown = SentinelState(ordinaryNotBeforeMillis = 1_000)
+        assertFalse(coolingDown.canObserve(500))
+
+        val entered = coolingDown.enter(500)
+        assertTrue(entered.active)
+        assertEquals(0, entered.ordinaryNotBeforeMillis)
+        assertTrue(entered.canObserve(500))
+
+        val activeWithStaleCooldown = SentinelState(active = true, consecutiveRounds = 1, ordinaryNotBeforeMillis = 1_000)
+        assertTrue(activeWithStaleCooldown.canObserve(500))
+    }
+
     @Test fun userActivityInvalidatesResultsWithoutResettingRoundCount() {
         val observed = SentinelState().enter(100).enter(200)
         val userReturned = observed.invalidate()
@@ -59,5 +72,45 @@ class SentinelCycleTest {
         }
         val paused = SentinelState(revision = 9, pauseReason = "accessibility_disconnected")
         assertEquals(paused, Json.decodeSentinelState(Json.encodeToString(paused)))
+    }
+
+    @Test fun readinessReportsBothPrerequisitesAndAutoDisablePreservesParameters() {
+        val bothMissing = SentinelReadiness.evaluatePrerequisites(accessibilityReady = false, visionReady = false)
+        assertFalse(bothMissing.allReady)
+        assertTrue(bothMissing.missingAccessibility)
+        assertTrue(bothMissing.missingVision)
+        assertEquals(SentinelReadinessCheck.REASON_BOTH_UNAVAILABLE, bothMissing.reasonCode)
+
+        val visionOnlyMissing = SentinelReadiness.evaluatePrerequisites(accessibilityReady = true, visionReady = false)
+        assertFalse(visionOnlyMissing.allReady)
+        assertEquals(SentinelReadinessCheck.REASON_VISION_REQUIRED, visionOnlyMissing.reasonCode)
+
+        val accessibilityOnlyMissing = SentinelReadiness.evaluatePrerequisites(accessibilityReady = false, visionReady = true)
+        assertFalse(accessibilityOnlyMissing.allReady)
+        assertEquals(SentinelReadinessCheck.REASON_ACCESSIBILITY_DISCONNECTED, accessibilityOnlyMissing.reasonCode)
+
+        val original = HeartbeatConfig(
+            enabled = true,
+            minIntervalMinutes = 45,
+            maxIntervalMinutes = 120,
+            heartbeatPrompt = "keep checking screen",
+            sentinel = SentinelConfig(
+                enabled = true,
+                guideAccepted = true,
+                minIntervalMinutes = 3,
+                maxIntervalMinutes = 12,
+                visionTimeoutSeconds = 45,
+                generationTimeoutSeconds = 150,
+                verifiedVisionKey = "vision-key-123",
+                blockedPackages = setOf("com.bank.app"),
+            ),
+        )
+        val disabled = SentinelReadiness.buildAutoDisabledConfig(original)
+        assertTrue(disabled.enabled)
+        assertFalse(disabled.sentinel.enabled)
+        assertEquals(original.minIntervalMinutes, disabled.minIntervalMinutes)
+        assertEquals(original.maxIntervalMinutes, disabled.maxIntervalMinutes)
+        assertEquals(original.heartbeatPrompt, disabled.heartbeatPrompt)
+        assertEquals(original.sentinel.copy(enabled = false), disabled.sentinel)
     }
 }
