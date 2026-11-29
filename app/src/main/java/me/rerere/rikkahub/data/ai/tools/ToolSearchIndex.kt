@@ -11,6 +11,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpTool
 import me.rerere.rikkahub.data.db.AppDatabase
+import me.rerere.rikkahub.data.datastore.Settings
 import java.util.Locale
 
 internal data class ToolSearchDocument(
@@ -31,7 +32,10 @@ internal data class ToolSearchMatch(
     val usedFallback: Boolean,
 )
 
-class ToolSearchIndex(private val database: AppDatabase) {
+class ToolSearchIndex internal constructor(
+    private val database: AppDatabase,
+    private val embeddingSearch: McpToolEmbeddingSearch? = null,
+) {
     private val mutex = Mutex()
 
     @Volatile
@@ -77,8 +81,18 @@ class ToolSearchIndex(private val database: AppDatabase) {
         query: String,
         allowedDocumentIds: Set<String> = emptySet(),
         limit: Int = 6,
+        settings: Settings? = null,
     ): List<ToolSearchMatch> = withContext(Dispatchers.IO) {
         if (query.isBlank() || limit <= 0) return@withContext emptyList()
+
+        val searchSnapshot = indexedDocuments.filter {
+            allowedDocumentIds.isEmpty() || it.documentId in allowedDocumentIds
+        }
+        if (searchSnapshot.isEmpty()) return@withContext emptyList()
+        if (settings != null && settings.mcpToolEmbeddingConfig.enabled) {
+            embeddingSearch?.search(query, searchSnapshot, limit, settings)
+                ?.let { return@withContext it }
+        }
 
         mutex.withLock {
             val allowed = indexedDocuments.filter {

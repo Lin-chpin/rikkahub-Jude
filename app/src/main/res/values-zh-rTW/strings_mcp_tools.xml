@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_mcp_tool_loading_policy">MCP 工具載入策略</string>
+    <string name="setting_mcp_tool_loading_auto_desc">工具總量或 MCP 工具較少時攜帶完整參數；規模增大後自動改用精簡目錄或伺服器搜尋。</string>
+    <string name="setting_mcp_tool_loading_auto">自動</string>
+    <string name="setting_mcp_tool_loading_full_desc">每次一般聊天請求都攜帶已啟用 MCP 工具的完整參數。</string>
+    <string name="setting_mcp_tool_loading_full">完整（預設）</string>
+    <string name="setting_mcp_tool_loading_on_demand_desc">先提供精簡工具目錄，呼叫時再載入完整參數；工具很多時改用伺服器搜尋。</string>
+    <string name="setting_mcp_tool_loading_on_demand">按需（推薦）</string>
+    <string name="setting_mcp_tool_embedding_hint">選擇自動或按需且工具數量較多時，可在「預設模型／提示詞」設定語意檢索模型，提升工具匹配效果。</string>
+    <string name="setting_mcp_usage_guide">使用指引</string>
+    <string name="setting_mcp_usage_guide_desc">此伺服器的工具可用時，指引會加入動態系統提示詞。</string>
+    <string name="setting_mcp_usage_guide_placeholder">推薦呼叫順序、身分驗證說明或參數注意事項</string>
+    <string name="setting_mcp_tool_pinned">常駐此工具</string>
+    <string name="setting_mcp_tool_pinned_desc">釘選後，此工具的完整參數會出現在每次一般聊天請求中。</string>
+</resources>

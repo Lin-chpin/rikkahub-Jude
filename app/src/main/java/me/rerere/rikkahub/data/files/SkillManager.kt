@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.files
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +55,53 @@ class SkillManager(
         return parseSkillFile(skillFile, skillDir)
     }
 
+    suspend fun importSkillFile(uri: Uri): SkillFileImportResult = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val displayName = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameColumn >= 0) cursor.getString(nameColumn) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        val content = runCatching {
+            resolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        }.getOrNull() ?: return@withContext SkillFileImportResult.Failed(SkillFileImportError.READ_FAILED)
+
+        val validated = when (val validation = SkillFileImportParser.validate(displayName, content)) {
+            is SkillFileValidation.Invalid -> {
+                return@withContext SkillFileImportResult.Failed(validation.error)
+            }
+
+            is SkillFileValidation.Valid -> validation
+        }
+
+        val skillDir = resolveSkillDir(validated.name)
+            ?: return@withContext SkillFileImportResult.Failed(SkillFileImportError.INVALID_NAME)
+        if (skillDir.exists()) {
+            return@withContext SkillFileImportResult.Failed(SkillFileImportError.ALREADY_EXISTS)
+        }
+
+        val saved = saveSkillFilesAtomically(
+            skillName = validated.name,
+            files = mapOf("SKILL.md" to validated.content),
+            replaceExisting = false,
+        )
+        if (!saved) {
+            val error = if (skillDir.exists()) {
+                SkillFileImportError.ALREADY_EXISTS
+            } else {
+                SkillFileImportError.SAVE_FAILED
+            }
+            return@withContext SkillFileImportResult.Failed(error)
+        }
+
+        SkillFileImportResult.Imported(validated.name)
+    }
+
     suspend fun deleteSkill(name: String): Boolean = withContext(Dispatchers.IO) {
         val skillDir = resolveSkillDir(name) ?: return@withContext false
         val deleted = skillDir.deleteRecursively()
@@ -82,7 +131,11 @@ class SkillManager(
         return true
     }
 
-    fun saveSkillFilesAtomically(skillName: String, files: Map<String, String>): Boolean {
+    fun saveSkillFilesAtomically(
+        skillName: String,
+        files: Map<String, String>,
+        replaceExisting: Boolean = true,
+    ): Boolean {
         val skillsDir = getSkillsDir()
         val targetDir = resolveSkillDir(skillName) ?: return false
         val stagingDir = createTempSkillDir(skillsDir, skillName, "staging") ?: return false
@@ -98,6 +151,7 @@ class SkillManager(
             if (!stagingDir.resolve("SKILL.md").exists()) return false
 
             if (targetDir.exists()) {
+                if (!replaceExisting) return false
                 backupDir = createTempSkillDir(skillsDir, skillName, "backup") ?: return false
                 if (!targetDir.renameTo(backupDir)) return false
             }

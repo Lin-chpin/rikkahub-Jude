@@ -29,9 +29,6 @@ internal class DynamicToolSession(
 
     fun toolsForStep(messages: List<UIMessage>): List<Tool> {
         val historicalNames = historicalToolNames(messages)
-        synchronized(activatedNames) {
-            historicalNames.filter { it in mcpByRuntimeName }.forEach(activatedNames::add)
-        }
 
         if (!plan.isDynamic) return plan.allTools
 
@@ -127,8 +124,12 @@ internal class DynamicToolSession(
                                 item.document.serverId == server
                         }
                         val allowedIds = available.mapTo(mutableSetOf()) { it.document.documentId }
-                        val matches = searchTools(query, allowedIds, limit)
-                            .mapNotNull { match -> mcpByDocumentId[match.document.documentId] }
+                        val matches = if (!server.isNullOrBlank() && available.isEmpty()) {
+                            emptyList()
+                        } else {
+                            searchTools(query, allowedIds, limit)
+                                .mapNotNull { match -> mcpByDocumentId[match.document.documentId] }
+                        }
                         val activated = activateEntries(matches)
                         listOf(
                             me.rerere.ai.ui.UIMessagePart.Text(

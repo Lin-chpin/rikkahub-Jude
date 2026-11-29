@@ -61,12 +61,3 @@ internal fun buildElevenLabsVoiceDirectorGuidance(
             .joinToString("\n\n")
     }
 }
-
-/**
- * Compact per-turn tail reminder for normal chat when the ElevenLabs `text_to_speech` tool is
- * enabled, offsetting tag-stripped history without altering the cacheable conversation prefix.
- */
-internal fun buildChatVoiceReplyTagTailReminder(): String = """
-    [VOICE_REPLY_TAG_REMINDER]
-    When replying via `text_to_speech` (only when spoken voice fits), actively include concise inline English ElevenLabs audio/emotion tags (such as [softly], [playful], [chuckles], [sighs], or [trying not to laugh]) inside `type=voice` segments where tone or emotion shifts; prior turns omit historical tags, so do not mirror flat tagless history. Never put tags in normal text replies or `type=text` segments, and never output duplicate plain text repeating the voice segments before or after calling the tool.
-""".trimIndent()

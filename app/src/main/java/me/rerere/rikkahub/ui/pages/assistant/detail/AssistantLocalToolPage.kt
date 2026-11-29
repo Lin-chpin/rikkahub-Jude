@@ -94,6 +94,22 @@ private fun AssistantLocalToolContent(
         CardGroup {
             item(
                 headlineContent = {
+                    Text(stringResource(R.string.assistant_page_web_search_title))
+                },
+                supportingContent = {
+                    Text(stringResource(R.string.assistant_page_web_search_desc))
+                },
+                trailingContent = {
+                    Switch(
+                        checked = assistant.webSearchEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate(assistant.copy(webSearchEnabled = enabled))
+                        }
+                    )
+                }
+            )
+            item(
+                headlineContent = {
                     Text(stringResource(R.string.assistant_page_moments_enabled))
                 },
                 supportingContent = {

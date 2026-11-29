@@ -32,7 +32,9 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.PartGroup
+import me.rerere.ai.provider.providers.isGeminiOpenAiEndpoint
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
+import me.rerere.ai.provider.providers.toGeminiToolSchema
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
@@ -337,6 +339,7 @@ class ChatCompletionsAPI(
         stream: Boolean = false,
     ): JsonObject {
         val host = providerSetting.baseUrl.toHttpUrl().host
+        val isGeminiEndpoint = isGeminiOpenAiEndpoint(providerSetting.baseUrl)
         val modelAbilities = (params.model.abilities + ModelRegistry.MODEL_ABILITIES.getData(params.model.modelId)).toSet()
         return buildJsonObject {
             put("model", params.model.modelId)
@@ -498,9 +501,9 @@ class ChatCompletionsAPI(
                                 put("description", tool.description)
                                 put(
                                     "parameters",
-                                    json.encodeToJsonElement(
-                                        tool.parameters()
-                                    )
+                                    json.encodeToJsonElement(tool.parameters()).let { schema ->
+                                        if (isGeminiEndpoint) schema.toGeminiToolSchema() else schema
+                                    }
                                 )
                             })
                         })

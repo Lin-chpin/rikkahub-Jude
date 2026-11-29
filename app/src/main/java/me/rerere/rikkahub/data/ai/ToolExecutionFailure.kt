@@ -51,6 +51,7 @@ internal fun toolExecutionFailure(stage: String, error: Throwable? = null): Stri
         else -> failure?.stage ?: stage
     }
     val code = when {
+        failure?.code == "mcp_one_of_validation_failed" -> failure.code
         status != null -> "http_failure"
         actualStage == "resolution" -> "tool_not_found"
         actualStage == "argument_parsing" -> "invalid_arguments"
@@ -68,6 +69,9 @@ internal fun toolExecutionFailure(stage: String, error: Throwable? = null): Stri
             status?.let { put("httpStatus", it) }
             if (actualStage == "remote_service") providerCode?.let { put("providerCode", it) }
             if (actualStage == "argument_parsing") toolArgumentFailure?.argument?.let { put("argument", it) }
+            if (failure?.code == "mcp_one_of_validation_failed") {
+                failure.cause?.message?.take(240)?.let { put("details", it) }
+            }
             put("message", "Tool operation failed")
         })
     }.toString()

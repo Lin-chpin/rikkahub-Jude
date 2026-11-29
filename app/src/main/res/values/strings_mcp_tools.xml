@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="setting_mcp_tool_loading_policy">MCP tool loading</string>
-    <string name="setting_mcp_tool_loading_policy_desc">Automatic keeps all schemas for small catalogs and loads larger MCP catalogs on demand.</string>
+    <string name="setting_mcp_tool_loading_auto_desc">Keeps full schemas when the overall or MCP catalog is small; switches to compact entries or server search as catalogs grow.</string>
     <string name="setting_mcp_tool_loading_auto">Auto</string>
-    <string name="setting_mcp_tool_loading_full">Full</string>
-    <string name="setting_mcp_tool_loading_on_demand">On demand</string>
+    <string name="setting_mcp_tool_loading_full_desc">Includes the full schema for every enabled MCP tool in each normal chat request.</string>
+    <string name="setting_mcp_tool_loading_full">Full (default)</string>
+    <string name="setting_mcp_tool_loading_on_demand_desc">Starts with a compact tool index and loads full schemas when needed; very large catalogs use server search.</string>
+    <string name="setting_mcp_tool_loading_on_demand">On demand (recommended)</string>
+    <string name="setting_mcp_tool_embedding_hint">With Auto or On demand and a large tool catalog, configure an embedding model under Default Models / Prompts to improve semantic tool search.</string>
     <string name="setting_mcp_usage_guide">Usage guide</string>
     <string name="setting_mcp_usage_guide_desc">Added to the dynamic system prompt when a tool from this server is available.</string>
     <string name="setting_mcp_usage_guide_placeholder">Recommended call order, authentication notes, or parameter cautions</string>

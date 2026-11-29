@@ -60,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -553,20 +554,6 @@ private fun ASRProviderList(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         state = lazyListState
     ) {
-        item(key = "asr_custom_vocabulary") {
-            FormItem(
-                label = { Text(stringResource(R.string.asr_custom_vocabulary_title)) },
-                description = { Text(stringResource(R.string.asr_custom_vocabulary_hint)) }
-            ) {
-                OutlinedTextField(
-                    value = settings.asrCustomVocabulary,
-                    onValueChange = { onUpdateSettings(settings.copy(asrCustomVocabulary = it)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 4
-                )
-            }
-        }
-
         items(settings.asrProviders, key = { it.id }) { provider ->
             ReorderableItem(
                 state = reorderableState,

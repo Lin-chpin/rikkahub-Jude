@@ -246,28 +246,48 @@ private fun McpToolLoadingPolicySelector(
 ) {
     FormItem(
         label = { Text(stringResource(R.string.setting_mcp_tool_loading_policy)) },
-        description = { Text(stringResource(R.string.setting_mcp_tool_loading_policy_desc)) },
     ) {
         val policies = McpToolLoadingPolicy.entries
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            policies.forEachIndexed { index, item ->
-                SegmentedButton(
-                    shape = SegmentedButtonDefaults.itemShape(index, policies.size),
-                    selected = policy == item,
-                    onClick = { onChange(item) },
-                ) {
-                    Text(
-                        stringResource(
-                            when (item) {
-                                McpToolLoadingPolicy.AUTO -> R.string.setting_mcp_tool_loading_auto
-                                McpToolLoadingPolicy.ALWAYS_FULL -> R.string.setting_mcp_tool_loading_full
-                                McpToolLoadingPolicy.ALWAYS_ON_DEMAND -> R.string.setting_mcp_tool_loading_on_demand
-                            },
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                policies.forEachIndexed { index, item ->
+                    SegmentedButton(
+                        shape = SegmentedButtonDefaults.itemShape(index, policies.size),
+                        selected = policy == item,
+                        onClick = { onChange(item) },
+                    ) {
+                        Text(
+                            stringResource(
+                                when (item) {
+                                    McpToolLoadingPolicy.AUTO -> R.string.setting_mcp_tool_loading_auto
+                                    McpToolLoadingPolicy.ALWAYS_FULL -> R.string.setting_mcp_tool_loading_full
+                                    McpToolLoadingPolicy.ALWAYS_ON_DEMAND -> R.string.setting_mcp_tool_loading_on_demand
+                                },
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+            }
+
+            Text(
+                text = stringResource(
+                    when (policy) {
+                        McpToolLoadingPolicy.AUTO -> R.string.setting_mcp_tool_loading_auto_desc
+                        McpToolLoadingPolicy.ALWAYS_FULL -> R.string.setting_mcp_tool_loading_full_desc
+                        McpToolLoadingPolicy.ALWAYS_ON_DEMAND -> R.string.setting_mcp_tool_loading_on_demand_desc
+                    },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (policy != McpToolLoadingPolicy.ALWAYS_FULL) {
+                Text(
+                    text = stringResource(R.string.setting_mcp_tool_embedding_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

@@ -29,8 +29,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.ClassDiscriminatorMode
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.AppScope
@@ -336,19 +341,23 @@ class McpManager(
                     serverTools.forEach { serverTool ->
                         val tool = tools.find { it.name == serverTool.name }
                         if (tool == null) {
+                            val (inputSchema, validationSchema) = serverTool.inputSchema.toSchemas()
                             tools.add(
                                 McpTool(
                                     name = serverTool.name,
                                     description = serverTool.description,
                                     enable = true,
-                                    inputSchema = serverTool.inputSchema.toSchema()
+                                    inputSchema = inputSchema,
+                                    validationSchema = validationSchema,
                                 )
                             )
                         } else {
                             val index = tools.indexOf(tool)
+                            val (inputSchema, validationSchema) = serverTool.inputSchema.toSchemas()
                             tools[index] = tool.copy(
                                 description = serverTool.description,
-                                inputSchema = serverTool.inputSchema.toSchema()
+                                inputSchema = inputSchema,
+                                validationSchema = validationSchema,
                             )
                         }
                     }
@@ -531,6 +540,20 @@ internal val McpJson: Json by lazy {
     }
 }
 
-private fun ToolSchema.toSchema(): InputSchema {
-    return InputSchema.Obj(properties = this.properties ?: JsonObject(emptyMap()), required = this.required)
+internal fun ToolSchema.toSchemas(): Pair<InputSchema, JsonObject> {
+    val rootSchema = buildJsonObject {
+        put("type", JsonPrimitive("object"))
+        put("properties", properties ?: JsonObject(emptyMap()))
+        required?.let { values -> put("required", JsonArray(values.map { JsonPrimitive(it) })) }
+        defs?.let { put("\$defs", it) }
+    }
+    val validationSchema = rootSchema.expandInternalSchemaReferences(mergeAllOf = false)
+    val expandedSchema = rootSchema.expandInternalSchemaReferences()
+    val inputSchema = InputSchema.Obj(
+        properties = expandedSchema["properties"] as? JsonObject ?: JsonObject(emptyMap()),
+        required = (expandedSchema["required"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.contentOrNull
+        },
+    )
+    return inputSchema to validationSchema
 }

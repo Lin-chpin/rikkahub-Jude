@@ -17,7 +17,6 @@ internal data class VoiceCallSpeechInput(
     val finished: Boolean = false,
     val cancelled: Boolean = false,
     val tagMode: VoiceCallAudioTagMode = VoiceCallAudioTagMode.DISABLED,
-    val tagFormat: VoiceCallAudioTagFormat? = null,
     val timing: GenerationTimingTrace? = null,
 ) {
     fun displayText(): String = if (tagMode == VoiceCallAudioTagMode.REALTIME_MODEL) {
@@ -32,8 +31,6 @@ internal data class VoiceCallSpeechInput(
             tagMode == VoiceCallAudioTagMode.REALTIME_MODEL -> reply.toText()
                 .withoutIncompleteVoiceCallAudioTag()
                 .withoutVoiceCallRealtimeEmotionMarker()
-            tagMode == VoiceCallAudioTagMode.SECOND_PASS && tagFormat != null &&
-                !reply.hasVoiceCallAudioTagMetadata() && !finished -> ""
             else -> reply.voiceCallSpeechTextOrPlainText().withoutVoiceCallRealtimeEmotionMarker()
         }
     }
@@ -47,11 +44,10 @@ internal class VoiceCallSpeechSource {
         generationJob: Job,
         historyMessageIds: Set<Uuid>,
         tagMode: VoiceCallAudioTagMode,
-        tagFormat: VoiceCallAudioTagFormat?,
         timing: GenerationTimingTrace? = null,
     ): Reply {
         generationJob.ensureActive()
-        input.value = VoiceCallSpeechInput(generationJob = generationJob, tagMode = tagMode, tagFormat = tagFormat, timing = timing)
+        input.value = VoiceCallSpeechInput(generationJob = generationJob, tagMode = tagMode, timing = timing)
         return Reply(generationJob, historyMessageIds)
     }
 
@@ -66,14 +62,6 @@ internal class VoiceCallSpeechSource {
         fun publish(messages: List<UIMessage>) {
             currentReply(messages)?.let { reply ->
                 input.update { if (generationJob.isActive && it.generationJob === generationJob && !it.finished) it.copy(message = reply) else it }
-            }
-        }
-
-        fun publishTagged(reply: UIMessage) {
-            input.update {
-                if (generationJob.isActive && it.generationJob === generationJob && !it.finished && it.message?.id == reply.id) {
-                    it.copy(message = reply)
-                } else it
             }
         }
 

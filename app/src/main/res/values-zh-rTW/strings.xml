@@ -53,6 +53,10 @@
   <string name="assistant_page_background_opacity_desc">調整聊天背景圖片顯示透明度</string>
   <string name="assistant_page_background_opacity_value">透明度：%1$d%%</string>
   <string name="assistant_page_background_set">已設定背景圖片</string>
+  <string name="assistant_page_adjust_background_crop">調整顯示區域</string>
+  <string name="assistant_page_background_crop_title">調整背景顯示區域</string>
+  <string name="assistant_page_background_crop_desc">拖動圖片選擇顯示區域，雙指捏合可縮放。</string>
+  <string name="assistant_page_background_crop_reset">重設</string>
   <string name="assistant_page_balanced">平衡</string>
   <string name="assistant_page_body_key">Body Key</string>
   <string name="assistant_page_body_value">Body 值 (JSON)</string>
@@ -95,6 +99,8 @@
   <string name="assistant_page_local_tools_clipboard_title">剪貼簿</string>
   <string name="assistant_page_local_tools_javascript_engine_desc">使用 QuickJS 引擎執行 JavaScript 代碼，進行計算和腳本處理</string>
   <string name="assistant_page_local_tools_javascript_engine_title">JavaScript 引擎</string>
+  <string name="assistant_page_web_search_title">網路搜尋</string>
+  <string name="assistant_page_web_search_desc">允許此助手使用目前設定的搜尋與網頁擷取工具；全域關閉網路搜尋時仍不會呼叫。</string>
   <string name="assistant_page_local_tools_time_info_desc">從裝置取得目前日期、星期、時間與時區資訊</string>
   <string name="assistant_page_local_tools_time_info_title">時間資訊</string>
   <string name="assistant_page_local_tools_voice_call_visual_title">通話視訊與螢幕分享</string>
@@ -1049,9 +1055,15 @@
   <string name="skills_page_empty_hint">輕觸右下角的 + 按鈕以新增技能</string>
   <string name="skills_page_empty_title">尚無技能</string>
   <string name="skills_page_import_confirm">匯入</string>
-  <string name="skills_page_import_description">輸入 GitHub 儲存庫網址，系統將自動下載根目錄中的 SKILL.md 檔案。</string>
+  <string name="skills_page_import_description">輸入 GitHub 儲存庫網址，或選擇本機 SKILL.md 檔案。</string>
   <string name="skills_page_import_failed">匯入失敗：%s</string>
+  <string name="skills_page_import_file">選擇 SKILL.md 檔案</string>
+  <string name="skills_page_import_file_exists">已存在同名技能，未覆蓋。</string>
+  <string name="skills_page_import_file_invalid">請選擇 frontmatter 含有效 name 與 description 欄位的 SKILL.md 檔案。</string>
+  <string name="skills_page_import_file_read_failed">無法讀取所選檔案。</string>
+  <string name="skills_page_import_file_save_failed">技能儲存失敗。</string>
   <string name="skills_page_import_from_github">從 GitHub 匯入</string>
+  <string name="skills_page_import_title">匯入技能</string>
   <string name="skills_page_import_success">已匯入技能：%s</string>
   <string name="skills_page_more_actions">更多操作</string>
   <string name="skills_page_name_error">找不到名稱欄位，請檢查 frontmatter 格式</string>

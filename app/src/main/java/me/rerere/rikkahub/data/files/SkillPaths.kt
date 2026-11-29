@@ -3,10 +3,16 @@ package me.rerere.rikkahub.data.files
 import java.io.File
 
 internal object SkillPaths {
+    fun isValidSkillName(skillName: String): Boolean {
+        return skillName.isNotBlank() &&
+            skillName != "." &&
+            skillName != ".." &&
+            !skillName.contains('/') &&
+            !skillName.contains('\\')
+    }
+
     fun resolveSkillDir(skillsRoot: File, skillName: String): File? {
-        if (skillName.isBlank()) return null
-        if (skillName == "." || skillName == "..") return null
-        if (skillName.contains('/') || skillName.contains('\\')) return null
+        if (!isValidSkillName(skillName)) return null
 
         val canonicalRoot = skillsRoot.canonicalFile
         val canonicalDir = canonicalRoot.resolve(skillName).canonicalFile

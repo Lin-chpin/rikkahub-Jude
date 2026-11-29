@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.extensions
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +53,8 @@ import me.rerere.hugeicons.stroke.Download01
 import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Puzzle
 import me.rerere.rikkahub.data.files.SkillFrontmatterParser
+import me.rerere.rikkahub.data.files.SkillFileImportError
+import me.rerere.rikkahub.data.files.SkillFileImportResult
 import me.rerere.rikkahub.data.files.SkillMetadata
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -72,6 +76,33 @@ fun SkillsPage() {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<SkillMetadata?>(null) }
+    val importSkillFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        uri?.let { selectedUri ->
+            vm.importSkillFromFile(selectedUri) { result ->
+                when (result) {
+                    is SkillFileImportResult.Imported -> {
+                        toaster.show(context.getString(R.string.skills_page_import_success, result.name))
+                    }
+
+                    is SkillFileImportResult.Failed -> {
+                        val reason = when (result.reason) {
+                            SkillFileImportError.INVALID_FILE,
+                            SkillFileImportError.MISSING_NAME,
+                            SkillFileImportError.MISSING_DESCRIPTION,
+                            SkillFileImportError.INVALID_NAME -> R.string.skills_page_import_file_invalid
+
+                            SkillFileImportError.ALREADY_EXISTS -> R.string.skills_page_import_file_exists
+                            SkillFileImportError.READ_FAILED -> R.string.skills_page_import_file_read_failed
+                            SkillFileImportError.SAVE_FAILED -> R.string.skills_page_import_file_save_failed
+                        }
+                        toaster.show(context.getString(R.string.skills_page_import_failed, context.getString(reason)))
+                    }
+                }
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -162,6 +193,10 @@ fun SkillsPage() {
     if (showImportDialog) {
         ImportSkillDialog(
             onDismiss = { showImportDialog = false },
+            onSelectFile = {
+                showImportDialog = false
+                importSkillFileLauncher.launch(arrayOf("text/*", "application/octet-stream"))
+            },
             onConfirm = { repoUrl ->
                 vm.importSkillFromGitHub(repoUrl) { success, message ->
                     showImportDialog = false
@@ -328,6 +363,7 @@ private fun AddSkillDialog(
 @Composable
 private fun ImportSkillDialog(
     onDismiss: () -> Unit,
+    onSelectFile: () -> Unit,
     onConfirm: (repoUrl: String) -> Unit,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
@@ -335,7 +371,7 @@ private fun ImportSkillDialog(
 
     AlertDialog(
         onDismissRequest = { if (!loading) onDismiss() },
-        title = { Text(stringResource(R.string.skills_page_import_from_github)) },
+        title = { Text(stringResource(R.string.skills_page_import_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -354,6 +390,13 @@ private fun ImportSkillDialog(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                TextButton(
+                    onClick = onSelectFile,
+                    enabled = !loading,
+                    modifier = Modifier.align(Alignment.End),
+                ) {
+                    Text(stringResource(R.string.skills_page_import_file))
+                }
                 if (loading) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

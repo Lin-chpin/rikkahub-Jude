@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_model_page_mcp_embedding_model">MCP Semantic Retrieval Model</string>
+    <string name="setting_model_page_mcp_embedding_model_desc">Uses embeddings to rank deferred MCP tools when a large catalog switches to server search.</string>
+    <string name="setting_model_page_mcp_embedding_disabled">Disabled</string>
+    <string name="setting_model_page_mcp_embedding_auto_model">Choose model automatically</string>
+    <string name="setting_model_page_mcp_embedding_enabled">Enable semantic tool search</string>
+    <string name="setting_model_page_mcp_embedding_model_id">Embedding model ID</string>
+    <string name="setting_model_page_mcp_embedding_api">Embedding API</string>
+    <string name="setting_model_page_mcp_embedding_api_desc">By default, reuse the configured compression API; otherwise use the API linked to the current chat model.</string>
+    <string name="setting_model_page_mcp_embedding_separate_api">Use a separate API</string>
+    <string name="setting_model_page_mcp_embedding_recommendations">OpenAI and general proxies: text-embedding-3-small is inexpensive, works well across Chinese and English, and is widely available. Google official API key: gemini-embedding-001 or text-embedding-004 offer strong multilingual matching. Avoid older English-only MiniLM models, which may miss Chinese queries, and very large models such as 8B / 4096-dimensional embeddings; short tool descriptions gain little while local storage and computation grow.</string>
+</resources>

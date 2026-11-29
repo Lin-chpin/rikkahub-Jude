@@ -109,9 +109,6 @@ fun SettingModelPage(vm: SettingVM = koinViewModel()) {
             }
 
             item {
-                DefaultVoiceCallAudioTagModelSetting(settings = settings, vm = vm)
-            }
-            item {
                 DefaultTitleModelSetting(settings = settings, vm = vm)
             }
 
@@ -133,6 +130,10 @@ fun SettingModelPage(vm: SettingVM = koinViewModel()) {
 
             item {
                 DefaultCompressModelSetting(settings = settings, vm = vm)
+            }
+
+            item {
+                DefaultMcpToolEmbeddingSetting(settings = settings, vm = vm)
             }
         }
     }
@@ -474,133 +475,6 @@ private fun DefaultChatModelSetting(
 }
 
 @Composable
-private fun DefaultVoiceCallAudioTagModelSetting(
-    settings: Settings,
-    vm: SettingVM,
-) {
-    var showModal by remember { mutableStateOf(false) }
-    val config = settings.voiceCallAudioTagConfig
-    ModelFeatureCard(
-        icon = {
-            Icon(HugeIcons.MessageMultiple01, null)
-        },
-        title = {
-            Text(stringResource(R.string.setting_model_page_voice_call_audio_tag_model), maxLines = 1)
-        },
-        description = {
-            Text(stringResource(R.string.setting_model_page_voice_call_audio_tag_model_desc))
-        },
-        actions = {
-            Box(modifier = Modifier.weight(1f)) {
-                if (config.enabled) {
-                    SeparateOpenAIModelSelector(
-                        providerName = "语音标签专用 OpenAI API",
-                        modelId = config.modelId,
-                        apiKey = config.apiKey,
-                        baseUrl = config.baseUrl,
-                        chatCompletionsPath = config.chatCompletionsPath,
-                        useResponseApi = config.useResponseApi,
-                        onModelIdChange = { modelId ->
-                            vm.updateSettings(
-                                settings.copy(
-                                    voiceCallAudioTagConfig = config.copy(modelId = modelId)
-                                )
-                            )
-                        },
-                        modifier = Modifier.wrapContentWidth()
-                    )
-                } else {
-                    ModelSelector(
-                        modelId = settings.voiceCallAudioTagModelId ?: settings.chatModelId,
-                        type = ModelType.CHAT,
-                        onSelect = { model ->
-                            vm.updateSettings(
-                                settings.copy(
-                                    voiceCallAudioTagModelId = model.modelId.takeIf { it.isNotBlank() }?.let { model.id }
-                                )
-                            )
-                        },
-                        providers = settings.providers,
-                        allowClear = true,
-                        modifier = Modifier.wrapContentWidth()
-                    )
-                }
-            }
-            IconButton(
-                onClick = {
-                    showModal = true
-                },
-                colors = IconButtonDefaults.filledTonalIconButtonColors()
-            ) {
-                Icon(HugeIcons.Tools, null)
-            }
-        }
-    )
-
-    if (showModal) {
-        ModalBottomSheet(
-            onDismissRequest = {
-                showModal = false
-            },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SeparateOpenAIConfigForm(
-                    title = "语音标签专用 OpenAI API",
-                    description = "开启后，通话中的语音情绪标签会使用这里的 API，不影响当前对话模型 API。",
-                    toggleLabel = "单独使用标签 API",
-                    enabled = config.enabled,
-                    apiKey = config.apiKey,
-                    baseUrl = config.baseUrl,
-                    chatCompletionsPath = config.chatCompletionsPath,
-                    useResponseApi = config.useResponseApi,
-                    onEnabledChange = { enabled ->
-                        vm.updateSettings(
-                            settings.copy(
-                                voiceCallAudioTagConfig = config.copy(enabled = enabled)
-                            )
-                        )
-                    },
-                    onApiKeyChange = { apiKey ->
-                        vm.updateSettings(
-                            settings.copy(
-                                voiceCallAudioTagConfig = config.copy(apiKey = apiKey)
-                            )
-                        )
-                    },
-                    onBaseUrlChange = { baseUrl ->
-                        vm.updateSettings(
-                            settings.copy(
-                                voiceCallAudioTagConfig = config.copy(baseUrl = baseUrl)
-                            )
-                        )
-                    },
-                    onChatCompletionsPathChange = { path ->
-                        vm.updateSettings(
-                            settings.copy(
-                                voiceCallAudioTagConfig = config.copy(chatCompletionsPath = path)
-                            )
-                        )
-                    },
-                    onUseResponseApiChange = { useResponseApi ->
-                        vm.updateSettings(
-                            settings.copy(
-                                voiceCallAudioTagConfig = config.copy(useResponseApi = useResponseApi)
-                            )
-                        )
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun DefaultOcrModelSetting(
     settings: Settings,
     vm: SettingVM
@@ -877,6 +751,126 @@ private fun DefaultCompressModelSetting(
                         Text(stringResource(R.string.setting_model_page_reset_to_default))
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DefaultMcpToolEmbeddingSetting(
+    settings: Settings,
+    vm: SettingVM,
+) {
+    var showModal by remember { mutableStateOf(false) }
+    val config = settings.mcpToolEmbeddingConfig
+    ModelFeatureCard(
+        title = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model), maxLines = 1) },
+        description = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model_desc)) },
+        icon = { Icon(HugeIcons.Notebook01, null) },
+        actions = {
+            Text(
+                text = when {
+                    !config.enabled -> stringResource(R.string.setting_model_page_mcp_embedding_disabled)
+                    config.modelId.isBlank() -> stringResource(R.string.setting_model_page_mcp_embedding_auto_model)
+                    else -> config.modelId
+                },
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+            )
+            IconButton(
+                onClick = { showModal = true },
+                colors = IconButtonDefaults.filledTonalIconButtonColors(),
+            ) {
+                Icon(HugeIcons.Tools, null)
+            }
+        },
+    )
+
+    if (showModal) {
+        ModalBottomSheet(
+            onDismissRequest = { showModal = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FormItem(
+                    label = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model)) },
+                    description = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model_desc)) },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.setting_model_page_mcp_embedding_enabled))
+                        Switch(
+                            checked = config.enabled,
+                            onCheckedChange = { enabled ->
+                                vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(enabled = enabled)))
+                            },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = config.modelId,
+                        onValueChange = { modelId ->
+                            vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(modelId = modelId)))
+                        },
+                        label = { Text(stringResource(R.string.setting_model_page_mcp_embedding_model_id)) },
+                        placeholder = { Text("text-embedding-3-small / gemini-embedding-001") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
+
+                FormItem(
+                    label = { Text(stringResource(R.string.setting_model_page_mcp_embedding_api)) },
+                    description = { Text(stringResource(R.string.setting_model_page_mcp_embedding_api_desc)) },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.setting_model_page_mcp_embedding_separate_api))
+                        Switch(
+                            checked = config.useSeparateApi,
+                            onCheckedChange = { useSeparateApi ->
+                                vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(useSeparateApi = useSeparateApi)))
+                            },
+                        )
+                    }
+                    if (config.useSeparateApi) {
+                        OutlinedTextField(
+                            value = config.apiKey,
+                            onValueChange = { apiKey ->
+                                vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(apiKey = apiKey)))
+                            },
+                            label = { Text(stringResource(R.string.setting_provider_page_api_key)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = config.baseUrl,
+                            onValueChange = { baseUrl ->
+                                vm.updateSettings(settings.copy(mcpToolEmbeddingConfig = config.copy(baseUrl = baseUrl)))
+                            },
+                            label = { Text(stringResource(R.string.setting_provider_page_api_base_url)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.setting_model_page_mcp_embedding_recommendations),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

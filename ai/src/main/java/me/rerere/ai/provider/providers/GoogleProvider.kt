@@ -58,7 +58,6 @@ import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
-import me.rerere.ai.util.removeElements
 import me.rerere.ai.util.stringSafe
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
@@ -455,6 +454,7 @@ class GoogleProvider(
         messages: List<UIMessage>,
         params: TextGenerationParams,
         safetyCategories: List<String> = GOOGLE_SAFETY_CATEGORIES,
+        sanitizeGeminiToolSchemas: Boolean = true,
     ): JsonObject = buildJsonObject {
         val systemInstructionText = buildGoogleSystemInstructionText(messages)
         if (systemInstructionText != null && !params.model.outputModalities.contains(Modality.IMAGE)) {
@@ -479,17 +479,9 @@ class GoogleProvider(
                                 put("description", JsonPrimitive(tool.description))
                                 put(
                                     key = "parameters",
-                                    element = json.encodeToJsonElement(tool.parameters())
-                                        .removeElements(
-                                            listOf(
-                                                "const",
-                                                "exclusiveMaximum",
-                                                "exclusiveMinimum",
-                                                "format",
-                                                "additionalProperties",
-                                                "enum",
-                                            )
-                                        )
+                                    element = json.encodeToJsonElement(tool.parameters()).let { schema ->
+                                        if (sanitizeGeminiToolSchemas) schema.toGeminiToolSchema() else schema
+                                    }
                                 )
                             })
                         }

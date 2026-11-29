@@ -176,7 +176,7 @@ internal fun rememberVoiceCallDuplexInput(
                         mark("asr_final", characters = text.length, atNanos = receivedAt)
                     }
                 } else null
-                submit(asr.normalizeFinalizedTranscript(text), timing)
+                submit(text, timing)
             }
         }
     }

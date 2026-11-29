@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.mcp
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.InputSchema
 import kotlin.uuid.Uuid
 
@@ -20,6 +21,7 @@ data class McpTool(
     val name: String = "",
     val description: String? = null,
     val inputSchema: InputSchema? = null,
+    val validationSchema: JsonObject? = null,
     val needsApproval: Boolean = false,
     val pinned: Boolean = false,
 )

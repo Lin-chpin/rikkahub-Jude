@@ -1,12 +1,15 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +17,56 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatToolFactoryTest {
+    @Test
+    fun `search tools require both global and assistant settings and no native search tool`() {
+        assertTrue(
+            shouldCreateSearchTools(
+                globalEnabled = true,
+                assistantEnabled = true,
+                modelHasBuiltInSearch = false,
+            )
+        )
+        assertFalse(
+            shouldCreateSearchTools(
+                globalEnabled = false,
+                assistantEnabled = true,
+                modelHasBuiltInSearch = false,
+            )
+        )
+        assertFalse(
+            shouldCreateSearchTools(
+                globalEnabled = true,
+                assistantEnabled = false,
+                modelHasBuiltInSearch = false,
+            )
+        )
+        assertFalse(
+            shouldCreateSearchTools(
+                globalEnabled = true,
+                assistantEnabled = true,
+                modelHasBuiltInSearch = true,
+            )
+        )
+    }
+
+    @Test
+    fun `legacy assistant json enables web search by default`() {
+        val assistant = Json.decodeFromString<Assistant>("{}")
+
+        assertTrue(assistant.webSearchEnabled)
+    }
+
+    @Test
+    fun `disabled search policy removes native search while preserving other built in tools`() {
+        val model = Model(tools = setOf(BuiltInTools.Search, BuiltInTools.UrlContext))
+
+        assertEquals(
+            setOf(BuiltInTools.UrlContext),
+            model.withSearchToolsEnabled(enabled = false).tools,
+        )
+        assertEquals(model, model.withSearchToolsEnabled(enabled = true))
+    }
+
     @Test
     fun `active voice call preserves tool definitions and order while guarding disallowed tools`() = runBlocking {
         val imageTool = dummyTool(

@@ -42,11 +42,14 @@ data class Assistant(
     val customBodies: List<CustomBody> = emptyList(),
     val mcpServers: Set<Uuid> = emptySet(),
     val localTools: List<LocalToolOption> = listOf(LocalToolOption.TimeInfo),
+    val webSearchEnabled: Boolean = true,
     val voiceCallVisualEnabled: Boolean = false,
     val background: String? = null,
     val backgroundOpacity: Float = 1.0f,
+    val backgroundCrop: BackgroundCropTransform = BackgroundCropTransform(),
     val voiceCallBackground: String? = null,
     val voiceCallBackgroundOpacity: Float = 1.0f,
+    val voiceCallBackgroundCrop: BackgroundCropTransform = BackgroundCropTransform(),
     val modeInjectionIds: Set<Uuid> = emptySet(),      // 关联的模式注入 ID
     val lorebookIds: Set<Uuid> = emptySet(),            // 关联的 Lorebook ID
     val enabledSkills: Set<String> = emptySet(),        // 启用的 skill 名称列表
@@ -55,6 +58,25 @@ data class Assistant(
     val allowConversationPromptInjection: Boolean = false, // 允许对话单独绑定提示词注入
     val autoCompressConfig: AutoCompressConfig? = null,
 )
+
+/** Normalized pan keeps the same crop choice usable across different background viewport sizes. */
+@Serializable
+data class BackgroundCropTransform(
+    val zoom: Float = 1f,
+    val horizontalOffset: Float = 0f,
+    val verticalOffset: Float = 0f,
+) {
+    fun normalized(): BackgroundCropTransform = copy(
+        zoom = zoom.takeIf(Float::isFinite)?.coerceIn(MIN_ZOOM, MAX_ZOOM) ?: 1f,
+        horizontalOffset = horizontalOffset.takeIf(Float::isFinite)?.coerceIn(-1f, 1f) ?: 0f,
+        verticalOffset = verticalOffset.takeIf(Float::isFinite)?.coerceIn(-1f, 1f) ?: 0f,
+    )
+
+    private companion object {
+        const val MIN_ZOOM = 1f
+        const val MAX_ZOOM = 4f
+    }
+}
 
 @Serializable
 data class QuickMessage(

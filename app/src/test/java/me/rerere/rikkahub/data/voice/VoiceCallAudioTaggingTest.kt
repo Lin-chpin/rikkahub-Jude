@@ -1,13 +1,8 @@
 package me.rerere.rikkahub.data.voice
 
+import kotlinx.serialization.json.Json
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -261,117 +256,6 @@ class VoiceCallAudioTaggingTest {
             "[breath fallback:missing_tool_call] I am still here.",
             taggedReply.voiceCallDisplayTextOrPlainText(),
         )
-    }
-
-    @Test
-    fun tagSelectionToolSchemaContainsOnlyClientOwnedTagIds() {
-        val tool = createVoiceCallAudioTagSelectionTool(
-            segmentCount = 2,
-            format = VoiceCallAudioTagFormat.ELEVEN_LABS_V3,
-        ) { }
-        val schema = tool.parameters() as InputSchema.Obj
-        val assignments = schema.properties.getValue("assignments").jsonObject
-        val assignmentItem = assignments.getValue("items").jsonObject
-        val tagId = assignmentItem
-            .getValue("properties")
-            .jsonObject
-            .getValue("tagId")
-            .jsonObject
-        val allowedIds = tagId.getValue("enum").jsonArray.map { it.jsonPrimitive.content }
-
-        assertEquals(2, assignments.getValue("minItems").jsonPrimitive.int)
-        assertEquals(2, assignments.getValue("maxItems").jsonPrimitive.int)
-        assertEquals(VoiceCallAudioTag.entries.map { it.id }, allowedIds)
-    }
-
-    @Test
-    fun miniMaxToolAllowsValidatedNoTagAssignments() {
-        val tool = createVoiceCallAudioTagSelectionTool(
-            segmentCount = 2,
-            format = VoiceCallAudioTagFormat.MINIMAX_SPEECH_2_8,
-        ) { }
-        val schema = tool.parameters() as InputSchema.Obj
-        val allowedIds = schema.properties
-            .getValue("assignments")
-            .jsonObject
-            .getValue("items")
-            .jsonObject
-            .getValue("properties")
-            .jsonObject
-            .getValue("tagId")
-            .jsonObject
-            .getValue("enum")
-            .jsonArray
-            .map { it.jsonPrimitive.content }
-
-        assertEquals(
-            VoiceCallAudioTag.entries.map { it.id } + NO_VOICE_CALL_AUDIO_TAG_ID,
-            allowedIds,
-        )
-        val assignmentProperties = schema.properties
-            .getValue("assignments")
-            .jsonObject
-            .getValue("items")
-            .jsonObject
-            .getValue("properties")
-            .jsonObject
-        assertTrue(assignmentProperties.containsKey("replacementText"))
-
-        val selectedTagIds = validateVoiceCallAudioTagAssignments(
-            arguments = Json.parseToJsonElement(
-                """
-                {
-                  "assignments": [
-                    {"segmentIndex":0,"tagId":"LAUGHS","replacementText":"\u563f\u563f"},
-                    {"segmentIndex":1,"tagId":"NONE","replacementText":""}
-                  ]
-                }
-                """.trimIndent()
-            ),
-            segmentCount = 2,
-            format = VoiceCallAudioTagFormat.MINIMAX_SPEECH_2_8,
-        )
-
-        assertEquals(listOf("LAUGHS", null), selectedTagIds)
-    }
-
-    @Test
-    fun validatesAndOrdersToolAssignmentsByClientSegmentIndex() {
-        val selectedTagIds = validateVoiceCallAudioTagAssignments(
-            arguments = Json.parseToJsonElement(
-                """
-                {
-                  "assignments": [
-                    {"segmentIndex":1,"tagId":"EMM"},
-                    {"segmentIndex":0,"tagId":"CHUCKLE"}
-                  ]
-                }
-                """.trimIndent()
-            ),
-            segmentCount = 2,
-            format = VoiceCallAudioTagFormat.ELEVEN_LABS_V3,
-        )
-
-        assertEquals(listOf("CHUCKLE", "EMM"), selectedTagIds)
-    }
-
-    @Test
-    fun rejectsInventedToolTagIds() {
-        val selectedTagIds = validateVoiceCallAudioTagAssignments(
-            arguments = Json.parseToJsonElement(
-                """
-                {
-                  "assignments": [
-                    {"segmentIndex":0,"tagId":"SPEAKING_WITH_A_WARM_SMILE"}
-                  ]
-                }
-                """.trimIndent()
-            ),
-            segmentCount = 1,
-            format = VoiceCallAudioTagFormat.ELEVEN_LABS_V3,
-        )
-
-        assertEquals(null, selectedTagIds)
     }
 
     @Test

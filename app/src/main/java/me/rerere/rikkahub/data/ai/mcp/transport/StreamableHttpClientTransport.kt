@@ -29,6 +29,7 @@ import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCRequest
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCResponse
 import io.modelcontextprotocol.kotlin.sdk.types.McpJson
 import io.modelcontextprotocol.kotlin.sdk.types.RequestId
+import me.rerere.rikkahub.data.ai.mcp.normalizeMcpJsonRpcPayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -154,7 +155,7 @@ public class StreamableHttpClientTransport(
 
         when (response.contentType()?.withoutParameters()) {
             ContentType.Application.Json -> response.bodyAsText().takeIf { it.isNotEmpty() }?.let { json ->
-                runCatching { McpJson.decodeFromString<JSONRPCMessage>(json) }
+                runCatching { McpJson.decodeFromString<JSONRPCMessage>(normalizeMcpJsonRpcPayload(json)) }
                     .onSuccess { _onMessage(it) }
                     .onFailure {
                         _onError(it)
@@ -301,7 +302,7 @@ public class StreamableHttpClientTransport(
                 when (event.event) {
                     null, "message" ->
                         event.data?.takeIf { it.isNotEmpty() }?.let { json ->
-                            runCatching { McpJson.decodeFromString<JSONRPCMessage>(json) }
+                            runCatching { McpJson.decodeFromString<JSONRPCMessage>(normalizeMcpJsonRpcPayload(json)) }
                                 .onSuccess { msg ->
                                     if (replayMessageId != null && msg is JSONRPCResponse) {
                                         _onMessage(msg.copy(id = replayMessageId))
@@ -343,7 +344,7 @@ public class StreamableHttpClientTransport(
                 return
             }
             if (eventName == null || eventName == "message") {
-                runCatching { McpJson.decodeFromString<JSONRPCMessage>(data) }
+                runCatching { McpJson.decodeFromString<JSONRPCMessage>(normalizeMcpJsonRpcPayload(data)) }
                     .onSuccess { msg ->
                         if (replayMessageId != null && msg is JSONRPCResponse) {
                             _onMessage(msg.copy(id = replayMessageId))

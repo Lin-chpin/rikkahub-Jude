@@ -207,7 +207,7 @@ fun VoiceCallOverlay(
     val playbackState by tts.playbackState.collectAsState()
     val selectedTtsProvider = settings.getSelectedTTSProvider()
     val voiceCallAudioTagFormat = selectedTtsProvider?.voiceCallAudioTagFormatOrNull()
-    val voiceCallAudioTagMode = settings.voiceCallAudioTagMode.forVoiceCallProvider(selectedTtsProvider)
+    val voiceCallAudioTagMode = VoiceCallAudioTagMode.DISABLED.forVoiceCallProvider(selectedTtsProvider)
     val showVoiceCallTags = !isHistory &&
         voiceCallAudioTagMode != VoiceCallAudioTagMode.DISABLED &&
         voiceCallAudioTagFormat != null
@@ -681,7 +681,7 @@ fun VoiceCallOverlay(
                 "按键 ASR结束 status=" + result.status +
                     ", chars=" + result.transcript.length + ", completed=" + (completed != null)
             )
-            val transcript = callAsr.normalizeFinalizedTranscript(result.transcript)
+            val transcript = result.transcript
             if (result.status != me.rerere.asr.ASRStatus.Error && sendCapturedText(transcript)) {
                 keyboardInput = ""
                 submittedKeyboardInput = transcript.trim()
@@ -1720,7 +1720,7 @@ private fun VoiceCallMessageBubble(
     val liquidGlass = LocalLiquidGlass.current.enabled
     val selectedTtsProvider = LocalSettings.current.getSelectedTTSProvider()
     val showVoiceCallAudioTagAnnotations =
-        LocalSettings.current.voiceCallAudioTagMode
+        VoiceCallAudioTagMode.DISABLED
             .forVoiceCallProvider(selectedTtsProvider) != VoiceCallAudioTagMode.DISABLED &&
             selectedTtsProvider?.voiceCallAudioTagFormatOrNull() != null
     val colorScheme = MaterialTheme.colorScheme

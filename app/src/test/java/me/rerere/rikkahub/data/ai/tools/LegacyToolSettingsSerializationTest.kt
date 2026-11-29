@@ -10,10 +10,10 @@ import org.junit.Test
 
 class LegacyToolSettingsSerializationTest {
     @Test
-    fun legacySettingsJsonDefaultsToAutomaticLoading() {
+    fun legacySettingsJsonDefaultsToFullLoading() {
         val settings = JsonInstant.decodeFromString<Settings>("{}")
 
-        assertEquals(McpToolLoadingPolicy.AUTO, settings.mcpToolLoadingPolicy)
+        assertEquals(McpToolLoadingPolicy.ALWAYS_FULL, settings.mcpToolLoadingPolicy)
     }
 
     @Test

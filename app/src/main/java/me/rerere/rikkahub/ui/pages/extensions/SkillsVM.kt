@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.extensions
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -8,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.files.SkillFrontmatterParser
+import me.rerere.rikkahub.data.files.SkillFileImportResult
 import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.files.SkillMetadata
 import java.util.LinkedHashMap
@@ -45,6 +47,16 @@ class SkillsVM(
         viewModelScope.launch(Dispatchers.IO) {
             skillManager.deleteSkill(name)
             _skills.value = skillManager.listSkills()
+        }
+    }
+
+    fun importSkillFromFile(uri: Uri, onResult: (SkillFileImportResult) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = skillManager.importSkillFile(uri)
+            if (result is SkillFileImportResult.Imported) {
+                _skills.value = skillManager.listSkills()
+            }
+            withContext(Dispatchers.Main) { onResult(result) }
         }
     }
 

@@ -190,12 +190,10 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                         HeartbeatExpandableSection(stringResource(R.string.sentinel_diagnostics_title)) {
                             SentinelDiagnosticsSection(sentinelDiagnostics, sentinelState, assistantStore.readRegularTriggerAt(), storedConfig.sentinel.enabled)
                         }
-                        HeartbeatGlassSection {
-                            Text(
-                                text = stringResource(R.string.heartbeat_prompt_label),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                        HeartbeatExpandableSection(
+                            title = stringResource(R.string.heartbeat_prompt_label),
+                            initiallyExpanded = true,
+                        ) {
                             OutlinedTextField(
                                 value = draft.heartbeatPrompt,
                                 onValueChange = { draft = draft.copy(heartbeatPrompt = it) },

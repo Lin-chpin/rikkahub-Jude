@@ -19,6 +19,7 @@ import io.modelcontextprotocol.kotlin.sdk.shared.AbstractTransport
 import io.modelcontextprotocol.kotlin.sdk.shared.TransportSendOptions
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCMessage
 import io.modelcontextprotocol.kotlin.sdk.types.McpJson
+import me.rerere.rikkahub.data.ai.mcp.normalizeMcpJsonRpcPayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
@@ -186,7 +187,7 @@ class SseClientTransport(
 
     private suspend fun handleMessage(data: String) {
         try {
-            val message = McpJson.decodeFromString<JSONRPCMessage>(data)
+            val message = McpJson.decodeFromString<JSONRPCMessage>(normalizeMcpJsonRpcPayload(data))
             _onMessage(message)
         } catch (e: SerializationException) {
             _onError(e)

@@ -161,11 +161,7 @@ internal class GeminiOAuthProvider(
         params: TextGenerationParams,
     ): Flow<MessageChunk> = callbackFlow {
         val credentials = tokenProvider.getCredentials()
-        val request = googleWire.buildCompletionRequestBody(
-            messages,
-            params,
-            CODE_ASSIST_SAFETY_CATEGORIES,
-        ).withAntigravitySessionId(credentials.projectId, params.sessionId)
+        val request = buildRequestContents(messages, params, credentials.projectId)
         val requestBody = buildJsonObject {
             put("project", credentials.projectId)
             put("model", params.model.modelId)
@@ -182,6 +178,17 @@ internal class GeminiOAuthProvider(
         if (outcome.success) close() else close(outcome.failure ?: IOException("Gemini subscription request failed"))
         awaitClose { }
     }
+
+    internal fun buildRequestContents(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        projectId: String,
+    ): JsonObject = googleWire.buildCompletionRequestBody(
+        messages = messages,
+        params = params,
+        safetyCategories = CODE_ASSIST_SAFETY_CATEGORIES,
+        sanitizeGeminiToolSchemas = false,
+    ).withAntigravitySessionId(projectId, params.sessionId)
 
     suspend fun generateImage(params: ImageGenerationParams): ImageGenerationResult = withContext(Dispatchers.IO) {
         require(params.numOfImages in 1..4) { "Gemini subscription supports requesting 1 to 4 images" }

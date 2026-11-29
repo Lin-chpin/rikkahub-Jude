@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_model_page_mcp_embedding_model">MCP 语义检索模型</string>
+    <string name="setting_model_page_mcp_embedding_model_desc">MCP 工具目录较大并切换到服务端搜索时，用向量匹配工具。</string>
+    <string name="setting_model_page_mcp_embedding_disabled">未启用</string>
+    <string name="setting_model_page_mcp_embedding_auto_model">按接口自动选择</string>
+    <string name="setting_model_page_mcp_embedding_enabled">启用工具语义检索</string>
+    <string name="setting_model_page_mcp_embedding_model_id">Embedding 模型 ID</string>
+    <string name="setting_model_page_mcp_embedding_api">Embedding 接口</string>
+    <string name="setting_model_page_mcp_embedding_api_desc">默认复用已配置的压缩 API；未配置时使用当前聊天模型所属接口。</string>
+    <string name="setting_model_page_mcp_embedding_separate_api">单独使用 API</string>
+    <string name="setting_model_page_mcp_embedding_recommendations">OpenAI / 通用中转站：text-embedding-3-small，中英混检表现好、成本低且常见中转站均有。
+Google 官方 Key：gemini-embedding-001 或 text-embedding-004，多语言匹配度高。
+不建议使用早期纯英文轻量 MiniLM（中文提问容易与英文工具名语义脱节），也不建议使用 8B / 4096 维等超大模型：工具描述很短，精度提升有限，却会增加手机端向量存储和计算开销。</string>
+</resources>

@@ -525,11 +525,13 @@ internal fun AssistantBasicContent(
             BackgroundPicker(
                 modifier = Modifier.padding(8.dp),
                 background = assistant.background,
+                crop = assistant.backgroundCrop,
                 backgroundOpacityProvider = { backgroundOpacityState.displayValue },
-                onUpdate = { background ->
+                onUpdate = { background, crop ->
                     onUpdate(
                         assistant.copy(
-                            background = background
+                            background = background,
+                            backgroundCrop = crop,
                         )
                     )
                 }
@@ -564,13 +566,15 @@ internal fun AssistantBasicContent(
             BackgroundPicker(
                 modifier = Modifier.padding(8.dp),
                 background = assistant.voiceCallBackground,
+                crop = assistant.voiceCallBackgroundCrop,
                 backgroundOpacityProvider = { voiceCallBackgroundOpacityState.displayValue },
                 labelResId = R.string.assistant_page_voice_call_background,
                 descriptionResId = R.string.assistant_page_voice_call_background_desc,
-                onUpdate = { background ->
+                onUpdate = { background, crop ->
                     onUpdate(
                         assistant.copy(
-                            voiceCallBackground = background
+                            voiceCallBackground = background,
+                            voiceCallBackgroundCrop = crop,
                         )
                     )
                 }

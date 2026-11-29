@@ -53,6 +53,10 @@
   <string name="assistant_page_background_opacity_desc">调整聊天背景图显示透明度</string>
   <string name="assistant_page_background_opacity_value">透明度：%1$d%%</string>
   <string name="assistant_page_background_set">已设置背景图片</string>
+  <string name="assistant_page_adjust_background_crop">调整显示区域</string>
+  <string name="assistant_page_background_crop_title">调整背景显示区域</string>
+  <string name="assistant_page_background_crop_desc">拖动图片选择显示区域，双指捏合可缩放。</string>
+  <string name="assistant_page_background_crop_reset">重置</string>
   <string name="assistant_page_balanced">平衡</string>
   <string name="assistant_page_body_key">Body Key</string>
   <string name="assistant_page_body_value">Body 值 (JSON)</string>
@@ -98,6 +102,8 @@
   <string name="assistant_page_local_tools_clipboard_title">剪贴板</string>
   <string name="assistant_page_local_tools_javascript_engine_desc">使用 QuickJS 引擎执行 JavaScript 代码，进行计算和脚本处理</string>
   <string name="assistant_page_local_tools_javascript_engine_title">JavaScript 引擎</string>
+  <string name="assistant_page_web_search_title">网页搜索</string>
+  <string name="assistant_page_web_search_desc">允许该助手使用当前已配置的搜索与网页抓取工具；全局关闭联网搜索时仍不会调用。</string>
   <string name="assistant_page_local_tools_time_info_desc">从设备获取当前日期、星期、时间和时区信息</string>
   <string name="assistant_page_local_tools_time_info_title">时间信息</string>
   <string name="assistant_page_local_tools_voice_call_visual_title">通话视频与屏幕共享</string>
@@ -837,8 +843,6 @@
   <string name="setting_mcp_page_url_label">URL</string>
   <string name="setting_model_page_chat_model">聊天模型</string>
   <string name="setting_model_page_chat_model_desc">全局默认的聊天模型</string>
-  <string name="setting_model_page_voice_call_audio_tag_model">语音情绪标签模型</string>
-  <string name="setting_model_page_voice_call_audio_tag_model_desc">用于二次选择语音情绪标签的模型，默认跟随聊天模型</string>
   <string name="setting_model_page_compress_model">压缩模型</string>
   <string name="setting_model_page_compress_model_desc">用于压缩对话历史的模型</string>
   <string name="setting_model_page_compress_prompt_vars">变量：{content}、{target_tokens}、{additional_context}</string>
@@ -1181,9 +1185,15 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="skills_page_empty_hint">点击右下角的 + 按钮以添加技能</string>
   <string name="skills_page_empty_title">无技能</string>
   <string name="skills_page_import_confirm">导入</string>
-  <string name="skills_page_import_description">输入 GitHub 仓库 URL，将自动下载根目录中的 SKILL.md 文件。</string>
+  <string name="skills_page_import_description">输入 GitHub 仓库 URL，或选择本地 SKILL.md 文件。</string>
   <string name="skills_page_import_failed">导入失败：%s</string>
+  <string name="skills_page_import_file">选择 SKILL.md 文件</string>
+  <string name="skills_page_import_file_exists">已存在同名技能，未覆盖。</string>
+  <string name="skills_page_import_file_invalid">请选择 frontmatter 中包含有效 name 和 description 字段的 SKILL.md 文件。</string>
+  <string name="skills_page_import_file_read_failed">无法读取所选文件。</string>
+  <string name="skills_page_import_file_save_failed">保存技能失败。</string>
   <string name="skills_page_import_from_github">从 GitHub 导入</string>
+  <string name="skills_page_import_title">导入技能</string>
   <string name="skills_page_import_success">技能已导入：%s</string>
   <string name="skills_page_more_actions">更多操作</string>
   <string name="skills_page_name_error">找不到名称字段，请检查 frontmatter 格式</string>

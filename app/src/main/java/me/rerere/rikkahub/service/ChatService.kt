@@ -47,8 +47,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelAbility
-import me.rerere.ai.provider.ModelType
+import me.rerere.rikkahub.data.ai.tools.withSearchToolsEnabled
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -72,8 +71,6 @@ import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationHandler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
-import me.rerere.rikkahub.data.ai.prompts.buildVoiceCallAudioTagPrompt
-import me.rerere.rikkahub.data.ai.prompts.buildVoiceCallAudioTaggingRequest
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.REQUEST_VOICE_CALL_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
@@ -110,23 +107,12 @@ import me.rerere.rikkahub.data.voice.standaloneVoiceCallRecord
 import me.rerere.rikkahub.data.voice.withStandaloneVoiceCallSummary
 import me.rerere.rikkahub.data.voice.voiceCallSummaryPrompt
 import me.rerere.rikkahub.data.voice.VoiceCallAudioTagFormat
-import me.rerere.rikkahub.data.voice.VoiceCallAudioTagSelectionResult
-import me.rerere.rikkahub.data.voice.VoiceCallTaggingFallbackReason
 import me.rerere.rikkahub.data.voice.consumePendingVoiceCallEndedEvent
-import me.rerere.rikkahub.data.voice.createVoiceCallAudioTagSelectionTool
-import me.rerere.rikkahub.data.voice.splitVoiceCallAudioTaggingSegments
-import me.rerere.rikkahub.data.voice.selectVoiceCallAudioTaggingSegmentIndexes
-import me.rerere.rikkahub.data.voice.parseVoiceCallAudioTagResponse
 import me.rerere.rikkahub.data.voice.voiceCallAudioTagFormatOrNull
-import me.rerere.rikkahub.data.voice.VoiceCallAudioTagAssignment
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechInput
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
 import me.rerere.rikkahub.data.voice.VoiceCallAudioTagMode
 import me.rerere.rikkahub.data.voice.forVoiceCallProvider
-import me.rerere.rikkahub.data.voice.VoiceCallTagSelectionSource
-import me.rerere.rikkahub.data.voice.withSelectedVoiceCallAudioTagAssignments
-import me.rerere.rikkahub.data.voice.voiceCallAudioTagAssignmentsOrEmpty
-import me.rerere.rikkahub.data.voice.withIncrementalVoiceCallAudioTagAssignments
 import me.rerere.rikkahub.data.voice.withoutVoiceCallAudioTagsForNormalContext
 import me.rerere.rikkahub.data.voice.sanitizeVoiceCallTextForTranslation
 import me.rerere.rikkahub.data.model.AssistantAffectScope
@@ -939,6 +925,9 @@ class ChatService(
             onVoiceCallVisualSendStatus?.invoke(VoiceCallVisualSendStatus.FAILED)
             return
         }
+        val requestModel = model.withSearchToolsEnabled(
+            enabled = settings.enableWebSearch && assistant.webSearchEnabled,
+        )
 
         val senderName = if (assistant.useAssistantAvatar) {
             assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
@@ -976,7 +965,7 @@ class ChatService(
                 ?.takeIf {
                     allowVoiceCallAudioTags && requestMode == ChatRequestMode.VoiceCall
                 }
-            val voiceCallAudioTagMode = settings.voiceCallAudioTagMode.forVoiceCallProvider(
+            val voiceCallAudioTagMode = VoiceCallAudioTagMode.DISABLED.forVoiceCallProvider(
                 settings.getSelectedTTSProvider(),
             )
 
@@ -991,7 +980,6 @@ class ChatService(
                     generationJob = currentCoroutineContext().job,
                     historyMessageIds = generationBaseMessageIds,
                     tagMode = voiceCallAudioTagMode,
-                    tagFormat = voiceCallAudioTagFormat,
                     timing = turnTiming,
                 )
             }
@@ -1033,11 +1021,6 @@ class ChatService(
                         settings.elevenLabsVoiceDirectorPrompt,
                     ),
                 ).joinToString("\n\n") else null,
-                buildChatVoiceBarTagTailReminder(
-                    requestMode = requestMode,
-                    voiceCallRuntimeState = voiceCallRuntimeState,
-                    ttsVoiceDirectorGuidance = ttsVoiceDirectorGuidance,
-                ),
                 momentContextPrompt,
                 anonymousQuestionContextPrompt,
             ).joinToString("\n\n").takeIf { it.isNotBlank() }
@@ -1068,7 +1051,7 @@ class ChatService(
                     addError(warning, conversationId, title = "图片识别")
                 },
                 settings = settings,
-                model = model,
+                model = requestModel,
                 processingStatus = session.processingStatus,
                 messages = generationMessages,
                 startNewAssistantMessage = requestMode == ChatRequestMode.VoiceCall,
@@ -1107,7 +1090,7 @@ class ChatService(
                 tools = chatToolFactory.createTools(
                     settings = settings,
                     assistant = assistant,
-                    model = model,
+                    model = requestModel,
                     legacyToolNames = conversation.currentMessages.lastOrNull()?.getTools()
                         ?.filterNot { it.isExecuted }?.mapTo(mutableSetOf()) { it.toolName }.orEmpty(),
                     localToolOptions = localToolOptions,
@@ -1123,93 +1106,12 @@ class ChatService(
                 ),
             )
             var latestPrimaryMessages: List<UIMessage>? = null
-            val incrementalVoiceCallTagging =
-                requestMode == ChatRequestMode.VoiceCall &&
-                    voiceCallAudioTagMode == VoiceCallAudioTagMode.SECOND_PASS &&
-                    voiceCallAudioTagFormat != null
-            val tagAssignmentsByMessageId = mutableMapOf<kotlin.uuid.Uuid, MutableMap<Int, VoiceCallAudioTagAssignment?>>()
-            val nextTagIndexByMessageId = mutableMapOf<kotlin.uuid.Uuid, Int>()
-            val tagProjectionLock = Any()
             var streamingMessageId: kotlin.uuid.Uuid? = null
             var streamingNodeIndex: Int? = null
             var lastStreamingUiUpdateNanos = 0L
             var voiceCallNotificationSent = false
 
             coroutineScope {
-                val tagJobs = mutableListOf<Job>()
-                fun enqueueVoiceCallTagging(messages: List<UIMessage>, includeUnfinishedTail: Boolean) {
-                    if (!incrementalVoiceCallTagging) return
-                    val primaryReply = speechReply?.currentReply(messages)?.takeIf { it.toText().isNotBlank() }
-                        ?: return
-                    val segments = splitVoiceCallAudioTaggingSegments(primaryReply.toText().trim())
-                    val lastEligibleIndex = if (includeUnfinishedTail) {
-                        segments.lastIndex
-                    } else {
-                        segments.indexOfLast { segment ->
-                            segment.lastOrNull() in setOf('。', '.', '！', '!', '？', '?', '；', ';', '\n')
-                        }
-                    }
-                    if (lastEligibleIndex < 0) return
-                    val nextIndex = synchronized(tagProjectionLock) {
-                        nextTagIndexByMessageId[primaryReply.id] ?: 0
-                    }
-                    if (nextIndex > lastEligibleIndex) return
-                    for (index in nextIndex..lastEligibleIndex) {
-                        val sentence = segments.getOrNull(index) ?: continue
-                        synchronized(tagProjectionLock) {
-                            nextTagIndexByMessageId[primaryReply.id] = index + 1
-                        }
-                        tagJobs += launch {
-                            val assignmentResult = try {
-                                Result.success(
-                                    tagVoiceCallSentence(
-                                        settings = settings,
-                                        model = model,
-                                        assistant = assistant,
-                                        processingStatus = session.processingStatus,
-                                        primaryReply = primaryReply,
-                                        sentence = sentence,
-                                        format = voiceCallAudioTagFormat!!,
-                                    )
-                                )
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (error: Exception) {
-                                Result.failure(error)
-                            }
-                            if (assignmentResult.isFailure) {
-                                Logging.log(
-                                    TAG,
-                                    "sentence voice-call tagging failed; using no-tag fallback: " +
-                                        assignmentResult.exceptionOrNull()?.safeFailureDiagnostic(),
-                                )
-                            }
-                            synchronized(tagProjectionLock) {
-                                if (!generationJob.isActive || session.getJob() !== generationJob) return@synchronized
-                                tagAssignmentsByMessageId
-                                    .getOrPut(primaryReply.id) { mutableMapOf() }[index] = assignmentResult.getOrNull()
-                                session.updateGenerationState(generationJob) { currentConversation ->
-                                    val currentReply = currentConversation.currentMessages
-                                        .firstOrNull { it.id == primaryReply.id }
-                                    if (currentReply != null) {
-                                        val projectedReply = currentReply.withIncrementalVoiceCallAudioTagAssignments(
-                                            assignments = tagAssignmentsByMessageId.getValue(primaryReply.id),
-                                            format = voiceCallAudioTagFormat,
-                                        )
-                                        speechReply?.publishTagged(projectedReply)
-                                        currentConversation.updateMessageAtNodeIndex(
-                                                nodeIndex = currentConversation.messageNodes.indexOfFirst { node ->
-                                                    node.messages.any { it.id == projectedReply.id }
-                                                }.takeIf { it >= 0 },
-                                                message = projectedReply,
-                                            )
-                                    } else currentConversation
-                                }
-                            }
-                        }
-                    }
-                }
-
                 generationFlow.onStart {
                     onVoiceCallVisualSendStatus?.invoke(
                         VoiceCallVisualSendStatus.GENERATION_FLOW_COLLECTION_STARTED,
@@ -1221,16 +1123,7 @@ class ChatService(
                     cancelLiveUpdateNotification(conversationId)
 
                     // 可能被取消了，或者意外结束，兜底更新
-                    val finalStreamMessage = latestPrimaryMessages?.lastOrNull()?.let { message ->
-                        synchronized(tagProjectionLock) {
-                            tagAssignmentsByMessageId[message.id]?.let { assignments ->
-                                message.withIncrementalVoiceCallAudioTagAssignments(
-                                    assignments = assignments,
-                                    format = voiceCallAudioTagFormat!!,
-                                )
-                            } ?: message
-                        }
-                    }
+                    val finalStreamMessage = latestPrimaryMessages?.lastOrNull()
                     session.updateGenerationState(generationJob, allowCancelled = true) { currentConversation ->
                         if (session.getJob() !== generationJob) return@updateGenerationState currentConversation
                         val conversationBeforeFinish = if (finalStreamMessage != null) {
@@ -1294,48 +1187,32 @@ class ChatService(
                                         voiceCallNotificationSent = true
                                     }
                             }
-                            val projectedMessages = synchronized(tagProjectionLock) {
-                                if (!incrementalVoiceCallTagging) {
-                                    chunkMessages
-                                } else {
-                                    chunkMessages.map { message ->
-                                        tagAssignmentsByMessageId[message.id]?.let { assignments ->
-                                            message.withIncrementalVoiceCallAudioTagAssignments(
-                                                assignments = assignments,
-                                                format = voiceCallAudioTagFormat!!,
-                                            )
-                                        } ?: message
+                            val projectedMessages = chunkMessages
+                            speechReply?.publish(projectedMessages)
+                            session.updateGenerationState(generationJob) { currentConversation ->
+                                val streamedMessage = projectedMessages.lastOrNull()
+                                val now = System.nanoTime()
+                                val shouldUpdateUi = streamedMessage != null && (
+                                    streamingMessageId != streamedMessage.id ||
+                                        now - lastStreamingUiUpdateNanos >= STREAMING_UI_UPDATE_INTERVAL_NANOS
+                                    )
+                                if (shouldUpdateUi) {
+                                    val nodeIndex = if (streamingMessageId == streamedMessage.id) {
+                                        streamingNodeIndex
+                                    } else {
+                                        currentConversation.visibleMessageNodeIndexAt(projectedMessages.lastIndex)
                                     }
-                                }
+                                    val updatedConversation = currentConversation.updateMessageAtNodeIndex(
+                                        nodeIndex = nodeIndex,
+                                        message = streamedMessage,
+                                    )
+                                    streamingMessageId = streamedMessage.id
+                                    streamingNodeIndex = nodeIndex ?: updatedConversation.messageNodes.lastIndex
+                                    lastStreamingUiUpdateNanos = now
+                                    timing?.firstText("text_state_published", streamedMessage)
+                                    updatedConversation
+                                } else currentConversation
                             }
-                            synchronized(tagProjectionLock) {
-                                speechReply?.publish(projectedMessages)
-                                session.updateGenerationState(generationJob) { currentConversation ->
-                                    val streamedMessage = projectedMessages.lastOrNull()
-                                    val now = System.nanoTime()
-                                    val shouldUpdateUi = streamedMessage != null && (
-                                        streamingMessageId != streamedMessage.id ||
-                                            now - lastStreamingUiUpdateNanos >= STREAMING_UI_UPDATE_INTERVAL_NANOS
-                                        )
-                                    if (shouldUpdateUi) {
-                                        val nodeIndex = if (streamingMessageId == streamedMessage.id) {
-                                            streamingNodeIndex
-                                        } else {
-                                            currentConversation.visibleMessageNodeIndexAt(projectedMessages.lastIndex)
-                                        }
-                                        val updatedConversation = currentConversation.updateMessageAtNodeIndex(
-                                            nodeIndex = nodeIndex,
-                                            message = streamedMessage,
-                                        )
-                                        streamingMessageId = streamedMessage.id
-                                        streamingNodeIndex = nodeIndex ?: updatedConversation.messageNodes.lastIndex
-                                        lastStreamingUiUpdateNanos = now
-                                        timing?.firstText("text_state_published", streamedMessage)
-                                        updatedConversation
-                                    } else currentConversation
-                                }
-                            }
-                            enqueueVoiceCallTagging(chunkMessages, includeUnfinishedTail = false)
 
                             if (!voiceCallFailureReported && requestMode == ChatRequestMode.Normal && chunkMessages.any { message ->
                                     message.parts.any { part ->
@@ -1362,43 +1239,6 @@ class ChatService(
                         }
                     }
                 }
-
-                if (incrementalVoiceCallTagging) {
-                    enqueueVoiceCallTagging(
-                        getConversationFlow(conversationId).value.currentMessages,
-                        includeUnfinishedTail = true,
-                    )
-                }
-                tagJobs.forEach { it.join() }
-                if (incrementalVoiceCallTagging) {
-                    synchronized(tagProjectionLock) {
-                        session.updateGenerationState(generationJob) { currentConversation ->
-                            val projectedMessages = currentConversation.currentMessages.map { message ->
-                                tagAssignmentsByMessageId[message.id]?.let { assignments ->
-                                    message.withIncrementalVoiceCallAudioTagAssignments(
-                                        assignments = assignments,
-                                        format = voiceCallAudioTagFormat!!,
-                                    )
-                                } ?: message
-                            }
-                            currentConversation.updateCurrentMessages(projectedMessages)
-                        }
-                    }
-                }
-            }
-
-            if (!incrementalVoiceCallTagging && voiceCallAudioTagMode == VoiceCallAudioTagMode.SECOND_PASS && voiceCallAudioTagFormat != null) {
-                val primaryMessages = latestPrimaryMessages
-                    ?: getConversationFlow(conversationId).value.currentMessages
-                val taggedMessages = applySecondPassVoiceCallAudioTags(
-                    settings = settings,
-                    model = model,
-                    assistant = assistant,
-                    processingStatus = session.processingStatus,
-                    primaryMessages = primaryMessages,
-                    format = voiceCallAudioTagFormat,
-                )
-                session.updateGenerationState(generationJob) { it.updateCurrentMessages(taggedMessages) }
             }
 
             if (requestMode == ChatRequestMode.Normal) {
@@ -1512,218 +1352,6 @@ class ChatService(
             }
         }
         timing?.mark("completion_handler_returning")
-    }
-
-    private suspend fun tagVoiceCallSentence(
-        settings: Settings,
-        model: Model,
-        assistant: Assistant,
-        processingStatus: MutableStateFlow<String?>,
-        primaryReply: UIMessage,
-        sentence: String,
-        format: VoiceCallAudioTagFormat,
-    ): VoiceCallAudioTagAssignment? {
-        val sentenceMessage = primaryReply.copy(
-            parts = listOf(UIMessagePart.Text(sentence)),
-        )
-        val taggedMessage = applySecondPassVoiceCallAudioTags(
-            settings = settings,
-            model = model,
-            assistant = assistant,
-            processingStatus = processingStatus,
-            primaryMessages = listOf(sentenceMessage),
-            format = format,
-        ).firstOrNull()
-        return taggedMessage?.voiceCallAudioTagAssignmentsOrEmpty()?.firstOrNull()
-    }
-
-    private suspend fun applySecondPassVoiceCallAudioTags(
-        settings: Settings,
-        model: Model,
-        assistant: Assistant,
-        processingStatus: MutableStateFlow<String?>,
-        primaryMessages: List<UIMessage>,
-        format: VoiceCallAudioTagFormat,
-    ): List<UIMessage> {
-        val primaryReplyIndex = primaryMessages.indexOfLast { message ->
-            message.role == MessageRole.ASSISTANT && message.toText().isNotBlank()
-        }
-        if (primaryReplyIndex < 0) return primaryMessages
-
-        val primaryReply = primaryMessages[primaryReplyIndex]
-        val primaryReplyText = primaryReply.toText().trim()
-        val originalSegments = splitVoiceCallAudioTaggingSegments(primaryReplyText)
-        val taggingSegmentIndexes = selectVoiceCallAudioTaggingSegmentIndexes(
-            segments = originalSegments,
-            englishOnly = settings.displaySetting.ttsEnglishOnly,
-        )
-        if (taggingSegmentIndexes.isEmpty()) return primaryMessages
-        val taggingSegments = taggingSegmentIndexes.map(originalSegments::get)
-        val filteredTaggingSegmentIndexes = taggingSegmentIndexes
-            .takeIf { settings.displaySetting.ttsEnglishOnly }
-        val taggingContext = listOf(
-            UIMessage.user(
-                buildVoiceCallAudioTaggingRequest(taggingSegments)
-            )
-        )
-        val taggingAssistant = assistant.copy(
-            systemPrompt = "",
-            temperature = 0f,
-            topP = 1f,
-            contextMessageSize = 1,
-            streamOutput = false,
-            enableMemory = false,
-            useGlobalMemory = false,
-            enableRecentChatsReference = false,
-            reasoningLevel = ReasoningLevel.OFF,
-            localTools = emptyList(),
-            modeInjectionIds = emptySet(),
-            lorebookIds = emptySet(),
-            enabledSkills = emptySet(),
-            enableTimeReminder = false,
-            allowConversationSystemPrompt = false,
-            allowConversationPromptInjection = false,
-        )
-        val voiceCallAudioTagConfig = settings.voiceCallAudioTagConfig
-        val voiceCallAudioTagProviderOverride = if (voiceCallAudioTagConfig.enabled) {
-            ProviderSetting.OpenAI(
-                apiKey = voiceCallAudioTagConfig.apiKey,
-                baseUrl = voiceCallAudioTagConfig.baseUrl,
-                chatCompletionsPath = voiceCallAudioTagConfig.chatCompletionsPath,
-                useResponseApi = voiceCallAudioTagConfig.useResponseApi,
-            )
-        } else {
-            null
-        }
-        val voiceCallAudioTagModel = if (
-            voiceCallAudioTagConfig.enabled &&
-            voiceCallAudioTagConfig.modelId.isNotBlank()
-        ) {
-            val trimmedModelId = voiceCallAudioTagConfig.modelId.trim()
-            Model(
-                modelId = trimmedModelId,
-                displayName = trimmedModelId,
-                type = ModelType.CHAT,
-            )
-        } else {
-            settings.voiceCallAudioTagModelId?.let(settings::findModelById) ?: model
-        }
-        // 二次标注只依赖本地的 select_voice_call_audio_tags 工具。模型注册表按 id 匹配能力，
-        // 常见写法（Qwen3-14B / Qwen-2.5-14B-instruct）匹配不到 TOOL，各 provider 就不会把
-        // tools 发出去，模型只能回文本导致 missing_tool_call 回退。这里强制带上 TOOL 能力。
-        val voiceCallAudioTaggingModel = voiceCallAudioTagModel.copy(
-            abilities = (voiceCallAudioTagModel.abilities + ModelAbility.TOOL).distinct()
-        )
-        var toolCallCount = 0
-        var selectionResult: VoiceCallAudioTagSelectionResult? = null
-        val tagSelectionTool = createVoiceCallAudioTagSelectionTool(
-            segmentCount = taggingSegments.size,
-            format = format,
-            onResult = { result ->
-                toolCallCount++
-                selectionResult = if (toolCallCount == 1) {
-                    result
-                } else {
-                    VoiceCallAudioTagSelectionResult.InvalidArguments
-                }
-            },
-        )
-        var requestFailureReason: VoiceCallTaggingFallbackReason? = null
-        var rawTaggingResponse = ""
-        Logging.log(
-            TAG,
-            "applySecondPassVoiceCallAudioTags: provider=${format.providerName}, " +
-                "segments=${taggingSegments.size}",
-        )
-        try {
-            generationHandler.generateText(
-                settings = settings,
-                model = voiceCallAudioTaggingModel,
-                processingStatus = processingStatus,
-                messages = taggingContext,
-                assistant = taggingAssistant,
-                memories = emptyList(),
-                includeMemoriesInPrompt = false,
-                tools = listOf(tagSelectionTool),
-                maxSteps = 1,
-                extraSystemPrompt = buildVoiceCallAudioTagPrompt(format),
-                maxTokensOverride = 2048,
-                providerOverride = voiceCallAudioTagProviderOverride,
-            ).collect { chunk ->
-                if (chunk is GenerationChunk.Messages) {
-                    rawTaggingResponse = chunk.messages.lastOrNull()?.toText().orEmpty()
-                }
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            requestFailureReason = VoiceCallTaggingFallbackReason.REQUEST_ERROR
-            Logging.log(TAG, "applySecondPassVoiceCallAudioTags: ${error.safeFailureDiagnostic()}")
-        }
-        if (requestFailureReason == null) {
-            requestFailureReason = when (selectionResult) {
-                null -> VoiceCallTaggingFallbackReason.MISSING_TOOL_CALL
-                VoiceCallAudioTagSelectionResult.InvalidArguments ->
-                    VoiceCallTaggingFallbackReason.INVALID_TOOL_ARGUMENTS
-
-                is VoiceCallAudioTagSelectionResult.Selected -> null
-            }
-        }
-        Logging.log(
-            TAG,
-            "applySecondPassVoiceCallAudioTags: completed toolCalls=$toolCallCount, " +
-                "selection=${selectionResult?.javaClass?.simpleName ?: "missing"}, " +
-                "failure=${requestFailureReason?.displayName ?: "none"}",
-        )
-
-        val selectedAssignments = (selectionResult as? VoiceCallAudioTagSelectionResult.Selected)?.assignments
-        // 部分模型不调用工具、直接回 JSON 文本：客户端只取校验过的 tagId，按索引映射回自己的
-        // 原文分段来渲染，绝不使用模型回填的正文，避免模型改写文本进入语音副本。
-        val parsedTextFallbackAssignments = if (selectedAssignments == null && rawTaggingResponse.isNotBlank()) {
-            parseVoiceCallAudioTagResponse(rawTaggingResponse, format)
-                .takeIf { parsed ->
-                    parsed.segments.isNotEmpty() &&
-                        parsed.segments.all { it.selectionSource != VoiceCallTagSelectionSource.FALLBACK }
-                }
-                ?.segments
-                ?.map { segment ->
-                    VoiceCallAudioTagAssignment(
-                        tagId = segment.tag?.id,
-                        replacementText = segment.replacementText,
-                    )
-                }
-                ?.takeIf { it.size == taggingSegments.size }
-        } else {
-            null
-        }
-        return primaryMessages.mapIndexed { index, message ->
-            if (index == primaryReplyIndex) {
-                when {
-                    selectedAssignments != null -> message.withSelectedVoiceCallAudioTagAssignments(
-                        selectedAssignments = selectedAssignments,
-                        taggingSegmentIndexes = filteredTaggingSegmentIndexes,
-                        format = format,
-                        selectionFailureReason = requestFailureReason,
-                    )
-
-                    parsedTextFallbackAssignments != null -> message.withSelectedVoiceCallAudioTagAssignments(
-                        selectedAssignments = parsedTextFallbackAssignments,
-                        taggingSegmentIndexes = filteredTaggingSegmentIndexes,
-                        format = format,
-                        selectionFailureReason = null,
-                    )
-
-                    else -> message.withSelectedVoiceCallAudioTagAssignments(
-                        selectedAssignments = null,
-                        taggingSegmentIndexes = filteredTaggingSegmentIndexes,
-                        format = format,
-                        selectionFailureReason = requestFailureReason,
-                    )
-                }
-            } else {
-                message
-            }
-        }
     }
 
     // ---- 检查无效消息 ----

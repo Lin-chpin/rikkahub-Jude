@@ -293,7 +293,6 @@ class MomentsVM(
                     moment = moment,
                     imageDescription = null,
                     attachImages = true,
-                    maxTokens = 1024,
                 )
             },
             runOcr = { performMomentOcr(moment.imageUris.take(MomentRepository.MAX_IMAGES)) },
@@ -306,7 +305,6 @@ class MomentsVM(
                     moment = moment,
                     imageDescription = description,
                     attachImages = false,
-                    maxTokens = 1024,
                 )
             },
         )
@@ -330,7 +328,6 @@ class MomentsVM(
         moment: Moment,
         imageDescription: String?,
         attachImages: Boolean,
-        maxTokens: Int = 360,
     ): MomentsReactionAttempt {
         val timelineContext = buildTimelineContext(moment.assistantId, excludeMomentId = moment.id)
         val imageInstruction = when {
@@ -373,7 +370,6 @@ class MomentsVM(
             model = model,
             conversation = conversation,
             messages = listOf(UIMessage(role = MessageRole.USER, parts = parts)),
-            maxTokens = maxTokens,
         )
         if (text.isBlank()) return MomentsReactionAttempt.EmptyText
         val parsed = parseMomentReaction(text) ?: return MomentsReactionAttempt.InvalidResponse
@@ -442,7 +438,6 @@ class MomentsVM(
             model = model,
             conversation = conversation,
             messages = listOf(UIMessage.user(prompt)),
-            maxTokens = 360,
         ).trim()
         return text.takeIf { it.isNotBlank() }
             ?.let(CommentGenerationResult::Ready)
@@ -466,7 +461,6 @@ class MomentsVM(
         model: me.rerere.ai.provider.Model,
         conversation: Conversation,
         messages: List<UIMessage>,
-        maxTokens: Int,
     ): String {
         var output = ""
         val chatHistory = trimMomentsChatHistory(
@@ -491,7 +485,6 @@ class MomentsVM(
             includeMemoriesInPrompt = assistant.enableMemory,
             tools = emptyList(),
             maxSteps = 1,
-            maxTokensOverride = maxTokens,
         ).collect { chunk ->
             if (chunk is GenerationChunk.Messages) {
                 output = chunk.messages.lastOrNull()?.parts?.asPlainText().orEmpty()

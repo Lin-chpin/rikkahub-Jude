@@ -49,7 +49,6 @@ import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.sync.s3.S3Config
-import me.rerere.rikkahub.data.voice.VoiceCallAudioTagMode
 import me.rerere.rikkahub.ui.theme.CustomTheme
 import me.rerere.rikkahub.ui.theme.PresetThemes
 import me.rerere.rikkahub.utils.JsonInstant
@@ -117,8 +116,10 @@ class SettingsStore(
         val COMPRESS_PROMPT = stringPreferencesKey("compress_prompt")
         val ELEVENLABS_VOICE_DIRECTOR_PROMPT = stringPreferencesKey("elevenlabs_voice_director_prompt")
         val COMPRESS_OPENAI_CONFIG = stringPreferencesKey("compress_openai_config")
+        val MCP_TOOL_EMBEDDING_CONFIG = stringPreferencesKey("mcp_tool_embedding_config")
         val VOICE_CALL_AUDIO_TAG_CONFIG = stringPreferencesKey("voice_call_audio_tag_config")
         val VOICE_CALL_AUDIO_TAG_MODEL = stringPreferencesKey("voice_call_audio_tag_model")
+        val ASR_CUSTOM_VOCABULARY = stringPreferencesKey("asr_custom_vocabulary")
 
         // 提供商
         val PROVIDERS = stringPreferencesKey("providers")
@@ -151,7 +152,6 @@ class SettingsStore(
         val ASR_PROVIDERS = stringPreferencesKey("asr_providers")
         val SELECTED_ASR_PROVIDER = stringPreferencesKey("selected_asr_provider")
 
-        val ASR_CUSTOM_VOCABULARY = stringPreferencesKey("asr_custom_vocabulary")
         // 提示词注入
         val MODE_INJECTIONS = stringPreferencesKey("mode_injections")
         val MODE_INJECTION_FOLDERS = stringPreferencesKey("mode_injection_folders")
@@ -214,10 +214,9 @@ class SettingsStore(
                 compressOpenAIConfig = preferences[COMPRESS_OPENAI_CONFIG]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: CompressOpenAIConfig(),
-                voiceCallAudioTagConfig = preferences[VOICE_CALL_AUDIO_TAG_CONFIG]?.let {
+                mcpToolEmbeddingConfig = preferences[MCP_TOOL_EMBEDDING_CONFIG]?.let {
                     JsonInstant.decodeFromString(it)
-                } ?: VoiceCallAudioTagConfig(),
-                voiceCallAudioTagModelId = preferences[VOICE_CALL_AUDIO_TAG_MODEL]?.let { Uuid.parse(it) },
+                } ?: McpToolEmbeddingConfig(),
                 assistantId = preferences[SELECT_ASSISTANT]?.let { Uuid.parse(it) }
                     ?: DEFAULT_ASSISTANT_ID,
                 assistantTags = preferences[ASSISTANT_TAGS]?.let {
@@ -249,7 +248,7 @@ class SettingsStore(
                 } ?: emptyList(),
                 mcpToolLoadingPolicy = preferences[MCP_TOOL_LOADING_POLICY]
                     ?.let { stored -> McpToolLoadingPolicy.entries.firstOrNull { it.name == stored } }
-                    ?: McpToolLoadingPolicy.AUTO,
+                    ?: McpToolLoadingPolicy.ALWAYS_FULL,
                 webDavConfig = preferences[WEBDAV_CONFIG]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: WebDavConfig(),
@@ -265,7 +264,6 @@ class SettingsStore(
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
                 selectedASRProviderId = preferences[SELECTED_ASR_PROVIDER]?.let { Uuid.parse(it) },
-                asrCustomVocabulary = preferences[ASR_CUSTOM_VOCABULARY] ?: "",
                 modeInjections = preferences[MODE_INJECTIONS]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
@@ -547,11 +545,11 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.COMPRESS_PROMPT] = settings.compressPrompt
         preferences[SettingsStore.ELEVENLABS_VOICE_DIRECTOR_PROMPT] = settings.elevenLabsVoiceDirectorPrompt
         preferences[SettingsStore.COMPRESS_OPENAI_CONFIG] = JsonInstant.encodeToString(settings.compressOpenAIConfig)
-        preferences[SettingsStore.VOICE_CALL_AUDIO_TAG_CONFIG] =
-            JsonInstant.encodeToString(settings.voiceCallAudioTagConfig)
-        settings.voiceCallAudioTagModelId?.let {
-            preferences[SettingsStore.VOICE_CALL_AUDIO_TAG_MODEL] = it.toString()
-        } ?: preferences.remove(SettingsStore.VOICE_CALL_AUDIO_TAG_MODEL)
+        preferences[SettingsStore.MCP_TOOL_EMBEDDING_CONFIG] =
+            JsonInstant.encodeToString(settings.mcpToolEmbeddingConfig)
+        preferences.remove(SettingsStore.VOICE_CALL_AUDIO_TAG_CONFIG)
+        preferences.remove(SettingsStore.VOICE_CALL_AUDIO_TAG_MODEL)
+        preferences.remove(SettingsStore.ASR_CUSTOM_VOCABULARY)
 
         preferences[SettingsStore.PROVIDERS] = JsonInstant.encodeToString(settings.providers)
         preferences[SettingsStore.ASSISTANTS] = JsonInstant.encodeToString(settings.assistants)
@@ -577,7 +575,6 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         settings.selectedASRProviderId?.let {
             preferences[SettingsStore.SELECTED_ASR_PROVIDER] = it.toString()
         } ?: preferences.remove(SettingsStore.SELECTED_ASR_PROVIDER)
-        preferences[SettingsStore.ASR_CUSTOM_VOCABULARY] = settings.asrCustomVocabulary
         preferences[SettingsStore.MODE_INJECTIONS] = JsonInstant.encodeToString(settings.modeInjections)
         preferences[SettingsStore.MODE_INJECTION_FOLDERS] = JsonInstant.encodeToString(settings.modeInjectionFolders)
         preferences[SettingsStore.LOREBOOKS] = JsonInstant.encodeToString(settings.lorebooks)
@@ -631,10 +628,8 @@ data class Settings(
     val compressModelId: Uuid? = null,
     val compressPrompt: String = DEFAULT_COMPRESS_PROMPT,
     val elevenLabsVoiceDirectorPrompt: String = DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT,
-    val voiceCallAudioTagConfig: VoiceCallAudioTagConfig = VoiceCallAudioTagConfig(),
-    val voiceCallAudioTagModelId: Uuid? = null,
-    val voiceCallAudioTagMode: VoiceCallAudioTagMode = VoiceCallAudioTagMode.SECOND_PASS,
     val compressOpenAIConfig: CompressOpenAIConfig = CompressOpenAIConfig(),
+    val mcpToolEmbeddingConfig: McpToolEmbeddingConfig = McpToolEmbeddingConfig(),
     val assistantId: Uuid = DEFAULT_ASSISTANT_ID,
     val providers: List<ProviderSetting> = DEFAULT_PROVIDERS,
     val assistants: List<Assistant> = DEFAULT_ASSISTANTS,
@@ -643,14 +638,13 @@ data class Settings(
     val searchCommonOptions: SearchCommonOptions = SearchCommonOptions(),
     val searchServiceSelected: Int = 0,
     val mcpServers: List<McpServerConfig> = emptyList(),
-    val mcpToolLoadingPolicy: McpToolLoadingPolicy = McpToolLoadingPolicy.AUTO,
+    val mcpToolLoadingPolicy: McpToolLoadingPolicy = McpToolLoadingPolicy.ALWAYS_FULL,
     val webDavConfig: WebDavConfig = WebDavConfig(),
     val s3Config: S3Config = S3Config(),
     val ttsProviders: List<TTSProviderSetting> = DEFAULT_TTS_PROVIDERS,
     val selectedTTSProviderId: Uuid = DEFAULT_SYSTEM_TTS_ID,
     val asrProviders: List<ASRProviderSetting> = emptyList(),
     val selectedASRProviderId: Uuid? = null,
-    val asrCustomVocabulary: String = "",
     val modeInjections: List<PromptInjection.ModeInjection> = DEFAULT_MODE_INJECTIONS,
     val modeInjectionFolders: List<ModeInjectionFolder> = emptyList(),
     val lorebooks: List<Lorebook> = emptyList(),
@@ -699,13 +693,12 @@ data class ImageGenerationOpenAIConfig(
 )
 
 @Serializable
-data class VoiceCallAudioTagConfig(
+data class McpToolEmbeddingConfig(
     val enabled: Boolean = false,
     val modelId: String = "",
+    val useSeparateApi: Boolean = false,
     val apiKey: String = "",
     val baseUrl: String = "https://api.openai.com/v1",
-    val chatCompletionsPath: String = "/chat/completions",
-    val useResponseApi: Boolean = false,
 )
 
 @Serializable

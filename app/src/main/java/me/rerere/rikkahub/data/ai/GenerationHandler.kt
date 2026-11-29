@@ -70,6 +70,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val TAG = "GenerationHandler"
 
+internal fun contextMessagesForGeneration(
+    assistant: Assistant,
+    messages: List<UIMessage>,
+): List<UIMessage> = if (assistant.contextMessageLimitEnabled) {
+    val limit = assistant.contextMessageSize.coerceIn(1, 512)
+    messages.limitContextBySteps(limit)
+} else {
+    messages
+}
+
 @Serializable
 sealed interface GenerationChunk {
     data class Messages(
@@ -149,7 +159,13 @@ class GenerationHandler(
                 totalToolCount = allToolDefinitions.size + model.tools.size,
                 usageScores = toolUsageStatsStore.decayedScores(),
             )
-            DynamicToolSession(catalog = toolCatalog, plan = plan, searchTools = toolSearchIndex::search)
+            DynamicToolSession(
+                catalog = toolCatalog,
+                plan = plan,
+                searchTools = { query, allowedIds, limit ->
+                    toolSearchIndex.search(query, allowedIds, limit, settings)
+                },
+            )
         } else {
             null
         }
@@ -160,7 +176,8 @@ class GenerationHandler(
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
             if (!suppressContentLogs) Log.i(TAG, "generateInternal: build tools($assistant)")
-            val selectedTools = dynamicSession?.toolsForStep(messages) ?: allToolDefinitions
+            val contextMessages = contextMessagesForGeneration(assistant, messages)
+            val selectedTools = dynamicSession?.toolsForStep(contextMessages) ?: allToolDefinitions
             val toolsInternal = selectedTools.map { tool ->
                 if (tool.name in disabledToolNames) tool.copy(
                     needsApproval = false,
@@ -184,6 +201,7 @@ class GenerationHandler(
                         assistant = assistant,
                         settings = settings,
                         messages = messages,
+                        contextMessages = contextMessages,
                         onUpdateMessages = {
                             timing.markOnce("output_transforms_started")
                             timing.firstText("text_before_transforms", it.lastOrNull())
@@ -223,7 +241,7 @@ class GenerationHandler(
                         conversationModeInjectionIds = conversationModeInjectionIds,
                         conversationLorebookIds = conversationLorebookIds,
                         extraSystemPrompt = extraSystemPrompt,
-                        dynamicToolPrompt = dynamicSession?.dynamicPrompt(messages),
+                        dynamicToolPrompt = dynamicSession?.dynamicPrompt(contextMessages),
                         runtimeStateSystemPrompt = runtimeStateSystemPrompt,
                         runtimeUserContextPrompt = runtimeUserContextPrompt,
                         requestMessageParts = requestMessageParts.onlyWhile(requestMessagePartsEnabled),
@@ -436,6 +454,7 @@ class GenerationHandler(
         assistant: Assistant,
         settings: Settings,
         messages: List<UIMessage>,
+        contextMessages: List<UIMessage>,
         onUpdateMessages: suspend (List<UIMessage>) -> Unit,
         transformers: List<MessageTransformer>,
         model: Model,
@@ -466,12 +485,6 @@ class GenerationHandler(
         timing: GenerationTimingTrace,
         voiceCallTiming: GenerationTimingTrace?,
     ) {
-        val contextMessages = if (assistant.contextMessageLimitEnabled) {
-            val limit = assistant.contextMessageSize.coerceIn(1, 512)
-            messages.limitContextBySteps(limit)
-        } else {
-            messages
-        }
         val configuredSystemPrompt =
             if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
                 conversationSystemPrompt

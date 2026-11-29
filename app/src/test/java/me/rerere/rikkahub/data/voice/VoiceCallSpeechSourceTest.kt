@@ -18,12 +18,11 @@ class VoiceCallSpeechSourceTest {
     @Test fun cancellationRejectsLateTokensEvenBeforeTheFinishCallbackRuns() {
         val source = VoiceCallSpeechSource()
         val job = Job()
-        val turn = source.begin(job, emptySet(), VoiceCallAudioTagMode.DISABLED, null)
+        val turn = source.begin(job, emptySet(), VoiceCallAudioTagMode.DISABLED)
         val spoken = UIMessage.assistant("已经生成。")
         turn.publish(listOf(spoken))
         job.cancel()
         turn.publish(listOf(spoken.copy(parts = listOf(UIMessagePart.Text("迟到内容。")))))
-        turn.publishTagged(spoken.copy(parts = listOf(UIMessagePart.Text("迟到标注。"))))
         assertEquals("已经生成。", source.state.value.message?.toText()?.trim())
         turn.finish(cancelled = true)
         assertTrue(source.state.value.cancelled)
@@ -68,7 +67,7 @@ class VoiceCallSpeechSourceTest {
                 ),
             )
             val source = VoiceCallSpeechSource()
-            val speech = source.begin(Job(), setOf(invitation.id), VoiceCallAudioTagMode.DISABLED, null)
+            val speech = source.begin(Job(), setOf(invitation.id), VoiceCallAudioTagMode.DISABLED)
             speech.publish(generated)
             speech.finish()
             assertEquals("接通后的回复。", source.state.value.speechText().trim())
@@ -89,7 +88,6 @@ class VoiceCallSpeechSourceTest {
                     ),
                     finished = true,
                     tagMode = VoiceCallAudioTagMode.REALTIME_MODEL,
-                    tagFormat = format,
                 )
 
                 assertEquals(script, input.speechText())
@@ -102,7 +100,7 @@ class VoiceCallSpeechSourceTest {
         val reply = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("本轮回复。")))
         val source = VoiceCallSpeechSource()
         val job = Job()
-        val first = source.begin(job, setOf(history.id), VoiceCallAudioTagMode.DISABLED, null)
+        val first = source.begin(job, setOf(history.id), VoiceCallAudioTagMode.DISABLED)
 
         first.publish(listOf(history))
         assertNull(first.currentReply(listOf(history)))
@@ -113,8 +111,7 @@ class VoiceCallSpeechSourceTest {
         assertTrue(source.state.value.finished)
         assertTrue("Saving can still be running", job.isActive)
 
-        val second = source.begin(Job(), setOf(history.id, reply.id), VoiceCallAudioTagMode.DISABLED, null)
-        first.publishTagged(reply)
+        val second = source.begin(Job(), setOf(history.id, reply.id), VoiceCallAudioTagMode.DISABLED)
         first.finish(cancelled = true)
         assertNull(source.state.value.message)
         assertFalse(source.state.value.finished)
@@ -124,16 +121,14 @@ class VoiceCallSpeechSourceTest {
         val beforeCancelledBegin = source.state.value
         val cancelledJob = Job().apply { cancel() }
         try {
-            source.begin(cancelledJob, emptySet(), VoiceCallAudioTagMode.DISABLED, null)
+            source.begin(cancelledJob, emptySet(), VoiceCallAudioTagMode.DISABLED)
             fail("A cancelled request must not replace a newer speech source")
         } catch (_: CancellationException) {
             assertSame(beforeCancelledBegin, source.state.value)
         }
 
-        val third = source.begin(Job(), setOf(history.id), VoiceCallAudioTagMode.SECOND_PASS, VoiceCallAudioTagFormat.ELEVEN_LABS_V3)
+        val third = source.begin(Job(), setOf(history.id), VoiceCallAudioTagMode.REALTIME_MODEL)
         third.publish(listOf(reply))
-        assertEquals("", source.state.value.speechText())
-        third.finish()
         assertEquals("本轮回复。", source.state.value.speechText().trim())
     }
 }

@@ -28,7 +28,6 @@ import me.rerere.asr.providers.OpenAIRealtimeASRController
 import me.rerere.asr.providers.VolcengineASRController
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
-import me.rerere.rikkahub.data.voice.AsrVocabularyReplacer
 import okhttp3.OkHttpClient
 import org.koin.compose.koinInject
 
@@ -48,11 +47,6 @@ fun rememberCustomAsrState(fullDuplex: Boolean = false): CustomAsrState {
         onDispose { }
     }
 
-    DisposableEffect(asrState, settings.asrCustomVocabulary) {
-        asrState.updateVocabularyRules(settings.asrCustomVocabulary)
-        onDispose { }
-    }
-
     DisposableEffect(asrState) {
         onDispose {
             asrState.cleanup()
@@ -68,8 +62,6 @@ interface CustomAsrState {
     fun startUtterances(onUtterance: (ASRUtterance) -> Unit)
     fun stop()
     fun cleanup()
-    /** Applies the configured local vocabulary corrections to a finalized transcript. */
-    fun normalizeFinalizedTranscript(text: String): String
 }
 
 private class CustomAsrStateImpl(
@@ -81,10 +73,6 @@ private class CustomAsrStateImpl(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var stateJob: Job? = null
     private val observedState = MutableStateFlow(ASRState())
-    // Replace atomically so provider callbacks observe one compiled rules snapshot.
-    @Volatile
-    private var vocabularyReplacer = AsrVocabularyReplacer("")
-
     private var previousAudioMode: Int? = null
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -105,13 +93,6 @@ private class CustomAsrStateImpl(
 
     override val state: StateFlow<ASRState>
         get() = observedState
-
-    override fun normalizeFinalizedTranscript(text: String): String =
-        vocabularyReplacer.replace(text)
-
-    fun updateVocabularyRules(rules: String) {
-        vocabularyReplacer = AsrVocabularyReplacer(rules)
-    }
 
     fun updateProvider(provider: ASRProviderSetting?) {
         stateJob?.cancel()

@@ -36,7 +36,13 @@ class ChatToolFactory(
         legacyToolNames: Set<String> = emptySet(),
     ): List<Tool> {
         val imageGenerationTool = createImageGenerationTool(settings, model, imageGenerationService, filesManager)
-        val searchTools = if (settings.enableWebSearch && BuiltInTools.Search !in model.tools) {
+        val searchTools = if (
+            shouldCreateSearchTools(
+                globalEnabled = settings.enableWebSearch,
+                assistantEnabled = assistant.webSearchEnabled,
+                modelHasBuiltInSearch = BuiltInTools.Search in model.tools,
+            )
+        ) {
             createSearchTools(settings)
         } else {
             emptyList()
@@ -82,6 +88,15 @@ class ChatToolFactory(
         )
     }
 }
+
+internal fun shouldCreateSearchTools(
+    globalEnabled: Boolean,
+    assistantEnabled: Boolean,
+    modelHasBuiltInSearch: Boolean,
+): Boolean = globalEnabled && assistantEnabled && !modelHasBuiltInSearch
+
+internal fun Model.withSearchToolsEnabled(enabled: Boolean): Model =
+    if (enabled) this else copy(tools = tools - BuiltInTools.Search)
 
 // Keep tool definitions and ordering identical across normal chat and active voice calls for prompt caching;
 // disallowed tools remain declared with approval disabled and an execution guard.

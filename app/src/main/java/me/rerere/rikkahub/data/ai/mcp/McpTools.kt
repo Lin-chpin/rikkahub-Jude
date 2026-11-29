@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.ToolExecutionException
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import java.security.MessageDigest
@@ -35,7 +36,17 @@ fun buildMcpTools(
             description = tool.description.orEmpty(),
             parameters = { tool.inputSchema },
             needsApproval = tool.needsApproval,
-            execute = { execute(serverId, tool.name, it.jsonObject) },
+            execute = {
+                val arguments = it.jsonObject
+                tool.validationSchema?.let { validationSchema ->
+                    if (validationSchema.containsOneOf()) {
+                        validationSchema.validateMcpToolInput(arguments)?.let { error ->
+                            throw ToolExecutionException("argument_parsing", "mcp_one_of_validation_failed", IllegalArgumentException(error))
+                        }
+                    }
+                }
+                execute(serverId, tool.name, arguments)
+            },
         )
     }
     addAll(currentTools)
@@ -55,4 +66,12 @@ fun buildMcpTools(
                 ))
             }
         }
+}
+
+private fun JsonObject.containsOneOf(): Boolean = entries.any { (key, value) ->
+    key == "oneOf" || when (value) {
+        is JsonObject -> value.containsOneOf()
+        is kotlinx.serialization.json.JsonArray -> value.any { (it as? JsonObject)?.containsOneOf() == true }
+        else -> false
+    }
 }
