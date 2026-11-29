@@ -32,8 +32,8 @@ class McpToolInputValidatorTest {
     fun `nested oneOf is validated before the MCP execution closure`() {
         val schema = Json.parseToJsonElement(
             """{"type":"object","properties":{"selection":{"oneOf":[
-                {"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false},
-                {"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}
+                {"type":"object","properties":{"query":{"type":"string"}},"required":["query"]},
+                {"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}
             ]}},"required":["selection"]}""",
         ).jsonObject
 
@@ -125,6 +125,33 @@ class McpToolInputValidatorTest {
 
         val error = runCatching {
             executable.execute(Json.parseToJsonElement("""{"email":"a@b.c","userId":42}"""))
+        }.exceptionOrNull()
+
+        assertTrue(error is me.rerere.rikkahub.data.ai.ToolExecutionException)
+        assertTrue(error?.cause?.message?.contains("matched 2") == true)
+        assertFalse(called.get())
+    }
+
+    @Test
+    fun `legacy stored schema still validates nested oneOf before remote execution`() = runBlocking {
+        val called = AtomicBoolean(false)
+        val legacyInputSchema = Json.parseToJsonElement(
+            """{"selection":{"oneOf":[
+                {"type":"object","properties":{"query":{"type":"string"}},"required":["query"]},
+                {"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}
+            ]}}""",
+        ).jsonObject
+        val tool = McpTool(
+            name = "legacy_lookup",
+            inputSchema = InputSchema.Obj(properties = legacyInputSchema),
+        )
+        val executable = buildMcpTools(listOf(Uuid.random() to tool)) { _, _, _ ->
+            called.set(true)
+            emptyList()
+        }.single()
+
+        val error = runCatching {
+            executable.execute(Json.parseToJsonElement("""{"selection":{"query":"hello","url":"https://example.com"}}"""))
         }.exceptionOrNull()
 
         assertTrue(error is me.rerere.rikkahub.data.ai.ToolExecutionException)

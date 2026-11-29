@@ -1,8 +1,13 @@
 package me.rerere.rikkahub.data.ai.mcp
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.InputSchema
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.ToolExecutionException
 import me.rerere.rikkahub.data.datastore.Settings
@@ -38,9 +43,18 @@ fun buildMcpTools(
             needsApproval = tool.needsApproval,
             execute = {
                 val arguments = it.jsonObject
-                tool.validationSchema?.let { validationSchema ->
-                    if (validationSchema.containsOneOf()) {
-                        validationSchema.validateMcpToolInput(arguments)?.let { error ->
+                val validationSchema = tool.validationSchema ?: (tool.inputSchema as? InputSchema.Obj)?.let { storedSchema ->
+                    buildJsonObject {
+                        put("type", "object")
+                        put("properties", storedSchema.properties)
+                        storedSchema.required?.let { required ->
+                            put("required", JsonArray(required.map(::JsonPrimitive)))
+                        }
+                    }
+                }
+                validationSchema?.let { schemaToValidate ->
+                    if (schemaToValidate.containsOneOf()) {
+                        schemaToValidate.validateMcpToolInput(arguments)?.let { error ->
                             throw ToolExecutionException("argument_parsing", "mcp_one_of_validation_failed", IllegalArgumentException(error))
                         }
                     }
