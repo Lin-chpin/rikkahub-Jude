@@ -1,6 +1,10 @@
 package me.rerere.ai.util
 
 import android.util.Log
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import java.util.concurrent.ConcurrentHashMap
@@ -29,6 +33,14 @@ class GenerationTimingTrace(
 
     fun mark(stage: String, messageId: String? = null, characters: Int? = null, atNanos: Long = System.nanoTime()) {
         val elapsedMillis = (atNanos - startedAt) / 1_000_000
+        DiagnosticLogStore.record(
+            DiagnosticEventKind.GENERATION_STAGE,
+            buildMap {
+                put(DiagnosticField.STAGE, DiagnosticValue.EnumValue(stage))
+                put(DiagnosticField.DURATION_MS, DiagnosticValue.NumberValue(elapsedMillis.coerceAtLeast(0L)))
+                characters?.let { put(DiagnosticField.COUNT, DiagnosticValue.NumberValue(it.coerceAtLeast(0).toLong())) }
+            },
+        )
         emit(
             "trace=$traceId scope=$scope +${elapsedMillis}ms stage=$stage " +
                 "messageId=${messageId ?: "none"} chars=${characters ?: 0}",

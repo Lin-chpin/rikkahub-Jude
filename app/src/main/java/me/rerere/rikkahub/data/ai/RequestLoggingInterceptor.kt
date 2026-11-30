@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai
 
 import me.rerere.common.android.LogEntry
 import me.rerere.common.android.Logging
+import me.rerere.common.android.DiagnosticLogStore
 import me.rerere.common.http.RequestLogPrivacy
 import me.rerere.common.http.privateHttpFailureDetails
 import okhttp3.Interceptor
@@ -30,6 +31,7 @@ class RequestLoggingInterceptor : Interceptor {
             response = chain.proceed(request)
         } catch (e: Exception) {
             error = if (privateRequest) e::class.simpleName else e.message
+            val durationMs = (System.currentTimeMillis() - startTime).coerceAtLeast(0L)
             Logging.logRequest(
                 LogEntry.RequestLog(
                     tag = "HTTP",
@@ -39,6 +41,14 @@ class RequestLoggingInterceptor : Interceptor {
                     requestBody = requestBody,
                     error = error
                 )
+            )
+            DiagnosticLogStore.recordHttpRequest(
+                host = request.url.host,
+                path = request.url.encodedPath,
+                method = request.method,
+                statusCode = null,
+                durationMs = durationMs,
+                failure = e,
             )
             throw e
         }
@@ -59,6 +69,13 @@ class RequestLoggingInterceptor : Interceptor {
                 durationMs = durationMs,
                 error = error
             )
+        )
+        DiagnosticLogStore.recordHttpRequest(
+            host = request.url.host,
+            path = request.url.encodedPath,
+            method = request.method,
+            statusCode = response.code,
+            durationMs = durationMs,
         )
 
         return response

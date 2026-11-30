@@ -45,6 +45,7 @@ import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.safeFailureDiagnostic
+import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
@@ -239,6 +240,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 if (params.suppressContentLogs) {
                     val failure = privateRequestFailure(t, response?.code, response)
+                    failure.recordProviderFailure("claude", params.model.id.toString())
                     response?.close()
                     close(failure)
                     return
@@ -248,6 +250,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     ?: IllegalStateException("Claude SSE request failed without an explicit cause")
                 response?.close()
                 Log.w(TAG, "Claude stream request failed: ${failure.safeFailureDiagnostic()}")
+                failure.recordProviderFailure("claude", params.model.id.toString())
                 close(failure)
             }
 
@@ -498,6 +501,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 })
             }.onFailure {
                 Log.w(TAG, "Claude image encoding failed: ${it.safeFailureDiagnostic()}")
+                it.recordProviderFailure("claude")
                 put("type", "text")
                 put("text", "")
             }

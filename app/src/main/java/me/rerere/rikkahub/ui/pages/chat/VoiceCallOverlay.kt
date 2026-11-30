@@ -1,7 +1,5 @@
 package me.rerere.rikkahub.ui.pages.chat
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.util.Log
 import android.view.HapticFeedbackConstants
@@ -95,6 +93,7 @@ import java.util.Locale
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.GenerationTimingTrace
+import me.rerere.common.android.DiagnosticLogStore
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Voice
@@ -278,7 +277,6 @@ fun VoiceCallOverlay(
         if (!visualCameraState.enabled || visualScreenState.active) cameraPreviewExpanded = false
     }
     val stopDuplexInput = remember { arrayOf<() -> Unit>({}) }
-    var showVoiceCallFlowDialog by remember { mutableStateOf(false) }
     val voiceCallFlowSteps = remember { mutableStateListOf<String>() }
     val callStartedAt = remember { System.currentTimeMillis() }
     val callId = remember { UUID.randomUUID().toString() }
@@ -314,13 +312,10 @@ fun VoiceCallOverlay(
             if (prepareConnection) tts.setRealtimeDialoguePreconnectionEnabled(false)
         }
     }
-    val clipboardManager = remember(context) {
-        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    }
-
     fun recordVoiceCallFlow(step: String) {
         val elapsedMillis = (System.currentTimeMillis() - callStartedAt).coerceAtLeast(0L)
         Log.i("VoiceCallFlow", "[+${elapsedMillis}ms] $step")
+        DiagnosticLogStore.recordTextLog("VoiceCallFlow", "elapsedMs=$elapsedMillis $step")
         voiceCallFlowSteps += "[+" + elapsedMillis + "ms] " + step
         if (voiceCallFlowSteps.size > 300) {
             voiceCallFlowSteps.removeAt(0)
@@ -1231,12 +1226,6 @@ fun VoiceCallOverlay(
                     )
                 }
 
-                TextButton(
-                    onClick = { showVoiceCallFlowDialog = true },
-                    modifier = Modifier.align(Alignment.TopStart),
-                ) {
-                    Text("排查流程")
-                }
                 IconButton(
                     onClick = { if (isHistory) onDismiss() else hangUp() },
                     modifier = Modifier.align(Alignment.TopEnd)
@@ -1588,21 +1577,6 @@ fun VoiceCallOverlay(
         }
     }
 
-    VoiceCallDiagnosticsDialog(
-        visible = showVoiceCallFlowDialog,
-        steps = voiceCallFlowSteps,
-        onCopy = {
-            clipboardManager?.setPrimaryClip(
-                ClipData.newPlainText(
-                    "语音通话排查流程",
-                    voiceCallFlowSteps.joinToString("\n"),
-                )
-            )
-            toaster.show("已复制排查流程")
-        },
-        onClear = { voiceCallFlowSteps.clear() },
-        onDismiss = { showVoiceCallFlowDialog = false },
-    )
 }
 
 /*

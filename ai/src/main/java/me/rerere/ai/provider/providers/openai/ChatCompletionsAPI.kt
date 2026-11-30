@@ -56,6 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.safeFailureDiagnostic
+import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.stringSafe
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
@@ -302,6 +303,7 @@ class ChatCompletionsAPI(
                 }
                 if (params.suppressContentLogs) {
                     val failure = privateRequestFailure(t, response?.code, response)
+                    failure.recordProviderFailure("openai_chat_completions", params.model.id.toString())
                     response?.close()
                     close(failure)
                     return
@@ -311,6 +313,7 @@ class ChatCompletionsAPI(
                     ?: IllegalStateException("Chat Completions stream failed without an explicit cause")
                 response?.close()
                 Log.w(TAG, "Chat Completions stream request failed: ${failure.safeFailureDiagnostic()}")
+                failure.recordProviderFailure("openai_chat_completions", params.model.id.toString())
                 close(failure)
             }
 
@@ -643,6 +646,7 @@ class ChatCompletionsAPI(
                                         })
                                     }.onFailure {
                                         Log.w(TAG, "Chat Completions image encoding failed: ${it.safeFailureDiagnostic()}")
+                                        it.recordProviderFailure("openai_chat_completions")
                                         put("type", "text")
                                         put("text", "")
                                     }
@@ -692,6 +696,7 @@ class ChatCompletionsAPI(
                                         })
                                     }.onFailure {
                                         Log.w(TAG, "Chat Completions image encoding failed: ${it.safeFailureDiagnostic()}")
+                                        it.recordProviderFailure("openai_chat_completions")
                                         put("type", "text")
                                         put("text", "")
                                     }

@@ -225,7 +225,9 @@ class HeartbeatConfigStore(
         preferences.getLong(scopedKey(LAST_USER_MESSAGE_AT_KEY), 0L)
 
     fun setLastUserMessageAt(timestampMillis: Long) = synchronized(sentinelLock) {
-        if (timestampMillis > lastUserMessageAt()) updateSentinelState { it.invalidate() }
+        if (timestampMillis > lastUserMessageAt()) {
+            updateSentinelState { it.exit(timestampMillis).invalidate() }
+        }
         val monotonicTimestamp = maxOf(lastUserMessageAt(), timestampMillis)
         preferences.edit()
             .putLong(scopedKey(LAST_USER_MESSAGE_AT_KEY), monotonicTimestamp)

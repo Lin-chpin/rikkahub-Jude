@@ -45,6 +45,7 @@ import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.safeFailureDiagnostic
+import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.SSEEventSource
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
@@ -231,6 +232,7 @@ class ResponseAPI(
                 }
                 if (params.suppressContentLogs) {
                     val failure = privateRequestFailure(t, response?.code, response)
+                    failure.recordProviderFailure("openai_responses", params.model.id.toString())
                     response?.close()
                     close(failure)
                     return
@@ -240,6 +242,7 @@ class ResponseAPI(
                     ?: IllegalStateException("Responses API stream failed without an explicit cause")
                 response?.close()
                 Log.w(TAG, "Responses API stream request failed: ${failure.safeFailureDiagnostic()}")
+                failure.recordProviderFailure("openai_responses", params.model.id.toString())
                 close(failure)
             }
 
@@ -552,6 +555,7 @@ class ResponseAPI(
                                         put("image_url", encodedImage.base64)
                                     }.onFailure {
                                         Log.w(TAG, "Responses API image encoding failed: ${it.safeFailureDiagnostic()}")
+                                        it.recordProviderFailure("openai_responses")
                                         put("type", "input_text")
                                         put("text", "Error: Failed to encode image to base64")
                                     }

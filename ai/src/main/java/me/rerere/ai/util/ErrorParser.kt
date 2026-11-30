@@ -5,6 +5,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 import okhttp3.Response
 
 class HttpException(
@@ -130,3 +134,23 @@ fun Throwable.safeFailureDiagnostic(): String {
     }
     return details.joinToString(" -> ").ifBlank { "Throwable" }
 }
+
+/** Mirrors only the already-safe failure summary into the private diagnostic store. */
+fun Throwable.recordProviderFailure(source: String, modelId: String? = null) {
+    val diagnostic = safeFailureDiagnostic()
+    val httpException = findHttpException()
+    val reason = SAFE_PROVIDER_DETAIL_PATTERN.find(diagnostic)?.groupValues?.get(1)
+        ?: "request_failed"
+    val fields = buildMap {
+        put(DiagnosticField.SOURCE, DiagnosticValue.EnumValue(source))
+        put(DiagnosticField.REASON, DiagnosticValue.EnumValue(reason))
+        httpException?.statusCode?.let {
+            put(DiagnosticField.STATUS_CODE, DiagnosticValue.NumberValue(it.toLong()))
+        }
+        modelId?.let { put(DiagnosticField.MODEL_ID, DiagnosticValue.ModelIdValue(it)) }
+        put(DiagnosticField.EXCEPTION_TYPES, DiagnosticLogStore.exceptionTypes(this@recordProviderFailure))
+    }
+    DiagnosticLogStore.record(DiagnosticEventKind.PROVIDER_FAILURE, fields)
+}
+
+private val SAFE_PROVIDER_DETAIL_PATTERN = Regex("provider_(?:code|type)=([A-Za-z0-9_.-]{1,64})")

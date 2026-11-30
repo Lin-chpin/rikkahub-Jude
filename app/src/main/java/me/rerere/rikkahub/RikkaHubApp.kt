@@ -25,6 +25,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import me.rerere.common.android.appTempFolder
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 import okhttp3.ConnectionPool
 import com.whl.quickjs.android.QuickJSLoader
 import me.rerere.rikkahub.di.appModule
@@ -56,6 +60,11 @@ const val USAGE_LIMIT_REMINDER_CHANNEL_ID = "usage_limit_reminder"
 class RikkaHubApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        DiagnosticLogStore.initialize(filesDir)
+        DiagnosticLogStore.record(
+            DiagnosticEventKind.APP_START,
+            mapOf(DiagnosticField.SOURCE to DiagnosticValue.EnumValue("cold_start")),
+        )
         try {
             val restored = runBlocking(Dispatchers.IO) {
                 BackupManager.applyPendingRestore(this@RikkaHubApp, JsonInstant)

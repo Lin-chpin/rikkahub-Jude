@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -121,17 +122,19 @@ fun ErrorCard(
 ) {
     val clipboard = LocalClipboard.current
     val navController = LocalNavController.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val checkTitleModelSettings = stringResource(R.string.chat_page_check_title_model_settings)
     val linkColor = MaterialTheme.colorScheme.primary
     var showDetails by remember(error.id) { mutableStateOf(false) }
+    var showExportConfirmation by remember(error.id) { mutableStateOf(false) }
     val safeMessage = buildString {
         appendLine(error.error.chatErrorExplanation())
         append(error.error.safeFailureDiagnostic())
     }
 
-    LaunchedEffect(error.id, showDetails) {
-        if (!showDetails) {
+    LaunchedEffect(error.id, showDetails, showExportConfirmation) {
+        if (!showDetails && !showExportConfirmation) {
             delay(5000)
             onDismiss()
         }
@@ -147,10 +150,26 @@ fun ErrorCard(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDetails = false }) { Text("关闭") }
+                Row {
+                    DiagnosticBundleExportButton(
+                        onClick = {
+                            showDetails = false
+                            showExportConfirmation = true
+                        },
+                    )
+                    TextButton(onClick = { showDetails = false }) { Text("关闭") }
+                }
             },
         )
     }
+    DiagnosticBundleExportConfirmationDialog(
+        visible = showExportConfirmation,
+        onDismiss = { showExportConfirmation = false },
+        onConfirm = {
+            showExportConfirmation = false
+            scope.launchDiagnosticBundleExport(context)
+        },
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),

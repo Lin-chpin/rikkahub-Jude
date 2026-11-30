@@ -40,13 +40,26 @@ class SentinelCycleTest {
         assertTrue(activeWithStaleCooldown.canObserve(500))
     }
 
-    @Test fun userActivityInvalidatesResultsWithoutResettingRoundCount() {
+    @Test fun userActivityExitsSentinelAndRestoresOrdinaryHeartbeatWindow() {
         val observed = SentinelState().enter(100).enter(200)
-        val userReturned = observed.invalidate()
-        assertEquals(2, userReturned.consecutiveRounds)
+        val messageAt = 310_000L
+        val userReturned = observed.exit(messageAt).invalidate()
+        assertEquals(0, userReturned.consecutiveRounds)
+        assertFalse(userReturned.active)
+        assertEquals(messageAt, userReturned.anchorAtMillis)
+        assertEquals(0, userReturned.ordinaryNotBeforeMillis)
         assertNotEquals(observed.revision, userReturned.revision)
-        assertEquals(310_000, HeartbeatScheduleTiming.nextRegularTriggerAtMillis(10_000, 5, 10_000, true))
-        assertEquals(320_000, HeartbeatScheduleTiming.nextRegularTriggerAtMillis(20_000, 5, 20_000, true))
+        val config = HeartbeatConfig(enabled = true, minIntervalMinutes = 60, maxIntervalMinutes = 180)
+        assertEquals(60, config.forCurrentCycle(userReturned).minIntervalMinutes)
+        assertEquals(
+            messageAt + 60 * 60_000,
+            HeartbeatScheduleTiming.nextRegularTriggerAtMillis(
+                nowMillis = messageAt,
+                delayMinutes = 60,
+                anchorAtMillis = messageAt,
+                preserveAnchor = true,
+            ),
+        )
     }
 
     @Test fun repeatedCallsReuseEvenAFailureWithoutAnotherScreenshot() = runBlocking {

@@ -53,6 +53,7 @@ import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.safeProviderIdentifier
 import me.rerere.ai.util.safeFailureDiagnostic
+import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
@@ -376,6 +377,7 @@ class GoogleProvider(
             ) {
                 if (params.suppressContentLogs) {
                     val failure = privateRequestFailure(t, response?.code, response)
+                    failure.recordProviderFailure("google", params.model.id.toString())
                     response?.close()
                     close(failure)
                     return
@@ -385,6 +387,7 @@ class GoogleProvider(
                     ?: IllegalStateException("Google SSE request failed without an explicit cause")
                 response?.close()
                 Log.w(TAG, "Google stream request failed: ${failure.safeFailureDiagnostic()}")
+                failure.recordProviderFailure("google", params.model.id.toString())
                 close(failure)
             }
 

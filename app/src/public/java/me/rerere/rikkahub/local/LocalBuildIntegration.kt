@@ -16,6 +16,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -42,6 +46,82 @@ import kotlin.uuid.Uuid
  */
 object LocalBuildIntegration {
     private val sentinelCheckScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun diagnosticsSnapshot(context: Context): JsonElement {
+        val rootStore = HeartbeatConfigStore(context)
+        val configs = try {
+            rootStore.readAllConfigs()
+        } finally {
+            rootStore.close()
+        }
+        return buildJsonObject {
+            put("heartbeat_config_count", configs.size)
+            put("assistants", buildJsonArray {
+                configs.forEachIndexed { index, config ->
+                    val store = HeartbeatConfigStore(context, config.assistantId)
+                    try {
+                        val state = store.readSentinelState()
+                        val heartbeat = store.readDiagnostics()
+                        val runStatus = store.readRunStatus()
+                        val sentinel = store.readSentinelDiagnostics()
+                        add(buildJsonObject {
+                            put("index", index + 1)
+                            put("heartbeat_enabled", config.enabled)
+                            put("heartbeat_min_interval_minutes", config.minIntervalMinutes)
+                            put("heartbeat_max_interval_minutes", config.maxIntervalMinutes)
+                            put("heartbeat_timeout_seconds", config.generationTimeoutSeconds)
+                            put("heartbeat_tool_step_limit", config.maxToolSteps)
+                            put("good_night_active", store.isGoodNightActive())
+                            store.lastUserMessageAt().takeIf { it > 0 }?.let { put("last_user_message_at_ms", it) }
+                            store.lastAssistantMessageAt().takeIf { it > 0 }?.let { put("last_assistant_message_at_ms", it) }
+                            store.readRegularTriggerAt()?.let { put("regular_trigger_at_ms", it) }
+                            store.readNextTriggerAt()?.let { put("next_trigger_at_ms", it) }
+                            put("sentinel_enabled", config.sentinel.enabled)
+                            put("sentinel_min_interval_minutes", config.sentinel.minIntervalMinutes)
+                            put("sentinel_max_interval_minutes", config.sentinel.maxIntervalMinutes)
+                            put("sentinel_vision_timeout_seconds", config.sentinel.visionTimeoutSeconds)
+                            put("sentinel_generation_timeout_seconds", config.sentinel.generationTimeoutSeconds)
+                            put("sentinel_blocked_app_count", config.sentinel.blockedPackages.size)
+                            put("sentinel_active", state.active)
+                            put("sentinel_round_count", state.consecutiveRounds)
+                            put("sentinel_revision", state.revision)
+                            put("sentinel_anchor_at_ms", state.anchorAtMillis)
+                            put("ordinary_not_before_ms", state.ordinaryNotBeforeMillis)
+                            state.pauseReason?.safeSnapshotCode()?.let { put("sentinel_pause_reason", it) }
+                            put("run_phase", runStatus.phase.name)
+                            put("run_reason", runStatus.reason.name)
+                            runStatus.triggerSource?.safeSnapshotCode()?.let { put("run_source", it) }
+                            runStatus.startedAtMillis?.let { put("run_started_at_ms", it) }
+                            runStatus.updatedAtMillis?.let { put("run_updated_at_ms", it) }
+                            runStatus.durationMillis?.let { put("run_duration_ms", it) }
+                            put("heartbeat_consecutive_failures", heartbeat.consecutiveFailures)
+                            heartbeat.lastSuccessfulRunAtMillis?.let { put("heartbeat_last_success_at_ms", it) }
+                            heartbeat.lastFailureAtMillis?.let { put("heartbeat_last_failure_at_ms", it) }
+                            heartbeat.lastFailureReason?.let { put("heartbeat_last_failure_reason", it.name) }
+                            heartbeat.nextRetryAtMillis?.let { put("heartbeat_next_retry_at_ms", it) }
+                            heartbeat.lastRunDurationMillis?.let { put("heartbeat_last_run_duration_ms", it) }
+                            heartbeat.lastTriggerSource?.safeSnapshotCode()?.let { put("heartbeat_last_source", it) }
+                            heartbeat.lastStateRecoveryAtMillis?.let { put("heartbeat_state_recovery_at_ms", it) }
+                            heartbeat.lastStateRecoveryArea?.safeSnapshotCode()?.let { put("heartbeat_state_recovery_area", it) }
+                            put("sentinel_phase", sentinel.phase.safeSnapshotCode().orEmpty())
+                            put("sentinel_reason", sentinel.reason.safeSnapshotCode().orEmpty())
+                            put("sentinel_updated_at_ms", sentinel.updatedAtMillis)
+                            sentinel.triggerSource?.safeSnapshotCode()?.let { put("sentinel_source", it) }
+                            sentinel.toolCalled?.let { put("sentinel_tool_called", it) }
+                            sentinel.durationMillis?.let { put("sentinel_duration_ms", it) }
+                            sentinel.lastCompletedDurationMillis?.let { put("sentinel_last_duration_ms", it) }
+                            sentinel.lastSuccessfulAtMillis?.let { put("sentinel_last_success_at_ms", it) }
+                            sentinel.lastFailureAtMillis?.let { put("sentinel_last_failure_at_ms", it) }
+                            sentinel.lastFailureReason?.safeSnapshotCode()?.let { put("sentinel_last_failure_reason", it) }
+                            put("sentinel_consecutive_failures", sentinel.consecutiveFailures)
+                        })
+                    } finally {
+                        store.close()
+                    }
+                }
+            })
+        }
+    }
 
     fun onApplicationCreated(application: Application) {
         HeartbeatNotifications.createChannel(application)
@@ -174,6 +254,10 @@ object LocalBuildIntegration {
         onDismiss: () -> Unit,
     ) = Unit
 }
+
+private val SNAPSHOT_CODE_PATTERN = Regex("[A-Za-z0-9_.-]{1,64}")
+
+private fun String.safeSnapshotCode(): String? = takeIf(SNAPSHOT_CODE_PATTERN::matches)
 
 fun CardGroupScope.addLocalSettingsExtension(context: Context) {
     item(

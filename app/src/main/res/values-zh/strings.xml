@@ -1327,4 +1327,9 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="moments_refresh_ocr_not_configured_without_vision">聊天模型不支持识图 %1$d 条，且未配置独立 OCR 模型；这些动态暂未处理。请配置 OCR 模型后重试。</string>
   <string name="moments_refresh_ocr_failed">独立 OCR 失败 %1$d 条，相关动态已保留重试。</string>
   <string name="moments_refresh_ocr_failure_detail">OCR 失败详情：%1$s</string>
+  <string name="diagnostic_bundle_export_title">导出诊断包</string>
+  <string name="diagnostic_bundle_export_privacy_notice">已自动脱敏，不含聊天记录、提示词、图片与 API Key。</string>
+  <string name="diagnostic_bundle_export_confirm">继续导出</string>
+  <string name="diagnostic_bundle_export_cancel">取消</string>
+  <string name="diagnostic_bundle_export_failed">诊断包导出失败</string>
 </resources>

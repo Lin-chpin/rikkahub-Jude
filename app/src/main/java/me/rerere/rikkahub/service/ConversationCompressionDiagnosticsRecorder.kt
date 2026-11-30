@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.update
 import me.rerere.ai.ui.ChatVoiceReplySegmentType
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.common.android.DiagnosticLogStore
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 import me.rerere.rikkahub.data.voice.chatVoiceReply
@@ -57,6 +58,7 @@ internal class ConversationCompressionDiagnosticsRecorder {
         diagnosticSession.steps.update { current ->
             (current + entry).takeLast(MAX_COMPRESSION_DIAGNOSTIC_STEPS)
         }
+        DiagnosticLogStore.recordTextLog("CompressionDiagnostics", entry)
     }
 
     fun clear(conversationId: Uuid) {

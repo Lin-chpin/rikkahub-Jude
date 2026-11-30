@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -40,6 +41,9 @@ import kotlinx.coroutines.launch
 import me.rerere.common.android.LogEntry
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.components.ui.DiagnosticBundleExportButton
+import me.rerere.rikkahub.ui.components.ui.DiagnosticBundleExportConfirmationDialog
+import me.rerere.rikkahub.ui.components.ui.launchDiagnosticBundleExport
 import me.rerere.rikkahub.ui.components.ui.JsonTree
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
@@ -51,6 +55,9 @@ import java.util.Locale
 @Composable
 fun LogPage() {
     var logs by remember { mutableStateOf(Logging.getRecentLogs()) }
+    var showExportConfirmation by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     LaunchedEffect(Unit) {
@@ -66,6 +73,7 @@ fun LogPage() {
                 title = { Text("Logs") },
                 navigationIcon = { BackButton() },
                 actions = {
+                    DiagnosticBundleExportButton(onClick = { showExportConfirmation = true })
                     IconButton(
                         onClick = {
                             Logging.clear()
@@ -89,6 +97,14 @@ fun LogPage() {
                 .padding(contentPadding)
         )
     }
+    DiagnosticBundleExportConfirmationDialog(
+        visible = showExportConfirmation,
+        onDismiss = { showExportConfirmation = false },
+        onConfirm = {
+            showExportConfirmation = false
+            scope.launchDiagnosticBundleExport(context)
+        },
+    )
 }
 
 private const val LOG_REFRESH_INTERVAL_MILLIS = 1_000L

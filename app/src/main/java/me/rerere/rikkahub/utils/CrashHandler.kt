@@ -3,12 +3,20 @@ package me.rerere.rikkahub.utils
 import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 
 private const val TAG = "CrashHandler"
 private const val PREFS_NAME = "crash_handler"
 private const val KEY_CRASHED = "crashed"
 private const val KEY_STACKTRACE = "stacktrace"
 private const val MAX_STACKTRACE_LENGTH = 8000
+private const val RECENT_CRASH_PREFIX = "recent_crash_"
+private const val MAX_RECENT_CRASHES = 5
+private const val MAX_CRASH_CAUSES = 8
+private const val MAX_CRASH_FRAMES_PER_CAUSE = 128
 
 object CrashHandler {
     fun install(context: Context) {
@@ -31,6 +39,13 @@ object CrashHandler {
             .getString(KEY_STACKTRACE, null)
     }
 
+    fun getRecentCrashTraces(context: Context): List<String> {
+        val preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return (0 until MAX_RECENT_CRASHES).mapNotNull { index ->
+            preferences.getString(RECENT_CRASH_PREFIX + index, null)
+        }
+    }
+
     fun clearCrashed(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit { remove(KEY_CRASHED).remove(KEY_STACKTRACE) }
@@ -41,10 +56,54 @@ object CrashHandler {
             appendLine("Thread: ${thread.name}")
             appendLine(throwable.stackTraceToString())
         }.take(MAX_STACKTRACE_LENGTH)
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit(commit = true) {
-                putBoolean(KEY_CRASHED, true)
-                putString(KEY_STACKTRACE, stackTrace)
-            } // commit() 同步写入，确保崩溃前写完
+        val preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val previousCrashTraces = (0 until MAX_RECENT_CRASHES - 1).map { index ->
+            preferences.getString(RECENT_CRASH_PREFIX + index, null)
+        }
+        preferences.edit(commit = true) {
+            putBoolean(KEY_CRASHED, true)
+            putString(KEY_STACKTRACE, stackTrace)
+            for (index in MAX_RECENT_CRASHES - 1 downTo 1) {
+                previousCrashTraces[index - 1]?.let {
+                    putString(RECENT_CRASH_PREFIX + index, it)
+                } ?: remove(RECENT_CRASH_PREFIX + index)
+            }
+            putString(RECENT_CRASH_PREFIX + 0, buildSafeCrashTrace(throwable))
+        } // commit() 同步写入，确保崩溃前写完
+        runCatching {
+            DiagnosticLogStore.record(
+                DiagnosticEventKind.CRASH,
+                mapOf(
+                    DiagnosticField.SOURCE to DiagnosticValue.EnumValue("uncaught"),
+                    DiagnosticField.EXCEPTION_TYPES to DiagnosticLogStore.exceptionTypes(throwable),
+                ),
+            )
+            DiagnosticLogStore.flushSync()
+        }.onFailure { Log.w(TAG, "Diagnostic flush failed", it) }
     }
+
+    private fun buildSafeCrashTrace(throwable: Throwable): String = buildString {
+        val seen = mutableSetOf<Throwable>()
+        var current: Throwable? = throwable
+        var causeIndex = 0
+        while (current != null && seen.add(current) && causeIndex < MAX_CRASH_CAUSES) {
+            if (causeIndex > 0) appendLine("Caused by:")
+            appendLine(current::class.java.name)
+            current.stackTrace.take(MAX_CRASH_FRAMES_PER_CAUSE).forEach { frame ->
+                append("  at ")
+                append(frame.className)
+                append('.')
+                append(frame.methodName)
+                append('(')
+                append(frame.fileName ?: "Unknown Source")
+                if (frame.lineNumber >= 0) {
+                    append(':')
+                    append(frame.lineNumber)
+                }
+                appendLine(")")
+            }
+            current = current.cause
+            causeIndex++
+        }
+    }.take(MAX_STACKTRACE_LENGTH * 3)
 }

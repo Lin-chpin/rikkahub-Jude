@@ -1363,5 +1363,10 @@
   <string name="moments_refresh_ocr_not_configured_without_vision">The chat model cannot analyze images for %1$d moments. No OCR model is configured, so those moments were left unprocessed. Configure an OCR model and try again.</string>
   <string name="moments_refresh_ocr_failed">OCR failed for %1$d moments. They can be retried.</string>
   <string name="moments_refresh_ocr_failure_detail">OCR failure details: %1$s</string>
+  <string name="diagnostic_bundle_export_title">Export diagnostics</string>
+  <string name="diagnostic_bundle_export_privacy_notice">Automatically redacted; contains no chat history, prompts, images, or API keys.</string>
+  <string name="diagnostic_bundle_export_confirm">Export</string>
+  <string name="diagnostic_bundle_export_cancel">Cancel</string>
+  <string name="diagnostic_bundle_export_failed">Could not export diagnostic bundle.</string>
 </resources>
 

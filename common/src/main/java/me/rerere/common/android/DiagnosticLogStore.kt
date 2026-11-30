@@ -1,0 +1,647 @@
+package me.rerere.common.android
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+
+enum class DiagnosticEventKind {
+    TEXT_LOG,
+    HTTP_REQUEST,
+    APP_START,
+    GENERATION_STAGE,
+    PROVIDER_FAILURE,
+    COMPRESSION_STAGE,
+    VOICE_CALL_FLOW,
+    HEARTBEAT,
+    SENTINEL,
+    CRASH,
+    DIAGNOSTIC_BUNDLE,
+}
+
+enum class DiagnosticField {
+    TAG,
+    STAGE,
+    STATE,
+    RESULT,
+    REASON,
+    SOURCE,
+    STATUS,
+    HOST,
+    PATH,
+    METHOD,
+    STATUS_CODE,
+    DURATION_MS,
+    COUNT,
+    SIZE_BYTES,
+    MESSAGE_LENGTH,
+    MODEL_ID,
+    TOOL_NAME,
+    EXCEPTION_TYPES,
+}
+
+/** Values are typed so callers cannot accidentally persist arbitrary text. */
+sealed interface DiagnosticValue {
+    data class EnumValue(val value: String) : DiagnosticValue
+    data class NumberValue(val value: Long) : DiagnosticValue
+    data class HostValue(val value: String) : DiagnosticValue
+    data class PathValue(val value: String) : DiagnosticValue
+    data class ModelIdValue(val value: String) : DiagnosticValue
+    data class ToolNameValue(val value: String) : DiagnosticValue
+    data class ExceptionTypesValue(val values: List<String>) : DiagnosticValue
+}
+
+/**
+ * Private app diagnostics with a deliberately small schema and bounded disk footprint.
+ * `initialize` only creates a writer; every filesystem operation is performed by its
+ * single background thread, apart from the explicit crash-time `flushSync` barrier.
+ */
+object DiagnosticLogStore {
+    private const val DIAGNOSTICS_DIRECTORY = "diagnostics"
+
+    @Volatile
+    private var writer: DiagnosticLogWriter? = null
+
+    /** Pass the application's private `filesDir`; storage is created under `diagnostics/`. */
+    fun initialize(filesDir: File) {
+        val target = File(filesDir, DIAGNOSTICS_DIRECTORY)
+        if (writer?.directory?.absoluteFile == target.absoluteFile) return
+        synchronized(this) {
+            if (writer?.directory?.absoluteFile != target.absoluteFile) {
+                writer = DiagnosticLogWriter(target)
+            }
+        }
+    }
+
+    fun record(
+        kind: DiagnosticEventKind,
+        fields: Map<DiagnosticField, DiagnosticValue> = emptyMap(),
+    ) {
+        val cleanFields = sanitizeFields(kind, fields)
+        writer?.append(
+            DiagnosticRecord(
+                sequence = 0,
+                timestampMillis = System.currentTimeMillis(),
+                kind = kind,
+                fields = cleanFields,
+            ),
+        )
+    }
+
+    /** Persists only typed allowlisted key/value summaries, the tag and message length. */
+    fun recordTextLog(tag: String, message: String) {
+        val fields = buildMap {
+            put(DiagnosticField.TAG, DiagnosticValue.EnumValue(tag))
+            put(DiagnosticField.MESSAGE_LENGTH, DiagnosticValue.NumberValue(message.length.toLong()))
+            putAll(extractSafeLogFields(message.take(MAX_TEXT_SCAN_LENGTH)))
+        }
+        record(
+            kind = DiagnosticEventKind.TEXT_LOG,
+            fields = fields,
+        )
+    }
+
+    fun exceptionTypes(failure: Throwable): DiagnosticValue.ExceptionTypesValue =
+        DiagnosticValue.ExceptionTypesValue(failure.exceptionTypeChain())
+
+    /** Persists only a sanitized endpoint and protocol metadata; headers and bodies are excluded. */
+    fun recordHttpRequest(
+        host: String,
+        path: String,
+        method: String,
+        statusCode: Int?,
+        durationMs: Long?,
+        failure: Throwable? = null,
+    ) {
+        val fields = buildMap {
+            put(DiagnosticField.HOST, DiagnosticValue.HostValue(host))
+            put(DiagnosticField.PATH, DiagnosticValue.PathValue(path))
+            put(DiagnosticField.METHOD, DiagnosticValue.EnumValue(method))
+            statusCode?.let { put(DiagnosticField.STATUS_CODE, DiagnosticValue.NumberValue(it.toLong())) }
+            durationMs?.let { put(DiagnosticField.DURATION_MS, DiagnosticValue.NumberValue(it)) }
+            failure?.let {
+                put(DiagnosticField.EXCEPTION_TYPES, DiagnosticValue.ExceptionTypesValue(it.exceptionTypeChain()))
+            }
+        }
+        record(DiagnosticEventKind.HTTP_REQUEST, fields)
+    }
+
+    /** Waits for queued events and forces both ring files to stable storage. */
+    fun flushSync() {
+        runCatching { writer?.flushSync() }
+    }
+
+    /** Waits for queued writes and returns the retained lines in chronological order. */
+    fun readEventsJsonl(): String = runCatching { writer?.readEventsJsonl().orEmpty() }.getOrDefault("")
+}
+
+internal data class DiagnosticRecord(
+    val sequence: Long,
+    val timestampMillis: Long,
+    val kind: DiagnosticEventKind,
+    val fields: Map<DiagnosticField, JsonPrimitive>,
+)
+
+internal fun sanitizeFields(
+    kind: DiagnosticEventKind,
+    fields: Map<DiagnosticField, DiagnosticValue>,
+): Map<DiagnosticField, JsonPrimitive> = buildMap {
+    fields.forEach { (field, value) ->
+        if (field !in fieldsAllowedFor(kind)) return@forEach
+        val sanitized = sanitizeValue(field, value) ?: return@forEach
+        put(field, sanitized)
+    }
+}
+
+private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = when (kind) {
+    DiagnosticEventKind.TEXT_LOG -> setOf(
+        DiagnosticField.TAG,
+        DiagnosticField.STAGE,
+        DiagnosticField.STATE,
+        DiagnosticField.RESULT,
+        DiagnosticField.REASON,
+        DiagnosticField.SOURCE,
+        DiagnosticField.STATUS,
+        DiagnosticField.STATUS_CODE,
+        DiagnosticField.DURATION_MS,
+        DiagnosticField.COUNT,
+        DiagnosticField.SIZE_BYTES,
+        DiagnosticField.MESSAGE_LENGTH,
+        DiagnosticField.HOST,
+        DiagnosticField.PATH,
+        DiagnosticField.METHOD,
+        DiagnosticField.MODEL_ID,
+        DiagnosticField.TOOL_NAME,
+        DiagnosticField.EXCEPTION_TYPES,
+    )
+    DiagnosticEventKind.HTTP_REQUEST -> setOf(
+        DiagnosticField.HOST,
+        DiagnosticField.PATH,
+        DiagnosticField.METHOD,
+        DiagnosticField.STATUS_CODE,
+        DiagnosticField.DURATION_MS,
+        DiagnosticField.EXCEPTION_TYPES,
+        DiagnosticField.MODEL_ID,
+    )
+    DiagnosticEventKind.APP_START -> setOf(DiagnosticField.SOURCE, DiagnosticField.DURATION_MS, DiagnosticField.COUNT)
+    DiagnosticEventKind.GENERATION_STAGE -> setOf(
+        DiagnosticField.STAGE,
+        DiagnosticField.DURATION_MS,
+        DiagnosticField.COUNT,
+        DiagnosticField.MODEL_ID,
+    )
+    DiagnosticEventKind.PROVIDER_FAILURE -> setOf(
+        DiagnosticField.SOURCE,
+        DiagnosticField.REASON,
+        DiagnosticField.STATUS,
+        DiagnosticField.STATUS_CODE,
+        DiagnosticField.MODEL_ID,
+        DiagnosticField.EXCEPTION_TYPES,
+    )
+    DiagnosticEventKind.COMPRESSION_STAGE -> setOf(
+        DiagnosticField.STAGE,
+        DiagnosticField.STATE,
+        DiagnosticField.STATUS,
+        DiagnosticField.RESULT,
+        DiagnosticField.REASON,
+        DiagnosticField.DURATION_MS,
+        DiagnosticField.COUNT,
+    )
+    DiagnosticEventKind.VOICE_CALL_FLOW -> setOf(
+        DiagnosticField.STAGE,
+        DiagnosticField.STATE,
+        DiagnosticField.STATUS,
+        DiagnosticField.RESULT,
+        DiagnosticField.REASON,
+        DiagnosticField.SOURCE,
+        DiagnosticField.DURATION_MS,
+        DiagnosticField.COUNT,
+    )
+    DiagnosticEventKind.HEARTBEAT,
+    DiagnosticEventKind.SENTINEL -> setOf(
+        DiagnosticField.STAGE,
+        DiagnosticField.STATE,
+        DiagnosticField.STATUS,
+        DiagnosticField.RESULT,
+        DiagnosticField.REASON,
+        DiagnosticField.SOURCE,
+        DiagnosticField.DURATION_MS,
+        DiagnosticField.COUNT,
+        DiagnosticField.MODEL_ID,
+        DiagnosticField.TOOL_NAME,
+        DiagnosticField.EXCEPTION_TYPES,
+    )
+    DiagnosticEventKind.CRASH -> setOf(
+        DiagnosticField.SOURCE,
+        DiagnosticField.COUNT,
+        DiagnosticField.EXCEPTION_TYPES,
+    )
+    DiagnosticEventKind.DIAGNOSTIC_BUNDLE -> setOf(
+        DiagnosticField.RESULT,
+        DiagnosticField.COUNT,
+        DiagnosticField.SIZE_BYTES,
+    )
+}
+
+private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonPrimitive? = when (field) {
+    DiagnosticField.TAG,
+    DiagnosticField.STAGE,
+    DiagnosticField.STATE,
+    DiagnosticField.RESULT,
+    DiagnosticField.REASON,
+    DiagnosticField.SOURCE,
+    DiagnosticField.STATUS,
+    -> (value as? DiagnosticValue.EnumValue)?.value
+        ?.takeIf { isSafeEnum(field, it) }
+        ?.let(::JsonPrimitive)
+
+    DiagnosticField.HOST -> (value as? DiagnosticValue.HostValue)?.value
+        ?.let(::sanitizeHost)?.let(::JsonPrimitive)
+
+    DiagnosticField.PATH -> (value as? DiagnosticValue.PathValue)?.value
+        ?.let(::sanitizePath)?.let(::JsonPrimitive)
+
+    DiagnosticField.METHOD -> (value as? DiagnosticValue.EnumValue)?.value?.uppercase()
+        ?.takeIf { it in HTTP_METHODS }?.let(::JsonPrimitive)
+
+    DiagnosticField.STATUS_CODE -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it in 100L..599L }?.let(::JsonPrimitive)
+
+    DiagnosticField.DURATION_MS,
+    DiagnosticField.COUNT,
+    DiagnosticField.SIZE_BYTES,
+    DiagnosticField.MESSAGE_LENGTH,
+    -> (value as? DiagnosticValue.NumberValue)?.value?.takeIf { it >= 0 }?.let(::JsonPrimitive)
+
+    DiagnosticField.MODEL_ID -> (value as? DiagnosticValue.ModelIdValue)?.value
+        ?.takeIf(::isSafeModelId)?.let(::JsonPrimitive)
+
+    DiagnosticField.TOOL_NAME -> (value as? DiagnosticValue.ToolNameValue)?.value
+        ?.takeIf(::isSafeToolName)?.let(::JsonPrimitive)
+
+    DiagnosticField.EXCEPTION_TYPES -> (value as? DiagnosticValue.ExceptionTypesValue)?.values
+        ?.takeIf { it.isNotEmpty() && it.size <= MAX_EXCEPTION_TYPES }
+        ?.takeIf { values -> values.all(::isSafeExceptionType) }
+        ?.joinToString(" -> ")
+        ?.let(::JsonPrimitive)
+}
+
+internal fun extractSafeLogFields(message: String): Map<DiagnosticField, DiagnosticValue> = buildMap {
+    SAFE_LOG_FIELD_PATTERN.findAll(message).forEach { match ->
+        val rawKey = match.groupValues[1].lowercase()
+        val rawValue = match.groupValues[2].trimEnd(',', ';', ')', ']', '}')
+        val (field, value) = when (rawKey) {
+            "stage" -> DiagnosticField.STAGE to DiagnosticValue.EnumValue(rawValue)
+            "state" -> DiagnosticField.STATE to DiagnosticValue.EnumValue(rawValue)
+            "result" -> DiagnosticField.RESULT to DiagnosticValue.EnumValue(rawValue)
+            "reason" -> DiagnosticField.REASON to DiagnosticValue.EnumValue(rawValue)
+            "source" -> DiagnosticField.SOURCE to DiagnosticValue.EnumValue(rawValue)
+            "status" -> {
+                val statusCode = rawValue.uppercase().removePrefix("HTTP").toIntOrNull()
+                if (statusCode != null) DiagnosticField.STATUS_CODE to DiagnosticValue.NumberValue(statusCode.toLong())
+                else DiagnosticField.STATUS to DiagnosticValue.EnumValue(rawValue)
+            }
+            "http", "httpstatus", "http_status", "httpcode", "http_code", "statuscode", "status_code", "responsecode" ->
+                DiagnosticField.STATUS_CODE to DiagnosticValue.NumberValue(rawValue.uppercase().removePrefix("HTTP").toLongOrNull() ?: -1L)
+            "duration", "durationms", "duration_ms", "elapsed", "elapsedms", "elapsed_ms", "timeoutms", "timeout_ms" ->
+                DiagnosticField.DURATION_MS to DiagnosticValue.NumberValue(rawValue.removeSuffix("ms").toLongOrNull() ?: -1L)
+            "bytes", "size", "sizebytes", "size_bytes" ->
+                DiagnosticField.SIZE_BYTES to DiagnosticValue.NumberValue(rawValue.toLongOrNull() ?: -1L)
+            "count", "nodes", "variants", "visible", "steps", "chars", "characters",
+            "storedcompressed", "activecompressed", "danglingcompressed", "summarychars",
+            "voicetools", "voicetoolexecuted", "voicetoolpending", "voicedrafts", "voicereplies",
+            "voicesegments", "voiceaudiosegments", "voiceemptyaudiosegments" ->
+                DiagnosticField.COUNT to DiagnosticValue.NumberValue(rawValue.toLongOrNull() ?: -1L)
+            "model", "modelid", "model_id" -> DiagnosticField.MODEL_ID to DiagnosticValue.ModelIdValue(rawValue)
+            "tool", "toolname", "tool_name" -> DiagnosticField.TOOL_NAME to DiagnosticValue.ToolNameValue(rawValue)
+            "host" -> DiagnosticField.HOST to DiagnosticValue.HostValue(rawValue)
+            "path" -> DiagnosticField.PATH to DiagnosticValue.PathValue(rawValue)
+            "method" -> DiagnosticField.METHOD to DiagnosticValue.EnumValue(rawValue)
+            "exception", "exceptiontype", "exception_type", "errortype", "error_type" ->
+                DiagnosticField.EXCEPTION_TYPES to DiagnosticValue.ExceptionTypesValue(rawValue.split("->").map(String::trim))
+            else -> return@forEach
+        }
+        if (!isKnownTextLogEnum(field, rawValue)) return@forEach
+        put(field, value)
+    }
+}
+
+private fun isKnownTextLogEnum(field: DiagnosticField, value: String): Boolean {
+    val normalized = value.lowercase()
+    return when (field) {
+        DiagnosticField.STAGE -> normalized in SAFE_TEXT_LOG_STAGES
+        DiagnosticField.STATE,
+        DiagnosticField.RESULT,
+        DiagnosticField.STATUS,
+        -> normalized in SAFE_TEXT_LOG_STATES
+        DiagnosticField.REASON -> normalized in SAFE_TEXT_LOG_REASONS
+        DiagnosticField.SOURCE -> normalized in SAFE_TEXT_LOG_SOURCES
+        DiagnosticField.EXCEPTION_TYPES -> value.split("->").all { type ->
+            SAFE_EXCEPTION_SUFFIX_PATTERN.containsMatchIn(type.trim())
+        }
+        else -> true
+    }
+}
+
+private fun sanitizeHost(value: String): String? {
+    if (value.length !in 1..253) return null
+    val host = value.lowercase().trimEnd('.')
+    if (host.length !in 1..253 || !HOST_PATTERN.matches(host)) return null
+    if (host.split('.').any { it.length !in 1..63 || it.startsWith('-') || it.endsWith('-') }) return null
+    if (SECRET_HOST_PATTERN.containsMatchIn(host)) return "[redacted-host]"
+    return host
+}
+
+private fun sanitizePath(value: String): String? {
+    if (value.length > MAX_INPUT_PATH_LENGTH) return null
+    val path = value.substringBefore('?').substringBefore('#')
+    if (!path.startsWith('/') || path.length > MAX_PATH_LENGTH) return null
+    if (path.any { it !in PATH_CHARACTERS }) return null
+
+    var previousSegment: String? = null
+    val sanitizedSegments = path.split('/').mapIndexed { index, segment ->
+        if (index == 0 || segment.isEmpty()) return@mapIndexed segment
+        val lower = segment.lowercase()
+        val safeSegment = when {
+            lower in SAFE_PATH_SEGMENTS -> segment
+            previousSegment == "models" || previousSegment == "model" -> segment.takeIf(::isSafeModelId) ?: "[redacted]"
+            else -> "[redacted]"
+        }
+        previousSegment = lower.takeIf { it in SAFE_PATH_SEGMENTS }
+        safeSegment
+    }
+    return sanitizedSegments.joinToString("/")
+}
+
+private fun isSafeEnum(field: DiagnosticField, value: String): Boolean {
+    if (value.length !in 1..MAX_ENUM_LENGTH || !SAFE_ENUM_PATTERN.matches(value)) return false
+    return when (field) {
+        DiagnosticField.TAG -> value in SAFE_TEXT_LOG_TAGS
+        DiagnosticField.STAGE -> value in SAFE_ENUM_STAGES
+        DiagnosticField.STATE,
+        DiagnosticField.RESULT,
+        DiagnosticField.STATUS,
+        -> value.lowercase() in SAFE_TEXT_LOG_STATES
+        DiagnosticField.REASON -> value.lowercase() in SAFE_ENUM_REASONS
+        DiagnosticField.SOURCE -> value.lowercase() in SAFE_ENUM_SOURCES
+        else -> false
+    }
+}
+
+private fun isSafeModelId(value: String): Boolean = value.length in 1..MAX_MODEL_ID_LENGTH &&
+    MODEL_ID_PATTERN.matches(value) &&
+    !SECRET_TEXT_PATTERN.containsMatchIn(value)
+
+private fun isSafeToolName(value: String): Boolean = value.length in 1..MAX_TOOL_NAME_LENGTH &&
+    TOOL_NAME_PATTERN.matches(value) &&
+    !SECRET_TEXT_PATTERN.containsMatchIn(value)
+
+private fun isSafeExceptionType(value: String): Boolean = value.length in 1..MAX_EXCEPTION_TYPE_LENGTH &&
+    EXCEPTION_TYPE_PATTERN.matches(value)
+
+private fun Throwable.exceptionTypeChain(): List<String> = buildList {
+    val seen = mutableSetOf<Throwable>()
+    var current: Throwable? = this@exceptionTypeChain
+    while (current != null && seen.add(current) && size < MAX_EXCEPTION_TYPES) {
+        add(current::class.java.simpleName.ifBlank { "Throwable" })
+        current = current.cause
+    }
+}
+
+internal class DiagnosticLogWriter(
+    val directory: File,
+    private val maxBytesPerFile: Long = DIAGNOSTIC_FILE_MAX_BYTES,
+) {
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "DiagnosticLogWriter").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var closed = false
+
+    private var nextSequence: Long? = null
+    private var activeFileIndex: Int? = null
+
+    fun append(record: DiagnosticRecord) {
+        if (closed) return
+        runCatching {
+            executor.execute {
+                runCatching { appendOnWriter(record) }
+            }
+        }
+    }
+
+    fun flushSync() {
+        if (closed) return
+        runOnWriter {
+            ensureStorageState()
+            ringFiles().forEach { file ->
+                if (file.exists()) RandomAccessFile(file, "rw").use { it.fd.sync() }
+            }
+        }
+    }
+
+    fun readEventsJsonl(): String {
+        if (closed) return ""
+        return runOnWriter {
+            ensureStorageState()
+            ringFiles().asSequence()
+                .filter(File::isFile)
+                .flatMap { file -> file.readLines(Charsets.UTF_8).asSequence() }
+                .mapNotNull(::sequenceAndLine)
+                .sortedBy { it.first }
+                .joinToString(separator = "\n", postfix = "\n") { it.second }
+        }
+    }
+
+    fun close() {
+        if (closed) return
+        flushSync()
+        closed = true
+        executor.shutdown()
+        runCatching { executor.awaitTermination(1, TimeUnit.SECONDS) }
+    }
+
+    private fun appendOnWriter(record: DiagnosticRecord) {
+        ensureStorageState()
+        val sequence = checkNotNull(nextSequence)
+        val line = encodeRecord(record.copy(sequence = sequence))
+        if (line.size > maxBytesPerFile) return
+
+        val files = ringFiles()
+        var active = checkNotNull(activeFileIndex)
+        var target = files[active]
+        if (target.length() + line.size > maxBytesPerFile) {
+            active = 1 - active
+            target = files[active]
+            target.parentFile?.mkdirs()
+            target.writeBytes(ByteArray(0))
+            activeFileIndex = active
+        }
+        target.parentFile?.mkdirs()
+        FileOutputStream(target, true).use { it.write(line) }
+        nextSequence = sequence + 1
+    }
+
+    private fun ensureStorageState() {
+        if (nextSequence != null && activeFileIndex != null) return
+        directory.mkdirs()
+        ringFiles().filter { it.isFile && it.length() > maxBytesPerFile }.forEach { it.writeBytes(ByteArray(0)) }
+        val recent = ringFiles().mapNotNull { file ->
+            if (!file.isFile) return@mapNotNull null
+            file.readLines(Charsets.UTF_8).mapNotNull(::sequenceAndLine).maxByOrNull { it.first }
+        }
+        nextSequence = (recent.maxOfOrNull { it.first } ?: 0L) + 1L
+        activeFileIndex = ringFiles().indices.maxByOrNull { index ->
+            ringFiles()[index].takeIf(File::isFile)?.let { file ->
+                file.readLines(Charsets.UTF_8).mapNotNull(::sequenceAndLine).maxOfOrNull { it.first }
+            } ?: 0L
+        } ?: 0
+    }
+
+    private fun ringFiles(): List<File> = listOf(
+        File(directory, "events-0.jsonl"),
+        File(directory, "events-1.jsonl"),
+    )
+
+    private fun <T> runOnWriter(block: () -> T): T {
+        val task: Future<T> = executor.submit<T> { block() }
+        return task.get()
+    }
+
+    private fun sequenceAndLine(line: String): Pair<Long, String>? = runCatching {
+        val json = Json.parseToJsonElement(line) as? JsonObject ?: return@runCatching null
+        val sequence = json["sequence"]?.let { (it as? JsonPrimitive)?.content?.toLongOrNull() }
+            ?: return@runCatching null
+        sequence to line
+    }.getOrNull()
+
+    private fun encodeRecord(record: DiagnosticRecord): ByteArray {
+        val json = buildJsonObject {
+            put("sequence", JsonPrimitive(record.sequence))
+            put("timestamp_ms", JsonPrimitive(record.timestampMillis))
+            put("event", JsonPrimitive(record.kind.name.lowercase()))
+            put("fields", buildJsonObject {
+                record.fields.toSortedMap(compareBy { it.name }).forEach { (field, value) ->
+                    put(field.name.lowercase(), value)
+                }
+            })
+        }
+        return (json.toString() + "\n").encodeToByteArray()
+    }
+
+}
+
+private const val DIAGNOSTIC_FILE_MAX_BYTES = 1024L * 1024L
+private const val MAX_ENUM_LENGTH = 64
+private const val MAX_MODEL_ID_LENGTH = 128
+private const val MAX_TOOL_NAME_LENGTH = 96
+private const val MAX_EXCEPTION_TYPE_LENGTH = 128
+private const val MAX_EXCEPTION_TYPES = 8
+private const val MAX_PATH_LENGTH = 512
+private const val MAX_INPUT_PATH_LENGTH = 4096
+private const val MAX_TEXT_SCAN_LENGTH = 4096
+private val SAFE_ENUM_PATTERN = Regex("[A-Za-z][A-Za-z0-9_.:-]{0,63}")
+private val SAFE_LOG_FIELD_PATTERN = Regex("(?i)([a-z][a-z0-9_]*)=([A-Za-z0-9_.:+/-]{1,128})")
+private val HOST_PATTERN = Regex("[A-Za-z0-9.-]+")
+private val MODEL_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}")
+private val TOOL_NAME_PATTERN = Regex("[A-Za-z][A-Za-z0-9_.:-]{0,95}")
+private val EXCEPTION_TYPE_PATTERN = Regex("[A-Za-z_$][A-Za-z0-9_$]{0,127}")
+private val SAFE_EXCEPTION_SUFFIX_PATTERN = Regex("(?:Exception|Error|Throwable)$")
+private val SECRET_TEXT_PATTERN = Regex("(?i)(?:sk-[A-Za-z0-9_-]{12,}|bearer|api[_-]?key|token=|secret=)")
+private val SECRET_HOST_PATTERN = Regex("(?i)(?:^|\\.)(?:sk-[a-z0-9_-]{12,}|[a-z0-9_-]{48,})(?:\\.|$)")
+private val PATH_CHARACTERS = "/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-"
+private val HTTP_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+private val SAFE_PATH_SEGMENTS = setOf(
+    "v1", "v2", "v3", "v1beta", "v1internal", "api", "openai", "anthropic", "google",
+    "chat", "completions", "responses", "messages", "models", "model", "generatecontent",
+    "streamgeneratecontent", "counttokens", "embeddings", "audio", "speech", "transcriptions",
+    "translations", "images", "generations", "edits", "moderations", "files", "uploads",
+    "search", "rerank", "usage", "quota", "tokens", "oauth", "callback", "webhook",
+)
+private val SAFE_TEXT_LOG_STAGES = setOf(
+    "request_started", "request_completed", "request_failed", "provider_started", "provider_failed",
+    "stream_open", "stream_closed", "response_received", "response_parsed", "generation_started",
+    "generation_completed", "compression_started", "compression_completed", "compression_failed",
+    "diagnostics.open", "begin", "end", "start", "complete", "completed", "failed", "error",
+    "success", "waiting", "registered", "connected", "disconnected", "permission_requested",
+    "permission_granted", "permission_denied", "capture_started", "capture_completed", "capture_failed",
+    "ocr_started", "ocr_completed", "ocr_failed", "recognition_started", "recognition_completed",
+    "recognition_failed", "user_message", "assistant_message", "armed", "rearmed", "cold_start",
+    "activity", "network", "response", "tool_execution", "database", "persistence",
+    "foreground_service", "startforegroundservice", "startforeground",
+)
+private val SAFE_ENUM_STAGES = SAFE_TEXT_LOG_STAGES + setOf(
+    "step_started", "output_transforms_started", "text_before_transforms", "text_after_transforms",
+    "text_after_visual_transforms", "visual_transforms_finished", "text_event_emitted",
+    "generation_finish_transforms_started", "generation_finish_transforms_finished", "final_text_event_emitted",
+    "assistant_response_started", "model_request_prepared", "provider_first_chunk_consumed",
+    "first_update_callback_returned", "request_ready", "sse_done", "sse_first_event_received",
+    "sse_text_received", "send_requested", "send_worker_started", "conversation_initialize_started",
+    "conversation_initialize_finished", "send_state_started", "send_state_finished", "send_settings_started",
+    "send_settings_finished", "user_input_preprocess_started", "user_input_preprocess_finished",
+    "user_message_save_started", "user_message_save_finished", "user_message_hook_started",
+    "user_message_hook_finished", "auto_compression_started", "auto_compression_finished", "send_cancelled",
+    "send_failed", "completion_handler_started", "generation_flow_completed", "final_state_published",
+    "generation_text_received", "text_state_published", "speech_input_finished", "conversation_save_started",
+    "conversation_save_finished", "completion_handler_returning", "tts_first_audio", "audio_output_advancing",
+    "speech_queue_ready", "tts_input_submitted", "raw_text_observed", "speech_input_finished_observed",
+    "output_transforms_finished", "provider_text_consumed", "model_first_text", "provider_stream_collected",
+)
+private val SAFE_TEXT_LOG_STATES = setOf(
+    "idle", "queued", "running", "sent", "pass", "skipped_pending_user", "skipped_busy",
+    "skipped_no_model", "skipped_disabled", "timed_out", "cancelled", "failed", "tested",
+    "active", "inactive", "waking", "observing", "observed", "not_called", "skipped",
+    "unavailable", "waiting", "starting", "started", "complete", "completed", "success",
+    "failure", "enabled", "disabled", "connected", "disconnected", "granted", "denied",
+    "closed", "open", "ready", "missing", "present", "true", "false", "unknown",
+    "not_started", "awaiting_ai", "locked", "unlocked",
+)
+private val SAFE_TEXT_LOG_REASONS = setOf(
+    "none", "message_sent", "model_decided_pass", "novelty_filtered", "read_only_test",
+    "read_only_would_send", "user_reply_pending", "user_returned", "voice_call_active",
+    "conversation_busy", "heartbeat_already_running", "minimum_interval", "no_model", "disabled",
+    "timeout", "request_timeout", "service_request_timeout", "network_timeout", "network_unavailable",
+    "network_transport_failure", "secure_connection_failure", "content_policy_rejected", "request_rejected",
+    "authentication_failed", "payment_required", "access_denied", "resource_not_found", "request_too_large",
+    "rate_limited", "server_error", "http_error", "storage_failure", "tool_execution_failure",
+    "service_start_failure", "generation_failure", "cancelled", "target_changed", "state_recovered",
+    "awaiting_ai", "ai_skipped", "privacy_blocked", "secure_content", "screen_app_unknown", "screen_changed",
+    "cycle_limit", "ordinary_wait", "device_asleep", "device_locked", "obsolete", "accessibility_disconnected",
+    "capture_failure", "capture_failed", "screen_capture_failed", "vision_failure", "vision_error", "vision_timeout",
+    "tool_unavailable", "observation_skipped", "wake_failed", "permission_denied", "configuration_missing",
+    "request_failed",
+)
+private val SAFE_TEXT_LOG_SOURCES = setOf(
+    "cold_start", "user_activity", "user_message", "assistant_message", "alarm", "manual",
+    "read_only_test", "in_process", "service", "chat", "voice_call", "camera", "screen",
+    "camera_preview", "screen_capture", "ocr", "provider", "http", "heartbeat", "sentinel",
+    "compression", "system", "client_privacy_policy", "unknown",
+)
+private val SAFE_TEXT_LOG_TAGS = setOf(
+    "ChatService", "CompressionDiagnostics", "FilesManager", "GenerationHandler", "UsageLock",
+    "VoiceCallFlow", "VoiceCallRequest", "VoiceCallText",
+)
+private val SAFE_ENUM_REASONS = SAFE_TEXT_LOG_REASONS + setOf(
+    "access_denied", "api_error", "auth_error", "authentication_error", "bad_request",
+    "billing_hard_limit_reached", "blocklist", "configuration", "content_policy_violation",
+    "context_length_exceeded", "deadline_exceeded", "failed_precondition", "forbidden", "image_safety",
+    "insufficient_quota", "internal_error", "invalid_api_key", "invalid_argument", "invalid_grant",
+    "invalid_parameter", "invalid_request", "invalid_request_error", "missing_api_key", "missing_scrape_script",
+    "missing_script", "missing_search_script", "missing_service_url", "model_armor", "model_not_found",
+    "not_found", "not_found_error", "out_of_range", "overloaded_error", "payload_too_large", "payment_issue",
+    "payment_required", "permission_denied", "permission_error", "prohibited_content", "quota_exceeded",
+    "rate_limit_error", "rate_limit_exceeded", "rate_limited", "remote_service", "request_too_large",
+    "resource_exhausted", "safety", "server_error", "spii", "too_many_requests", "unauthenticated",
+    "unauthorized", "unknown_model", "unavailable", "unsupported_parameter",
+)
+private val SAFE_ENUM_SOURCES = SAFE_TEXT_LOG_SOURCES + setOf(
+    "uncaught", "claude", "google", "openai_chat_completions", "openai_responses",
+)

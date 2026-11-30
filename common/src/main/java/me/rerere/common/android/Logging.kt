@@ -53,6 +53,10 @@ object Logging {
                 recentLogs.removeLastOrNull()
             }
         }
+        when (entry) {
+            is LogEntry.TextLog -> DiagnosticLogStore.recordTextLog(entry.tag, entry.message)
+            is LogEntry.RequestLog -> Unit
+        }
     }
 
     fun getRecentLogs(): List<LogEntry> {

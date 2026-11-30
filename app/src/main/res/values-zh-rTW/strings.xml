@@ -1182,5 +1182,10 @@
   <string name="setting_page_preferences_general_desc">互動行為、捲動、輸入設定</string>
   <string name="setting_page_preferences_ui">UI 偏好設定</string>
   <string name="setting_page_preferences_ui_desc">訊息顯示、字型、程式碼區塊</string>
+  <string name="diagnostic_bundle_export_title">匯出診斷包</string>
+  <string name="diagnostic_bundle_export_privacy_notice">已自動脫敏，不含聊天記錄、提示詞、圖片與 API Key。</string>
+  <string name="diagnostic_bundle_export_confirm">繼續匯出</string>
+  <string name="diagnostic_bundle_export_cancel">取消</string>
+  <string name="diagnostic_bundle_export_failed">診斷包匯出失敗</string>
 </resources>
 
