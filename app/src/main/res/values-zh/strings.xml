@@ -1,11 +1,12 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <resources>
-  <string name="about_page_github">Github</string>
-  <string name="about_page_license">License</string>
+  <string name="about_page_github">GitHub</string>
+  <string name="about_page_feedback">报错反馈</string>
+  <string name="about_page_feedback_description">App报错反馈请在作者小红书主页群反馈</string>
   <string name="about_page_system">系统</string>
   <string name="about_page_title">关于</string>
   <string name="about_page_version">版本</string>
-  <string name="about_page_website">官网</string>
+  <string name="about_page_website">作者小红书</string>
   <string name="add">添加</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">语音识别</string>
@@ -1185,11 +1186,11 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="skills_page_empty_hint">点击右下角的 + 按钮以添加技能</string>
   <string name="skills_page_empty_title">无技能</string>
   <string name="skills_page_import_confirm">导入</string>
-  <string name="skills_page_import_description">输入 GitHub 仓库 URL，或选择本地 SKILL.md 文件。</string>
+  <string name="skills_page_import_description">输入 GitHub 仓库 URL，或选择带有 Skill 元数据的本地 Markdown 文件。</string>
   <string name="skills_page_import_failed">导入失败：%s</string>
-  <string name="skills_page_import_file">选择 SKILL.md 文件</string>
+  <string name="skills_page_import_file">选择 Skill Markdown 文件</string>
   <string name="skills_page_import_file_exists">已存在同名技能，未覆盖。</string>
-  <string name="skills_page_import_file_invalid">请选择 frontmatter 中包含有效 name 和 description 字段的 SKILL.md 文件。</string>
+  <string name="skills_page_import_file_invalid">请选择 frontmatter 中包含有效 name 和 description 字段的 Markdown 文件。</string>
   <string name="skills_page_import_file_read_failed">无法读取所选文件。</string>
   <string name="skills_page_import_file_save_failed">保存技能失败。</string>
   <string name="skills_page_import_from_github">从 GitHub 导入</string>

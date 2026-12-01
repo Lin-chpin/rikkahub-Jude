@@ -1,5 +1,7 @@
 package me.rerere.ai.util
 
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticValue
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -42,5 +44,35 @@ class GenerationTimingTraceTest {
         assertTrue(logs.first().contains("stage=received"))
         assertTrue(logs.all { it.contains("chars=${content.length}") })
         assertFalse(logs.any { it.contains(content) })
+    }
+
+    @Test
+    fun finishWritesOneGenerationSummaryWithRequestOutcome() {
+        val summaries = mutableListOf<Map<DiagnosticField, DiagnosticValue>>()
+        val startedAt = System.nanoTime() - 100_000_000L
+        val trace = GenerationTimingTrace(
+            scope = "test",
+            startedAt = startedAt,
+            recordSummary = { summaries.add(it) },
+        )
+
+        trace.finish(
+            source = "Normal",
+            modelId = "123e4567-e89b-12d3-a456-426614174000",
+            result = "failure",
+            atNanos = startedAt + 250_000_000L,
+        )
+        trace.finish("VoiceCall", "another-model", "success", atNanos = startedAt + 500_000_000L)
+
+        assertEquals(1, summaries.size)
+        val fields = summaries.single()
+        assertEquals(DiagnosticValue.EnumValue("generation_summary"), fields[DiagnosticField.STAGE])
+        assertEquals(DiagnosticValue.EnumValue("Normal"), fields[DiagnosticField.SOURCE])
+        assertEquals(
+            DiagnosticValue.ModelIdValue("123e4567-e89b-12d3-a456-426614174000"),
+            fields[DiagnosticField.MODEL_ID],
+        )
+        assertEquals(DiagnosticValue.NumberValue(250), fields[DiagnosticField.DURATION_MS])
+        assertEquals(DiagnosticValue.EnumValue("failure"), fields[DiagnosticField.RESULT])
     }
 }

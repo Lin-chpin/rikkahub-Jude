@@ -51,7 +51,12 @@ private fun normalizeGeminiSchemaObject(
     schema: JsonObject,
     deferRequiredFiltering: Boolean = false,
 ): JsonObject {
-    val baseFields = setOf("type", "required", "anyOf", "oneOf", "allOf", "const")
+    if (isNullSchema(schema) && schema.keys.all { it == "type" || it == "description" }) {
+        val withoutType = JsonObject(schema - "type")
+        return JsonObject(withoutType + ("nullable" to JsonPrimitive(true)))
+    }
+
+    val baseFields = setOf("type", "required", "anyOf", "oneOf", "allOf", "const", "enum")
     var normalized = buildJsonObject {
         schema.forEach { (key, value) ->
             if (key !in geminiSchemaFields || key in baseFields) return@forEach
@@ -63,7 +68,10 @@ private fun normalizeGeminiSchemaObject(
                     }
                 }
 
-                "items" -> put(key, normalizeGeminiSchema(value))
+                "items" -> put(
+                    key,
+                    if (value is JsonArray) normalizeTupleItems(value) else normalizeGeminiSchema(value),
+                )
                 "format" -> {
                     val format = value as? JsonPrimitive
                     if (format?.isString == true && format.content in geminiSchemaFormats) put(key, value)
@@ -72,19 +80,59 @@ private fun normalizeGeminiSchemaObject(
             }
         }
         (schema["type"] as? JsonPrimitive)
-            ?.takeIf { it.isString }
+            ?.takeIf { it.isString && !it.content.equals("null", ignoreCase = true) }
             ?.let { put("type", it) }
         (schema["required"] as? JsonArray)?.let { put("required", it) }
     }
 
-    schema["const"]?.let { constValue ->
-        val existingEnum = normalized["enum"] as? JsonArray
-        val allowedValues = if (existingEnum == null) {
-            listOf(constValue)
+    val declaredType = schema["type"]
+    val allowsString = declaredType == null ||
+        (declaredType as? JsonPrimitive)?.let { it.isString && it.content == "string" } == true ||
+        (declaredType as? JsonArray)?.any {
+            (it as? JsonPrimitive)?.let { type -> type.isString && type.content == "string" } == true
+        } == true
+    val hasExplicitType = declaredType != null
+
+    (schema["enum"] as? JsonArray)?.let { values ->
+        if (allowsString && values.all { (it as? JsonPrimitive)?.isString == true }) {
+            if (!hasExplicitType) normalized = JsonObject(normalized + ("type" to JsonPrimitive("string")))
+            if (values.isNotEmpty()) {
+                normalized = JsonObject(normalized + ("enum" to JsonArray(values.distinct())))
+            } else {
+                normalized = appendSchemaDescription(
+                    normalized,
+                    "[Empty enum constraint omitted because Gemini requires at least one enum value.]",
+                )
+            }
         } else {
-            existingEnum.filter { it == constValue }
+            normalized = appendSchemaDescription(
+                normalized,
+                "[Non-string enum constraint omitted because Gemini Schema enum values must be strings.]",
+            )
         }
-        normalized = JsonObject(normalized + ("enum" to JsonArray(allowedValues)))
+    }
+
+    schema["const"]?.let { constValue ->
+        val stringConstant = (constValue as? JsonPrimitive)?.isString == true
+        if (!allowsString || !stringConstant) {
+            normalized = appendSchemaDescription(
+                normalized,
+                "[Non-string const constraint omitted because Gemini Schema enum values must be strings.]",
+            )
+        } else {
+            if (!hasExplicitType) normalized = JsonObject(normalized + ("type" to JsonPrimitive("string")))
+            val existingEnum = normalized["enum"] as? JsonArray
+            val allowedValues = existingEnum?.filter { it == constValue } ?: listOf(constValue)
+            if (allowedValues.isNotEmpty()) {
+                normalized = JsonObject(normalized + ("enum" to JsonArray(allowedValues.distinct())))
+            } else {
+                normalized = JsonObject(normalized - "enum")
+                normalized = appendSchemaDescription(
+                    normalized,
+                    "[Conflicting enum and const constraints omitted.]",
+                )
+            }
+        }
     }
 
     val unsupportedFormat = (schema["format"] as? JsonPrimitive)
@@ -110,6 +158,41 @@ private fun normalizeGeminiSchemaObject(
         )
     }
 
+    val schemaUnions = buildList {
+        (schema["anyOf"] as? JsonArray)?.let { add("anyOf" to it) }
+        (schema["oneOf"] as? JsonArray)?.let { add("oneOf" to it) }
+    }
+    if (
+        (schema["properties"] as? JsonObject) != null &&
+        schema["type"] !is JsonArray &&
+        schemaUnions.size == 1 &&
+        schemaUnions.single().second.isNotEmpty() &&
+        schemaUnions.single().second.all(::isRequiredOnlyBranch)
+    ) {
+        val properties = (schema["properties"] as JsonObject).keys
+        val choices = schemaUnions.single().second.mapNotNull { branch ->
+            ((branch as JsonObject)["required"] as JsonArray)
+                .mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }
+                .filter { it in properties }
+                .distinct()
+                .takeIf { it.isNotEmpty() }
+                ?.joinToString(" + ")
+        }.distinct()
+        if (choices.size == schemaUnions.single().second.size) {
+            val relation = if (schemaUnions.single().first == "oneOf") {
+                "exactly one option"
+            } else {
+                "one or more options"
+            }
+            val note = "[Choose $relation by including these required field combinations: ${choices.joinToString("; ")}.]"
+            return if (deferRequiredFiltering) {
+                appendSchemaDescription(normalized, note)
+            } else {
+                filterRequiredProperties(appendSchemaDescription(normalized, note))
+            }
+        }
+    }
+
     val unionGroups = buildList<List<JsonElement>> {
         (schema["type"] as? JsonArray)?.let { typeArray ->
             add(typeArray.mapNotNull { type ->
@@ -130,28 +213,33 @@ private fun normalizeGeminiSchemaObject(
         return if (deferRequiredFiltering) normalized else filterRequiredProperties(normalized)
     }
 
-    val normalizedGroups = unionGroups.map { group -> group.map(::normalizeGeminiSchema) }
-    val nullAllowed = normalizedGroups.all { group -> group.any(::isNullSchema) }
+    val nullAllowed = unionGroups.all { group -> group.any(::isNullSchema) }
+    val normalizedGroups = unionGroups.map { group ->
+        group.filterNot(::isNullSchema).mapNotNull { branch ->
+            when (branch) {
+                is JsonObject -> normalizeGeminiSchemaObject(branch, deferRequiredFiltering = true)
+                is JsonArray -> normalizeGeminiSchema(branch) as? JsonObject
+                else -> null
+            }
+        }.distinct()
+    }
     var alternatives = listOf(normalized)
     normalizedGroups.forEach { group ->
-        val nonNullBranches = group.filterNot(::isNullSchema)
-        alternatives = if (nonNullBranches.isEmpty()) {
+        alternatives = if (group.isEmpty()) {
             emptyList()
         } else {
             alternatives.flatMap { current ->
-                nonNullBranches.mapNotNull { branch ->
-                    when (branch) {
-                        is JsonObject -> mergeGeminiConjunction(current, branch)
-                        else -> null
-                    }
-                }
-            }
+                group.map { branch -> mergeGeminiConjunction(current, branch) }
+            }.distinct()
         }
     }
 
     val unionResult = when {
-        alternatives.isEmpty() && nullAllowed -> JsonObject(normalized + ("type" to JsonPrimitive("null")))
-        alternatives.isEmpty() -> JsonObject(normalized + ("enum" to JsonArray(emptyList())))
+        alternatives.isEmpty() && nullAllowed -> JsonObject(normalized + ("nullable" to JsonPrimitive(true)))
+        alternatives.isEmpty() -> appendSchemaDescription(
+            normalized,
+            "[No supported non-null schema alternatives remain after Gemini normalization.]",
+        )
         alternatives.size == 1 && nullAllowed -> JsonObject(alternatives.single() + ("nullable" to JsonPrimitive(true)))
         alternatives.size == 1 -> alternatives.single()
         else -> buildJsonObject {
@@ -178,6 +266,24 @@ private fun normalizeGeminiSchemaObject(
 private fun typeSchema(type: String): JsonObject =
     buildJsonObject { put("type", JsonPrimitive(type)) }
 
+private fun normalizeTupleItems(items: JsonArray): JsonObject {
+    val alternatives = items.map(::normalizeGeminiSchema).filterIsInstance<JsonObject>().distinct()
+    val tupleDescription = "[Tuple item schemas are represented as a single item schema without position-specific constraints.]"
+    val itemSchema = when (alternatives.size) {
+        0 -> JsonObject(emptyMap())
+        1 -> alternatives.single()
+        else -> buildJsonObject { put("anyOf", JsonArray(alternatives)) }
+    }
+    return appendSchemaDescription(itemSchema, tupleDescription)
+}
+
+private fun isRequiredOnlyBranch(branch: JsonElement): Boolean {
+    val schema = branch as? JsonObject ?: return false
+    val required = schema["required"] as? JsonArray ?: return false
+    return schema.keys == setOf("required") && required.isNotEmpty() &&
+        required.all { (it as? JsonPrimitive)?.isString == true }
+}
+
 private fun filterRequiredProperties(schema: JsonObject): JsonObject {
     val normalizedChildren = schema.toMutableMap()
     (schema["properties"] as? JsonObject)?.let { properties ->
@@ -196,9 +302,11 @@ private fun filterRequiredProperties(schema: JsonObject): JsonObject {
 
     val required = schema["required"] as? JsonArray ?: return JsonObject(normalizedChildren)
     val availableNames = (schema["properties"] as? JsonObject)?.keys.orEmpty()
-    normalizedChildren["required"] = JsonArray(required.filter { item ->
+    val filteredRequired = JsonArray(required.filter { item ->
         (item as? JsonPrimitive)?.takeIf { it.isString }?.content in availableNames
     })
+    if (filteredRequired.isEmpty()) normalizedChildren.remove("required")
+    else normalizedChildren["required"] = filteredRequired
     return JsonObject(normalizedChildren)
 }
 

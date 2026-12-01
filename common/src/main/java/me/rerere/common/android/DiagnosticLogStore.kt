@@ -17,6 +17,7 @@ enum class DiagnosticEventKind {
     HTTP_REQUEST,
     APP_START,
     GENERATION_STAGE,
+    AI_REQUEST,
     PROVIDER_FAILURE,
     COMPRESSION_STAGE,
     VOICE_CALL_FLOW,
@@ -43,6 +44,14 @@ enum class DiagnosticField {
     SIZE_BYTES,
     MESSAGE_LENGTH,
     MODEL_ID,
+    PROVIDER,
+    PROVIDER_STATUS,
+    PROTOCOL_PATH,
+    UNKNOWN_SCHEMA_KEY,
+    VIOLATION_COUNT,
+    TOOL_COUNT,
+    MCP_TOOL_COUNT,
+    FIRST_TOKEN_MS,
     TOOL_NAME,
     EXCEPTION_TYPES,
 }
@@ -53,6 +62,8 @@ sealed interface DiagnosticValue {
     data class NumberValue(val value: Long) : DiagnosticValue
     data class HostValue(val value: String) : DiagnosticValue
     data class PathValue(val value: String) : DiagnosticValue
+    data class ProtocolPathValue(val value: String) : DiagnosticValue
+    data class SchemaKeyValue(val value: String) : DiagnosticValue
     data class ModelIdValue(val value: String) : DiagnosticValue
     data class ToolNameValue(val value: String) : DiagnosticValue
     data class ExceptionTypesValue(val values: List<String>) : DiagnosticValue
@@ -97,15 +108,8 @@ object DiagnosticLogStore {
 
     /** Persists only typed allowlisted key/value summaries, the tag and message length. */
     fun recordTextLog(tag: String, message: String) {
-        val fields = buildMap {
-            put(DiagnosticField.TAG, DiagnosticValue.EnumValue(tag))
-            put(DiagnosticField.MESSAGE_LENGTH, DiagnosticValue.NumberValue(message.length.toLong()))
-            putAll(extractSafeLogFields(message.take(MAX_TEXT_SCAN_LENGTH)))
-        }
-        record(
-            kind = DiagnosticEventKind.TEXT_LOG,
-            fields = fields,
-        )
+        val textLog = createTextLogRecord(tag, message) ?: return
+        writer?.append(textLog)
     }
 
     fun exceptionTypes(failure: Throwable): DiagnosticValue.ExceptionTypesValue =
@@ -120,6 +124,7 @@ object DiagnosticLogStore {
         durationMs: Long?,
         failure: Throwable? = null,
     ) {
+        if (isFaviconRequest(host, path)) return
         val fields = buildMap {
             put(DiagnosticField.HOST, DiagnosticValue.HostValue(host))
             put(DiagnosticField.PATH, DiagnosticValue.PathValue(path))
@@ -148,6 +153,38 @@ internal data class DiagnosticRecord(
     val kind: DiagnosticEventKind,
     val fields: Map<DiagnosticField, JsonPrimitive>,
 )
+
+internal fun createTextLogRecord(tag: String, message: String): DiagnosticRecord? {
+    val fields = buildMap {
+        put(DiagnosticField.TAG, DiagnosticValue.EnumValue(tag))
+        put(DiagnosticField.MESSAGE_LENGTH, DiagnosticValue.NumberValue(message.length.toLong()))
+        putAll(extractSafeLogFields(message.take(MAX_TEXT_SCAN_LENGTH)))
+    }
+    val cleanFields = sanitizeFields(DiagnosticEventKind.TEXT_LOG, fields)
+    if (cleanFields.keys.none { it !in EMPTY_TEXT_LOG_FIELDS }) return null
+    return DiagnosticRecord(
+        sequence = 0,
+        timestampMillis = System.currentTimeMillis(),
+        kind = DiagnosticEventKind.TEXT_LOG,
+        fields = cleanFields,
+    )
+}
+
+internal fun isFaviconRequest(host: String, path: String): Boolean {
+    return isFaviconHost(host) || isFaviconPath(path)
+}
+
+internal fun isFaviconHost(host: String): Boolean {
+    val normalizedHost = host.lowercase().trimEnd('.')
+    return normalizedHost == "favicone.com" || normalizedHost.endsWith(".favicone.com")
+}
+
+internal fun isFaviconPath(path: String): Boolean {
+    val normalizedPath = path.substringBefore('?').substringBefore('#').lowercase()
+    return normalizedPath == "/favicon.ico" || normalizedPath.startsWith("/s2/favicons/")
+}
+
+private val EMPTY_TEXT_LOG_FIELDS = setOf(DiagnosticField.TAG, DiagnosticField.MESSAGE_LENGTH)
 
 internal fun sanitizeFields(
     kind: DiagnosticEventKind,
@@ -194,15 +231,31 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
     DiagnosticEventKind.GENERATION_STAGE -> setOf(
         DiagnosticField.STAGE,
         DiagnosticField.DURATION_MS,
-        DiagnosticField.COUNT,
+        DiagnosticField.RESULT,
+        DiagnosticField.SOURCE,
         DiagnosticField.MODEL_ID,
+        DiagnosticField.FIRST_TOKEN_MS,
+    )
+    DiagnosticEventKind.AI_REQUEST -> setOf(
+        DiagnosticField.STAGE,
+        DiagnosticField.RESULT,
+        DiagnosticField.SOURCE,
+        DiagnosticField.MODEL_ID,
+        DiagnosticField.TOOL_COUNT,
+        DiagnosticField.MCP_TOOL_COUNT,
     )
     DiagnosticEventKind.PROVIDER_FAILURE -> setOf(
         DiagnosticField.SOURCE,
+        DiagnosticField.PROVIDER,
         DiagnosticField.REASON,
-        DiagnosticField.STATUS,
         DiagnosticField.STATUS_CODE,
+        DiagnosticField.PROVIDER_STATUS,
         DiagnosticField.MODEL_ID,
+        DiagnosticField.VIOLATION_COUNT,
+        DiagnosticField.PROTOCOL_PATH,
+        DiagnosticField.UNKNOWN_SCHEMA_KEY,
+        DiagnosticField.TOOL_COUNT,
+        DiagnosticField.MCP_TOOL_COUNT,
         DiagnosticField.EXCEPTION_TYPES,
     )
     DiagnosticEventKind.COMPRESSION_STAGE -> setOf(
@@ -258,6 +311,8 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.REASON,
     DiagnosticField.SOURCE,
     DiagnosticField.STATUS,
+    DiagnosticField.PROVIDER,
+    DiagnosticField.PROVIDER_STATUS,
     -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { isSafeEnum(field, it) }
         ?.let(::JsonPrimitive)
@@ -267,6 +322,12 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
 
     DiagnosticField.PATH -> (value as? DiagnosticValue.PathValue)?.value
         ?.let(::sanitizePath)?.let(::JsonPrimitive)
+
+    DiagnosticField.PROTOCOL_PATH -> (value as? DiagnosticValue.ProtocolPathValue)?.value
+        ?.let(::sanitizeProtocolPath)?.let(::JsonPrimitive)
+
+    DiagnosticField.UNKNOWN_SCHEMA_KEY -> (value as? DiagnosticValue.SchemaKeyValue)?.value
+        ?.takeIf(UNKNOWN_SCHEMA_KEY_PATTERN::matches)?.let(::JsonPrimitive)
 
     DiagnosticField.METHOD -> (value as? DiagnosticValue.EnumValue)?.value?.uppercase()
         ?.takeIf { it in HTTP_METHODS }?.let(::JsonPrimitive)
@@ -280,6 +341,17 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.MESSAGE_LENGTH,
     -> (value as? DiagnosticValue.NumberValue)?.value?.takeIf { it >= 0 }?.let(::JsonPrimitive)
 
+    DiagnosticField.VIOLATION_COUNT,
+    DiagnosticField.TOOL_COUNT,
+    DiagnosticField.MCP_TOOL_COUNT,
+    -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it in 0..MAX_STRUCTURED_DIAGNOSTIC_COUNT }
+        ?.let(::JsonPrimitive)
+
+    DiagnosticField.FIRST_TOKEN_MS -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it in 0..MAX_FIRST_TOKEN_MILLIS }
+        ?.let(::JsonPrimitive)
+
     DiagnosticField.MODEL_ID -> (value as? DiagnosticValue.ModelIdValue)?.value
         ?.takeIf(::isSafeModelId)?.let(::JsonPrimitive)
 
@@ -291,6 +363,13 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
         ?.takeIf { values -> values.all(::isSafeExceptionType) }
         ?.joinToString(" -> ")
         ?.let(::JsonPrimitive)
+}
+
+internal fun sanitizeProtocolPath(value: String): String? {
+    if (value.length !in 1..MAX_PROTOCOL_PATH_LENGTH) return null
+    val segments = value.split('.')
+    if (segments.any { it.lowercase() !in SAFE_PROTOCOL_PATH_SEGMENTS }) return null
+    return segments.joinToString(".") { it.lowercase() }
 }
 
 internal fun extractSafeLogFields(message: String): Map<DiagnosticField, DiagnosticValue> = buildMap {
@@ -368,14 +447,22 @@ private fun sanitizePath(value: String): String? {
     var previousSegment: String? = null
     val sanitizedSegments = path.split('/').mapIndexed { index, segment ->
         if (index == 0 || segment.isEmpty()) return@mapIndexed segment
-        val lower = segment.lowercase()
+        val routeSegment = segment.substringBefore(':')
+        val actionSegment = segment.substringAfter(':', missingDelimiterValue = "")
+        val lower = routeSegment.lowercase()
         val safeSegment = when {
-            lower in SAFE_PATH_SEGMENTS -> segment
-            previousSegment == "models" || previousSegment == "model" -> segment.takeIf(::isSafeModelId) ?: "[redacted]"
+            lower in SAFE_PATH_SEGMENTS -> routeSegment
+            previousSegment == "models" || previousSegment == "model" ->
+                routeSegment.takeIf(::isSafeModelId) ?: "[redacted]"
             else -> "[redacted]"
         }
         previousSegment = lower.takeIf { it in SAFE_PATH_SEGMENTS }
-        safeSegment
+        if (':' !in segment) {
+            safeSegment
+        } else {
+            val safeAction = actionSegment.takeIf { it.lowercase() in SAFE_PATH_ACTIONS }
+            "$safeSegment:${safeAction ?: "[redacted]"}"
+        }
     }
     return sanitizedSegments.joinToString("/")
 }
@@ -391,6 +478,8 @@ private fun isSafeEnum(field: DiagnosticField, value: String): Boolean {
         -> value.lowercase() in SAFE_TEXT_LOG_STATES
         DiagnosticField.REASON -> value.lowercase() in SAFE_ENUM_REASONS
         DiagnosticField.SOURCE -> value.lowercase() in SAFE_ENUM_SOURCES
+        DiagnosticField.PROVIDER -> value.lowercase() in SAFE_ENUM_PROVIDERS
+        DiagnosticField.PROVIDER_STATUS -> value in SAFE_PROVIDER_STATUSES
         else -> false
     }
 }
@@ -520,6 +609,23 @@ internal class DiagnosticLogWriter(
         val json = Json.parseToJsonElement(line) as? JsonObject ?: return@runCatching null
         val sequence = json["sequence"]?.let { (it as? JsonPrimitive)?.content?.toLongOrNull() }
             ?: return@runCatching null
+        if (json["event"]?.let { (it as? JsonPrimitive)?.content } == "text_log") {
+            val fields = json["fields"] as? JsonObject ?: return@runCatching null
+            if (fields.keys.none { it !in EMPTY_TEXT_LOG_FIELD_NAMES }) return@runCatching null
+        }
+        if (json["event"]?.let { (it as? JsonPrimitive)?.content } == "generation_stage") {
+            val fields = json["fields"] as? JsonObject ?: return@runCatching null
+            val stage = fields["stage"]?.let { (it as? JsonPrimitive)?.content }
+            if (stage !in EXPORTED_GENERATION_STAGES) return@runCatching null
+        }
+        if (json["event"]?.let { (it as? JsonPrimitive)?.content } == "http_request") {
+            val fields = json["fields"] as? JsonObject ?: return@runCatching null
+            val host = fields["host"]?.let { (it as? JsonPrimitive)?.content }
+            val path = fields["path"]?.let { (it as? JsonPrimitive)?.content }
+            if ((host != null && isFaviconHost(host)) || (path != null && isFaviconPath(path))) {
+                return@runCatching null
+            }
+        }
         sequence to line
     }.getOrNull()
 
@@ -539,6 +645,13 @@ internal class DiagnosticLogWriter(
 
 }
 
+private val EMPTY_TEXT_LOG_FIELD_NAMES = setOf("tag", "message_length")
+private val EXPORTED_GENERATION_STAGES = setOf(
+    "generation_summary", "model_request_prepared", "provider_first_chunk_consumed",
+    "provider_text_consumed", "provider_stream_collected", "final_text_event_emitted",
+    "tts_first_audio", "asr_final",
+)
+
 private const val DIAGNOSTIC_FILE_MAX_BYTES = 1024L * 1024L
 private const val MAX_ENUM_LENGTH = 64
 private const val MAX_MODEL_ID_LENGTH = 128
@@ -548,6 +661,10 @@ private const val MAX_EXCEPTION_TYPES = 8
 private const val MAX_PATH_LENGTH = 512
 private const val MAX_INPUT_PATH_LENGTH = 4096
 private const val MAX_TEXT_SCAN_LENGTH = 4096
+private const val MAX_PROTOCOL_PATH_LENGTH = 192
+private const val MAX_STRUCTURED_DIAGNOSTIC_COUNT = 10_000L
+private const val MAX_FIRST_TOKEN_MILLIS = 86_400_000L
+private val UNKNOWN_SCHEMA_KEY_PATTERN = Regex("[A-Za-z0-9_${'$'}]{1,32}")
 private val SAFE_ENUM_PATTERN = Regex("[A-Za-z][A-Za-z0-9_.:-]{0,63}")
 private val SAFE_LOG_FIELD_PATTERN = Regex("(?i)([a-z][a-z0-9_]*)=([A-Za-z0-9_.:+/-]{1,128})")
 private val HOST_PATTERN = Regex("[A-Za-z0-9.-]+")
@@ -566,6 +683,23 @@ private val SAFE_PATH_SEGMENTS = setOf(
     "translations", "images", "generations", "edits", "moderations", "files", "uploads",
     "search", "rerank", "usage", "quota", "tokens", "oauth", "callback", "webhook",
 )
+private val SAFE_PATH_ACTIONS = setOf(
+    "generatecontent", "streamgeneratecontent", "counttokens", "fetchavailablemodels",
+    "generateimage", "embedcontent", "batchembedcontents",
+)
+private val SAFE_PROTOCOL_PATH_SEGMENTS = setOf(
+    "request", "tools", "function_declarations", "parameters", "properties", "required",
+    "type", "format", "enum", "items", "any_of", "one_of", "nullable", "description",
+    "min_items", "max_items", "min_length", "max_length", "minimum", "maximum", "*",
+)
+private val SAFE_PROVIDER_STATUSES = setOf(
+    "INVALID_ARGUMENT", "FAILED_PRECONDITION", "PERMISSION_DENIED", "UNAUTHENTICATED",
+    "RESOURCE_EXHAUSTED", "NOT_FOUND", "ALREADY_EXISTS", "ABORTED", "OUT_OF_RANGE",
+    "UNAVAILABLE", "DATA_LOSS", "INTERNAL", "UNKNOWN", "CANCELLED", "DEADLINE_EXCEEDED",
+)
+private val SAFE_ENUM_PROVIDERS = setOf(
+    "google", "gemini_oauth", "claude", "openai_chat_completions", "openai_responses",
+)
 private val SAFE_TEXT_LOG_STAGES = setOf(
     "request_started", "request_completed", "request_failed", "provider_started", "provider_failed",
     "stream_open", "stream_closed", "response_received", "response_parsed", "generation_started",
@@ -577,8 +711,10 @@ private val SAFE_TEXT_LOG_STAGES = setOf(
     "recognition_failed", "user_message", "assistant_message", "armed", "rearmed", "cold_start",
     "activity", "network", "response", "tool_execution", "database", "persistence",
     "foreground_service", "startforegroundservice", "startforeground",
+    "screenshot", "vision",
 )
 private val SAFE_ENUM_STAGES = SAFE_TEXT_LOG_STAGES + setOf(
+    "generation_summary", "sentinel_tool_call", "screenshot", "vision",
     "step_started", "output_transforms_started", "text_before_transforms", "text_after_transforms",
     "text_after_visual_transforms", "visual_transforms_finished", "text_event_emitted",
     "generation_finish_transforms_started", "generation_finish_transforms_finished", "final_text_event_emitted",
@@ -621,13 +757,13 @@ private val SAFE_TEXT_LOG_REASONS = setOf(
 )
 private val SAFE_TEXT_LOG_SOURCES = setOf(
     "cold_start", "user_activity", "user_message", "assistant_message", "alarm", "manual",
-    "read_only_test", "in_process", "service", "chat", "voice_call", "camera", "screen",
+    "read_only_test", "in_process", "service", "chat", "normal", "voicecall", "voice_call", "camera", "screen",
     "camera_preview", "screen_capture", "ocr", "provider", "http", "heartbeat", "sentinel",
     "compression", "system", "client_privacy_policy", "unknown",
 )
 private val SAFE_TEXT_LOG_TAGS = setOf(
-    "ChatService", "CompressionDiagnostics", "FilesManager", "GenerationHandler", "UsageLock",
-    "VoiceCallFlow", "VoiceCallRequest", "VoiceCallText",
+    "AIRequest", "ChatService", "CompressionDiagnostics", "FilesManager", "GenerationHandler",
+    "Heartbeat", "Sentinel", "UsageLock", "VoiceCallFlow", "VoiceCallRequest", "VoiceCallText",
 )
 private val SAFE_ENUM_REASONS = SAFE_TEXT_LOG_REASONS + setOf(
     "access_denied", "api_error", "auth_error", "authentication_error", "bad_request",
@@ -643,5 +779,6 @@ private val SAFE_ENUM_REASONS = SAFE_TEXT_LOG_REASONS + setOf(
     "unauthorized", "unknown_model", "unavailable", "unsupported_parameter",
 )
 private val SAFE_ENUM_SOURCES = SAFE_TEXT_LOG_SOURCES + setOf(
-    "uncaught", "claude", "google", "openai_chat_completions", "openai_responses",
+    "normal", "voicecall", "uncaught", "claude", "google", "gemini_oauth",
+    "openai_chat_completions", "openai_responses",
 )

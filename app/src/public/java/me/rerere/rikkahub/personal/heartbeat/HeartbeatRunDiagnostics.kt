@@ -25,6 +25,9 @@ data class HeartbeatRunDiagnostics(
     }
 }
 
+internal fun HeartbeatRunDiagnostics.clearPendingRetryAfterUserActivity(): HeartbeatRunDiagnostics =
+    copy(nextRetryAtMillis = null)
+
 enum class HeartbeatRunImpact {
     NEUTRAL,
     SUCCESS,

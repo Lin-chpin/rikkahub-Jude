@@ -1,11 +1,12 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <resources>
-  <string name="about_page_github">Github</string>
-  <string name="about_page_license">License</string>
+  <string name="about_page_github">GitHub</string>
+  <string name="about_page_feedback">Report an issue</string>
+  <string name="about_page_feedback_description">For app error reports, visit the group on the author’s Xiaohongshu profile.</string>
   <string name="about_page_system">System</string>
   <string name="about_page_title">About</string>
   <string name="about_page_version">Version</string>
-  <string name="about_page_website">Website</string>
+  <string name="about_page_website">Author’s Xiaohongshu</string>
   <string name="add">Add</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">Speech Recognition</string>
@@ -1234,11 +1235,11 @@
   <string name="skills_page_empty_hint">Tap the + button at the bottom right to add a Skill</string>
   <string name="skills_page_empty_title">No Skills</string>
   <string name="skills_page_import_confirm">Import</string>
-  <string name="skills_page_import_description">Enter a GitHub repository URL or choose a local SKILL.md file.</string>
+  <string name="skills_page_import_description">Enter a GitHub repository URL or choose a local Markdown file with Skill metadata.</string>
   <string name="skills_page_import_failed">Import failed: %s</string>
-  <string name="skills_page_import_file">Choose SKILL.md file</string>
+  <string name="skills_page_import_file">Choose Skill Markdown file</string>
   <string name="skills_page_import_file_exists">A skill with this name already exists. It was not overwritten.</string>
-  <string name="skills_page_import_file_invalid">Choose a SKILL.md file with valid name and description fields in its frontmatter.</string>
+  <string name="skills_page_import_file_invalid">Choose a Markdown file with valid name and description fields in its frontmatter.</string>
   <string name="skills_page_import_file_read_failed">Could not read the selected file.</string>
   <string name="skills_page_import_file_save_failed">Could not save the skill.</string>
   <string name="skills_page_import_from_github">Import from GitHub</string>

@@ -46,8 +46,10 @@ import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.safeProviderIdentifier
+import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
 import me.rerere.common.http.privateRequestFailure
@@ -64,6 +66,7 @@ import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 internal class GeminiOAuthProvider(
@@ -190,7 +193,7 @@ internal class GeminiOAuthProvider(
         messages = messages,
         params = params,
         safetyCategories = CODE_ASSIST_SAFETY_CATEGORIES,
-        sanitizeGeminiToolSchemas = false,
+        sanitizeGeminiToolSchemas = true,
         officialGoogleEndpoint = true,
     ).withAntigravitySessionId(projectId, params.sessionId)
 
@@ -299,8 +302,11 @@ internal class GeminiOAuthProvider(
         params: TextGenerationParams,
         flowScope: ProducerScope<MessageChunk>,
     ): StreamAttempt = suspendCancellableCoroutine { continuation ->
-        fun resumeOnce(result: StreamAttempt) {
-            if (continuation.isActive) continuation.resume(result)
+        val terminal = AtomicBoolean(false)
+        fun resumeOnce(result: StreamAttempt): Boolean {
+            if (!continuation.isActive || !terminal.compareAndSet(false, true)) return false
+            continuation.resume(result)
+            return true
         }
 
         val request = Request.Builder()
@@ -322,18 +328,23 @@ internal class GeminiOAuthProvider(
                     val payload = json.parseToJsonElement(data).jsonObject
                     val error = payload["error"]?.jsonObject
                     if (error != null) {
-                        val status = error["code"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-                        val code = error["status"]?.jsonPrimitive?.contentOrNull
-                        resumeOnce(
+                        val parsed = payload.parseErrorDetail()
+                        val failure = HttpException(
+                            "Google Cloud Code Assist rejected the request",
+                            statusCode = parsed.statusCode,
+                            providerCode = parsed.providerCode,
+                            providerType = parsed.providerType,
+                            providerStatus = parsed.providerStatus,
+                            violationCount = parsed.violationCount,
+                            protocolPath = parsed.protocolPath,
+                            unknownSchemaKey = parsed.unknownSchemaKey,
+                        )
+                        if (resumeOnce(
                             StreamAttempt(
                                 success = false,
-                                failure = HttpException(
-                                    "Google Cloud Code Assist rejected the request",
-                                    statusCode = status,
-                                    providerCode = code?.safeProviderIdentifier(),
-                                ),
+                                failure = failure,
                             )
-                        )
+                        )) failure.recordProviderFailure("gemini_oauth", params)
                         eventSource.cancel()
                         return
                     }
@@ -341,15 +352,16 @@ internal class GeminiOAuthProvider(
                     val blockReason = response["promptFeedback"]?.jsonObject
                         ?.get("blockReason")?.jsonPrimitive?.contentOrNull
                     if (blockReason != null) {
-                        resumeOnce(
+                        val failure = HttpException(
+                            "Google blocked the request",
+                            providerCode = blockReason.safeProviderIdentifier(),
+                        )
+                        if (resumeOnce(
                             StreamAttempt(
                                 success = false,
-                                failure = HttpException(
-                                    "Google blocked the request",
-                                    providerCode = blockReason.safeProviderIdentifier(),
-                                ),
+                                failure = failure,
                             )
-                        )
+                        )) failure.recordProviderFailure("gemini_oauth", params)
                         eventSource.cancel()
                         return
                     }
@@ -357,15 +369,16 @@ internal class GeminiOAuthProvider(
                         ?: return
                     flowScope.trySendBlocking(chunk).getOrThrow()
                 } catch (error: Exception) {
-                    resumeOnce(
+                    val failure = ProviderResponseParseException(
+                        "Google subscription response could not be parsed",
+                        error,
+                    )
+                    if (resumeOnce(
                         StreamAttempt(
                             success = false,
-                            failure = ProviderResponseParseException(
-                                "Google subscription response could not be parsed",
-                                error,
-                            ),
+                            failure = failure,
                         )
-                    )
+                    )) failure.recordProviderFailure("gemini_oauth", params)
                     eventSource.cancel()
                 }
             }
@@ -373,39 +386,23 @@ internal class GeminiOAuthProvider(
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 val status = response?.code
                 if (status == 401) flowScope.launch { tokenProvider.markUnauthorized(accessToken) }
-                val failure = if (params.suppressContentLogs) {
-                    privateRequestFailure(t, status, response)
-                } else if (response != null && !response.isSuccessful) {
-                    val rawBody = runCatching { response.body.string() }.getOrNull().orEmpty()
-                    val parsed = rawBody.takeIf(String::isNotBlank)?.let {
-                        runCatching { json.parseToJsonElement(it).parseErrorDetail() }.getOrNull()
-                    }
-                    val detailSummary = summarizeUpstreamErrorBody(rawBody)
-                    val httpFailure = HttpException(
-                        message = parsed?.message ?: "Google Cloud Code Assist request failed",
-                        statusCode = status,
-                        cause = parsed?.cause ?: t,
-                        providerCode = parsed?.providerCode,
-                        providerType = parsed?.providerType,
-                    )
-                    Log.w(
-                        TAG,
-                        "Gemini OAuth stream request failed: ${httpFailure.safeFailureDiagnostic()}" +
-                            (detailSummary?.let { " upstream=$it" } ?: ""),
-                    )
-                    httpFailure
+                val diagnosticFailure = response?.takeIf { !it.isSuccessful }
+                    ?.toHttpException(t, readFromPeekBody = true)
+                val failure = if (params.suppressContentLogs && response != null) {
+                    privateRequestFailure(t, response.code, response)
                 } else {
-                    val otherFailure = t ?: IOException("Google Cloud Code Assist stream failed")
-                    Log.w(TAG, "Gemini OAuth stream request failed: ${otherFailure.safeFailureDiagnostic()}")
-                    otherFailure
+                    diagnosticFailure ?: t ?: IOException("Google Cloud Code Assist stream failed")
                 }
                 response?.close()
-                resumeOnce(
+                if (resumeOnce(
                     StreamAttempt(
                         success = false,
                         failure = failure,
                     )
-                )
+                )) {
+                    (diagnosticFailure ?: failure).recordProviderFailure("gemini_oauth", params)
+                    Log.w(TAG, "Gemini OAuth stream request failed: ${(diagnosticFailure ?: failure).safeFailureDiagnostic()}")
+                }
             }
 
             override fun onClosed(eventSource: EventSource) {
@@ -458,19 +455,6 @@ internal class GeminiOAuthProvider(
         val success: Boolean,
         val failure: Throwable?,
     )
-
-    private fun summarizeUpstreamErrorBody(rawBody: String): String? {
-        if (rawBody.isBlank()) return null
-        val parsed = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
-        val errorObj = parsed?.get("error") as? JsonObject ?: parsed
-        val statusText = errorObj?.get("status")?.let { (it as? JsonPrimitive)?.contentOrNull }
-        val messageText = errorObj?.get("message")?.let { (it as? JsonPrimitive)?.contentOrNull }
-        val combined = listOfNotNull(statusText, messageText).joinToString(": ")
-            .ifBlank { rawBody }
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        return combined.take(400).takeIf(String::isNotBlank)
-    }
 
     private companion object {
         private const val TAG = "GeminiOAuthProvider"

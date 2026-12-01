@@ -1,6 +1,7 @@
 package me.rerere.ai.util
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -9,6 +10,9 @@ import me.rerere.common.android.DiagnosticEventKind
 import me.rerere.common.android.DiagnosticField
 import me.rerere.common.android.DiagnosticLogStore
 import me.rerere.common.android.DiagnosticValue
+import me.rerere.ai.provider.ProviderRequestDiagnosticContext
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.common.http.privateFailureDiagnosticDetail
 import okhttp3.Response
 
 class HttpException(
@@ -17,6 +21,10 @@ class HttpException(
     cause: Throwable? = null,
     val providerCode: String? = null,
     val providerType: String? = null,
+    val providerStatus: String? = null,
+    val violationCount: Long? = null,
+    val protocolPath: String? = null,
+    val unknownSchemaKey: String? = null,
 ) : RuntimeException(message, cause)
 
 class ProviderResponseParseException(
@@ -34,6 +42,10 @@ internal fun Throwable?.withHttpStatus(response: Response?): Throwable? =
             cause = this,
             providerCode = parsed?.providerCode?.safeProviderIdentifier(),
             providerType = parsed?.providerType?.safeProviderIdentifier(),
+            providerStatus = parsed?.providerStatus,
+            violationCount = parsed?.violationCount,
+            protocolPath = parsed?.protocolPath,
+            unknownSchemaKey = parsed?.unknownSchemaKey,
         )
     } else this
 
@@ -47,23 +59,39 @@ private fun Throwable?.findHttpException(): HttpException? {
     return null
 }
 
-fun JsonElement.parseErrorDetail(): HttpException {
+fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null): HttpException {
     val errorObject = (this as? JsonObject)?.get("error") as? JsonObject ?: this as? JsonObject
     val code = errorObject?.get("code")?.textOrNull()?.safeProviderIdentifier()
+    val hasGoogleErrorShape = errorObject?.get("status")?.textOrNull()?.uppercase() in GOOGLE_RPC_STATUSES ||
+        (errorObject?.get("details") as? JsonArray)?.any { detail ->
+            (detail as? JsonObject)?.get("@type")?.textOrNull()?.startsWith("type.googleapis.com/google.rpc.") == true
+        } == true
+    val googleHttpStatus = errorObject?.get("code")?.textOrNull()?.toIntOrNull()
+        ?.takeIf { hasGoogleErrorShape && it in 100..599 }
+    val statusCode = httpStatusCode?.takeIf { it in 100..599 } ?: googleHttpStatus
+    val badRequest = if (statusCode == 400) errorObject?.googleBadRequestDetails() else null
     return HttpException(
         message = "Provider reported an error",
+        statusCode = statusCode,
         providerCode = code,
         providerType = errorObject?.get("type")?.textOrNull()?.safeProviderIdentifier(),
+        providerStatus = errorObject?.get("status")?.textOrNull()
+            ?.safeProviderIdentifier()?.uppercase(),
+        violationCount = badRequest?.violationCount,
+        protocolPath = badRequest?.protocolPath,
+        unknownSchemaKey = badRequest?.unknownSchemaKey,
     )
 }
 
-fun Response.toHttpException(cause: Throwable? = null): HttpException {
-    val parsed = runCatching { body?.string().orEmpty() }
+fun Response.toHttpException(cause: Throwable? = null, readFromPeekBody: Boolean = false): HttpException {
+    val parsed = runCatching {
+        if (readFromPeekBody) peekBody(MAX_PROVIDER_ERROR_BODY_BYTES).string() else body?.string().orEmpty()
+    }
         .mapCatching { body ->
             if (body.isBlank()) {
                 HttpException("HTTP $code ${message.ifBlank { "request failed" }}")
             } else {
-                Json.parseToJsonElement(body).parseErrorDetail()
+                Json.parseToJsonElement(body).parseErrorDetail(code)
             }
         }
         .getOrElse { error ->
@@ -81,6 +109,10 @@ fun Response.toHttpException(cause: Throwable? = null): HttpException {
         cause = parsed.cause ?: cause,
         providerCode = parsed.providerCode,
         providerType = parsed.providerType,
+        providerStatus = parsed.providerStatus,
+        violationCount = parsed.violationCount,
+        protocolPath = parsed.protocolPath,
+        unknownSchemaKey = parsed.unknownSchemaKey,
     ).also { wrapped ->
         if (parsed.cause != null && cause != null && parsed.cause !== cause) {
             wrapped.addSuppressed(cause)
@@ -88,9 +120,14 @@ fun Response.toHttpException(cause: Throwable? = null): HttpException {
     }
 }
 
-private fun JsonElement.textOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+private fun JsonElement?.textOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
 
 private val providerIdentifierPattern = Regex("[A-Za-z0-9_.-]{1,64}")
+private val GOOGLE_RPC_STATUSES = setOf(
+    "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS",
+    "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE",
+    "UNAUTHENTICATED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNIMPLEMENTED",
+)
 private val knownSafeProviderIdentifiers = setOf(
     "access_denied", "api_error", "auth_error", "authentication_error", "bad_request", "billing_hard_limit_reached",
     "blocklist", "configuration", "content_policy_violation", "context_length_exceeded", "deadline_exceeded",
@@ -124,6 +161,8 @@ fun Throwable.safeFailureDiagnostic(): String {
                     current.statusCode?.let { "http=$it" },
                     current.providerCode?.safeProviderIdentifier()?.let { "provider_code=$it" },
                     current.providerType?.safeProviderIdentifier()?.let { "provider_type=$it" },
+                    current.providerStatus?.safeProviderIdentifier()?.uppercase()
+                        ?.let { "provider_status=$it" },
                 ).joinToString(" ").ifBlank { null }
                 is ProviderResponseParseException -> current.safeContext?.takeIf(safeResponseContextPattern::matches)
                 else -> null
@@ -136,21 +175,135 @@ fun Throwable.safeFailureDiagnostic(): String {
 }
 
 /** Mirrors only the already-safe failure summary into the private diagnostic store. */
-fun Throwable.recordProviderFailure(source: String, modelId: String? = null) {
-    val diagnostic = safeFailureDiagnostic()
-    val httpException = findHttpException()
-    val reason = SAFE_PROVIDER_DETAIL_PATTERN.find(diagnostic)?.groupValues?.get(1)
+fun Throwable.recordProviderFailure(
+    provider: String,
+    modelId: String? = null,
+    requestContext: ProviderRequestDiagnosticContext? = null,
+) {
+    DiagnosticLogStore.record(
+        DiagnosticEventKind.PROVIDER_FAILURE,
+        providerFailureDiagnosticFields(provider, modelId, requestContext),
+    )
+}
+
+internal fun Throwable.providerFailureDiagnosticFields(
+    provider: String,
+    modelId: String? = null,
+    requestContext: ProviderRequestDiagnosticContext? = null,
+): Map<DiagnosticField, DiagnosticValue> {
+    val failure = this
+    val diagnostic = failure.safeFailureDiagnostic()
+    val httpException = failure.findHttpException()
+    val privateDiagnostic = privateFailureDiagnosticDetail(failure).orEmpty()
+    val privateStatus = SAFE_PRIVATE_PROVIDER_STATUS_PATTERN.find(privateDiagnostic)?.groupValues?.get(1)
+    val reason = httpException?.providerStatus?.lowercase()
+        ?: SAFE_PROVIDER_DETAIL_PATTERN.find(diagnostic)?.groupValues?.get(1)
+        ?: privateStatus?.lowercase()
         ?: "request_failed"
     val fields = buildMap {
-        put(DiagnosticField.SOURCE, DiagnosticValue.EnumValue(source))
+        requestContext?.source?.let { put(DiagnosticField.SOURCE, DiagnosticValue.EnumValue(it)) }
+        put(DiagnosticField.PROVIDER, DiagnosticValue.EnumValue(provider))
         put(DiagnosticField.REASON, DiagnosticValue.EnumValue(reason))
         httpException?.statusCode?.let {
             put(DiagnosticField.STATUS_CODE, DiagnosticValue.NumberValue(it.toLong()))
         }
+        privateFailureStatusCodeOrHttp(failure)?.let {
+            if (httpException?.statusCode == null) {
+                put(DiagnosticField.STATUS_CODE, DiagnosticValue.NumberValue(it.toLong()))
+            }
+        }
+        httpException?.providerStatus?.let {
+            put(DiagnosticField.PROVIDER_STATUS, DiagnosticValue.EnumValue(it))
+        } ?: privateStatus?.let {
+            put(DiagnosticField.PROVIDER_STATUS, DiagnosticValue.EnumValue(it))
+        }
+        httpException?.takeIf { it.statusCode == 400 }?.let { badRequest ->
+            badRequest.violationCount?.let {
+                put(DiagnosticField.VIOLATION_COUNT, DiagnosticValue.NumberValue(it))
+            }
+            badRequest.protocolPath?.let {
+                put(DiagnosticField.PROTOCOL_PATH, DiagnosticValue.ProtocolPathValue(it))
+            }
+            badRequest.unknownSchemaKey?.let {
+                put(DiagnosticField.UNKNOWN_SCHEMA_KEY, DiagnosticValue.SchemaKeyValue(it))
+            }
+        }
         modelId?.let { put(DiagnosticField.MODEL_ID, DiagnosticValue.ModelIdValue(it)) }
-        put(DiagnosticField.EXCEPTION_TYPES, DiagnosticLogStore.exceptionTypes(this@recordProviderFailure))
+        requestContext?.let {
+            put(DiagnosticField.TOOL_COUNT, DiagnosticValue.NumberValue(it.toolCount.toLong()))
+            put(DiagnosticField.MCP_TOOL_COUNT, DiagnosticValue.NumberValue(it.mcpToolCount.toLong()))
+        }
+        put(DiagnosticField.EXCEPTION_TYPES, DiagnosticLogStore.exceptionTypes(failure))
     }
-    DiagnosticLogStore.record(DiagnosticEventKind.PROVIDER_FAILURE, fields)
+    return fields
 }
 
+fun Throwable.recordProviderFailure(provider: String, params: TextGenerationParams) =
+    recordProviderFailure(provider, params.model.id.toString(), params.diagnosticContext)
+
+private fun JsonObject.googleBadRequestDetails(): GoogleBadRequestDiagnostics? {
+    val details = get("details") as? JsonArray ?: return null
+    val badRequest = details.filterIsInstance<JsonObject>().firstOrNull { detail ->
+        detail["@type"].textOrNull()?.endsWith("google.rpc.BadRequest", ignoreCase = true) == true
+    } ?: return null
+    val violations = (badRequest["fieldViolations"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+    if (violations.isEmpty()) return null
+    val firstPath = violations.firstNotNullOfOrNull { violation ->
+        violation["field"].textOrNull()?.let(::normalizeGoogleProtocolPath)
+    }
+    val unknownName = violations.firstNotNullOfOrNull { violation ->
+        violation["description"].textOrNull()
+            ?.let(UNKNOWN_SCHEMA_NAME_PATTERN::find)
+            ?.groupValues?.getOrNull(1)
+    }
+    return GoogleBadRequestDiagnostics(
+        violationCount = violations.size.toLong(),
+        protocolPath = firstPath,
+        unknownSchemaKey = unknownName,
+    )
+}
+
+internal fun normalizeGoogleProtocolPath(value: String): String? {
+    if (value.length !in 1..MAX_GOOGLE_FIELD_PATH_LENGTH) return null
+    val indexedPath = value.replace(INDEXED_PATH_SEGMENT, "")
+    var afterProperties = false
+    val normalized = indexedPath.split('.').filter(String::isNotBlank).map { segment ->
+        if (afterProperties) {
+            afterProperties = false
+            return@map "*"
+        }
+        val compact = segment.filter(Char::isLetterOrDigit).lowercase()
+        val protocolSegment = when (compact) {
+            "functiondeclarations" -> "function_declarations"
+            "anyof" -> "any_of"
+            "oneof" -> "one_of"
+            "minitems" -> "min_items"
+            "maxitems" -> "max_items"
+            "minlength" -> "min_length"
+            "maxlength" -> "max_length"
+            "request", "tools", "parameters", "properties", "required", "type", "format", "enum",
+            "items", "nullable", "description", "minimum", "maximum" -> compact
+            else -> "*"
+        }
+        afterProperties = protocolSegment == "properties"
+        protocolSegment
+    }
+    return normalized.takeIf { it.isNotEmpty() }?.joinToString(".")
+}
+
+private fun privateFailureStatusCodeOrHttp(error: Throwable): Int? =
+    Regex("http_status=([0-9]{3})").find(privateFailureDiagnosticDetail(error).orEmpty())
+        ?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 100..599 }
+
+private data class GoogleBadRequestDiagnostics(
+    val violationCount: Long,
+    val protocolPath: String?,
+    val unknownSchemaKey: String?,
+)
+
 private val SAFE_PROVIDER_DETAIL_PATTERN = Regex("provider_(?:code|type)=([A-Za-z0-9_.-]{1,64})")
+private val SAFE_PRIVATE_PROVIDER_STATUS_PATTERN = Regex("provider_status=([A-Z_]{1,64})")
+private val UNKNOWN_SCHEMA_NAME_PATTERN = Regex("(?i)\\bunknown name\\s*[:=]?\\s*[`'\"]?([A-Za-z0-9_${'$'}]{1,32})(?![-A-Za-z0-9_${'$'}.])")
+private val INDEXED_PATH_SEGMENT = Regex("\\[[0-9]{1,6}]")
+private const val MAX_GOOGLE_FIELD_PATH_LENGTH = 512
+private const val MAX_PROVIDER_ERROR_BODY_BYTES = 64L * 1024L

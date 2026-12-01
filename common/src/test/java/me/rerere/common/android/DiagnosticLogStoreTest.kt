@@ -5,6 +5,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -193,5 +195,285 @@ class DiagnosticLogStoreTest {
         }
 
         assertEquals(stages, retainedStages)
+    }
+
+    @Test
+    fun textLogDropsOnlyTagAndLengthShells() {
+        assertNull(createTextLogRecord("AIRequest", "conversation=private-id event=start"))
+
+        val structured = createTextLogRecord("CompressionDiagnostics", "count=3 stage=completed")
+
+        assertNotNull(structured)
+        assertEquals(
+            setOf(DiagnosticField.TAG, DiagnosticField.MESSAGE_LENGTH, DiagnosticField.COUNT, DiagnosticField.STAGE),
+            structured?.fields?.keys,
+        )
+    }
+
+    @Test
+    fun textLogWriterOmitsHistoricalEmptyShellsButKeepsStructuredRecords() {
+        val root = Files.createTempDirectory("diagnostic-empty-text-log-test").toFile()
+        val writer = DiagnosticLogWriter(root)
+        try {
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 1,
+                    kind = DiagnosticEventKind.TEXT_LOG,
+                    fields = mapOf(
+                        DiagnosticField.TAG to JsonPrimitive("AIRequest"),
+                        DiagnosticField.MESSAGE_LENGTH to JsonPrimitive(64),
+                    ),
+                ),
+            )
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 2,
+                    kind = DiagnosticEventKind.TEXT_LOG,
+                    fields = mapOf(
+                        DiagnosticField.TAG to JsonPrimitive("Heartbeat"),
+                        DiagnosticField.MESSAGE_LENGTH to JsonPrimitive(80),
+                        DiagnosticField.REASON to JsonPrimitive("request_failed"),
+                    ),
+                ),
+            )
+            writer.flushSync()
+
+            val exported = writer.readEventsJsonl()
+
+            assertFalse(exported.contains("AIRequest"))
+            assertTrue(exported.contains("Heartbeat"))
+            assertTrue(exported.contains("request_failed"))
+            assertEquals(1, exported.trim().lines().size)
+        } finally {
+            writer.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun generationStageExportKeepsOnlySummaryAndKeyMilestones() {
+        val root = Files.createTempDirectory("diagnostic-generation-stage-test").toFile()
+        val writer = DiagnosticLogWriter(root)
+        try {
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 1,
+                    kind = DiagnosticEventKind.GENERATION_STAGE,
+                    fields = mapOf(DiagnosticField.STAGE to JsonPrimitive("text_before_transforms")),
+                ),
+            )
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 2,
+                    kind = DiagnosticEventKind.GENERATION_STAGE,
+                    fields = mapOf(DiagnosticField.STAGE to JsonPrimitive("provider_first_chunk_consumed")),
+                ),
+            )
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 3,
+                    kind = DiagnosticEventKind.GENERATION_STAGE,
+                    fields = mapOf(DiagnosticField.STAGE to JsonPrimitive("generation_summary")),
+                ),
+            )
+            writer.flushSync()
+
+            val exported = writer.readEventsJsonl()
+
+            assertFalse(exported.contains("text_before_transforms"))
+            assertTrue(exported.contains("provider_first_chunk_consumed"))
+            assertTrue(exported.contains("generation_summary"))
+            assertEquals(2, exported.trim().lines().size)
+        } finally {
+            writer.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun providerEndpointActionsArePreservedAndUnknownActionsAreRedacted() {
+        fun sanitizedPath(path: String): String? = sanitizeFields(
+            DiagnosticEventKind.HTTP_REQUEST,
+            mapOf(DiagnosticField.PATH to DiagnosticValue.PathValue(path)),
+        )[DiagnosticField.PATH]?.content
+
+        assertEquals("/v1internal:streamGenerateContent", sanitizedPath("/v1internal:streamGenerateContent"))
+        assertEquals(
+            "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+            sanitizedPath("/v1beta/models/gemini-2.5-flash:streamGenerateContent"),
+        )
+        assertEquals("/v1internal:[redacted]", sanitizedPath("/v1internal:privateAction"))
+        assertEquals("/v1internal:[redacted]", sanitizedPath("/v1internal:streamGenerateContent:private"))
+    }
+
+    @Test
+    fun protocolPathAndUnknownSchemaKeyAcceptOnlyBoundedProtocolShapes() {
+        assertEquals(
+            "request.tools.function_declarations.parameters.properties.*.one_of.type",
+            sanitizeProtocolPath("request.tools.function_declarations.parameters.properties.*.one_of.type"),
+        )
+        assertNull(sanitizeProtocolPath("request.tools.private_customer_name.parameters"))
+
+        val validKey = sanitizeFields(
+            DiagnosticEventKind.PROVIDER_FAILURE,
+            mapOf(DiagnosticField.UNKNOWN_SCHEMA_KEY to DiagnosticValue.SchemaKeyValue("nullable")),
+        )
+        val invalidKey = sanitizeFields(
+            DiagnosticEventKind.PROVIDER_FAILURE,
+            mapOf(DiagnosticField.UNKNOWN_SCHEMA_KEY to DiagnosticValue.SchemaKeyValue("schema-key")),
+        )
+
+        assertEquals("nullable", validKey[DiagnosticField.UNKNOWN_SCHEMA_KEY]?.content)
+        assertFalse(DiagnosticField.UNKNOWN_SCHEMA_KEY in invalidKey)
+    }
+
+    @Test
+    fun faviconRequestsAreFilteredWithoutMatchingSimilarCustomHosts() {
+        assertTrue(isFaviconRequest("favicone.com", "/favicon.ico"))
+        assertTrue(isFaviconRequest("assets.favicone.com", "/icon.png"))
+        assertTrue(isFaviconRequest("www.example.com", "/s2/favicons/123"))
+        assertFalse(isFaviconRequest("api.favicon-proxy.example.com", "/v1/chat/completions"))
+        assertFalse(isFaviconRequest("api.example.com", "/v1/chat/completions"))
+    }
+
+    @Test
+    fun historicalFaviconRequestsAreRemovedFromExport() {
+        val root = Files.createTempDirectory("diagnostic-favicon-export-test").toFile()
+        val writer = DiagnosticLogWriter(root)
+        try {
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 1,
+                    kind = DiagnosticEventKind.HTTP_REQUEST,
+                    fields = mapOf(
+                        DiagnosticField.HOST to JsonPrimitive("favicone.com"),
+                        DiagnosticField.PATH to JsonPrimitive("/favicon.ico"),
+                        DiagnosticField.METHOD to JsonPrimitive("GET"),
+                    ),
+                ),
+            )
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 2,
+                    kind = DiagnosticEventKind.HTTP_REQUEST,
+                    fields = mapOf(
+                        DiagnosticField.HOST to JsonPrimitive("favicone.com"),
+                        DiagnosticField.METHOD to JsonPrimitive("GET"),
+                    ),
+                ),
+            )
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 3,
+                    kind = DiagnosticEventKind.HTTP_REQUEST,
+                    fields = mapOf(
+                        DiagnosticField.PATH to JsonPrimitive("/s2/favicons/123"),
+                        DiagnosticField.METHOD to JsonPrimitive("GET"),
+                    ),
+                ),
+            )
+            writer.append(
+                DiagnosticRecord(
+                    sequence = 0,
+                    timestampMillis = 4,
+                    kind = DiagnosticEventKind.HTTP_REQUEST,
+                    fields = mapOf(
+                        DiagnosticField.HOST to JsonPrimitive("api.example.com"),
+                        DiagnosticField.PATH to JsonPrimitive("/v1/chat/completions"),
+                        DiagnosticField.METHOD to JsonPrimitive("POST"),
+                    ),
+                ),
+            )
+            writer.flushSync()
+
+            val exported = writer.readEventsJsonl()
+
+            assertFalse(exported.contains("favicone.com"))
+            assertFalse(exported.contains("/s2/favicons/123"))
+            assertTrue(exported.contains("api.example.com"))
+            assertEquals(1, exported.trim().lines().size)
+        } finally {
+            writer.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun requestAndProviderFailureEventsKeepCorrelatedAllowlistedFields() {
+        val requestFields = sanitizeFields(
+            DiagnosticEventKind.AI_REQUEST,
+            mapOf(
+                DiagnosticField.STAGE to DiagnosticValue.EnumValue("request_started"),
+                DiagnosticField.RESULT to DiagnosticValue.EnumValue("started"),
+                DiagnosticField.SOURCE to DiagnosticValue.EnumValue("VoiceCall"),
+                DiagnosticField.MODEL_ID to DiagnosticValue.ModelIdValue("123e4567-e89b-12d3-a456-426614174000"),
+                DiagnosticField.TOOL_COUNT to DiagnosticValue.NumberValue(18),
+                DiagnosticField.MCP_TOOL_COUNT to DiagnosticValue.NumberValue(18),
+            ),
+        )
+        val failureFields = sanitizeFields(
+            DiagnosticEventKind.PROVIDER_FAILURE,
+            mapOf(
+                DiagnosticField.SOURCE to DiagnosticValue.EnumValue("Heartbeat"),
+                DiagnosticField.PROVIDER to DiagnosticValue.EnumValue("gemini_oauth"),
+                DiagnosticField.PROVIDER_STATUS to DiagnosticValue.EnumValue("INVALID_ARGUMENT"),
+                DiagnosticField.STATUS_CODE to DiagnosticValue.NumberValue(400),
+                DiagnosticField.MODEL_ID to DiagnosticValue.ModelIdValue("123e4567-e89b-12d3-a456-426614174000"),
+                DiagnosticField.TOOL_COUNT to DiagnosticValue.NumberValue(18),
+                DiagnosticField.MCP_TOOL_COUNT to DiagnosticValue.NumberValue(18),
+                DiagnosticField.VIOLATION_COUNT to DiagnosticValue.NumberValue(2),
+                DiagnosticField.PROTOCOL_PATH to DiagnosticValue.ProtocolPathValue(
+                    "request.tools.function_declarations.parameters.properties.*.one_of.type",
+                ),
+                DiagnosticField.UNKNOWN_SCHEMA_KEY to DiagnosticValue.SchemaKeyValue("nullable"),
+            ),
+        )
+
+        assertEquals("VoiceCall", requestFields[DiagnosticField.SOURCE]?.content)
+        assertEquals(18L, requestFields[DiagnosticField.MCP_TOOL_COUNT]?.content?.toLong())
+        assertEquals("Heartbeat", failureFields[DiagnosticField.SOURCE]?.content)
+        assertEquals("INVALID_ARGUMENT", failureFields[DiagnosticField.PROVIDER_STATUS]?.content)
+        assertEquals(2L, failureFields[DiagnosticField.VIOLATION_COUNT]?.content?.toLong())
+        assertEquals("nullable", failureFields[DiagnosticField.UNKNOWN_SCHEMA_KEY]?.content)
+
+        val sentinelFields = sanitizeFields(
+            DiagnosticEventKind.SENTINEL,
+            mapOf(
+                DiagnosticField.STAGE to DiagnosticValue.EnumValue("sentinel_tool_call"),
+                DiagnosticField.STATE to DiagnosticValue.EnumValue("running"),
+                DiagnosticField.SOURCE to DiagnosticValue.EnumValue("heartbeat"),
+            ),
+        )
+        assertEquals("sentinel_tool_call", sentinelFields[DiagnosticField.STAGE]?.content)
+        assertEquals("running", sentinelFields[DiagnosticField.STATE]?.content)
+    }
+
+    @Test
+    fun generationSummaryKeepsRequestTimingAndResult() {
+        val fields = sanitizeFields(
+            DiagnosticEventKind.GENERATION_STAGE,
+            mapOf(
+                DiagnosticField.STAGE to DiagnosticValue.EnumValue("generation_summary"),
+                DiagnosticField.SOURCE to DiagnosticValue.EnumValue("Normal"),
+                DiagnosticField.MODEL_ID to DiagnosticValue.ModelIdValue("123e4567-e89b-12d3-a456-426614174000"),
+                DiagnosticField.DURATION_MS to DiagnosticValue.NumberValue(1_400),
+                DiagnosticField.FIRST_TOKEN_MS to DiagnosticValue.NumberValue(320),
+                DiagnosticField.RESULT to DiagnosticValue.EnumValue("failure"),
+            ),
+        )
+
+        assertEquals("generation_summary", fields[DiagnosticField.STAGE]?.content)
+        assertEquals("Normal", fields[DiagnosticField.SOURCE]?.content)
+        assertEquals(1_400L, fields[DiagnosticField.DURATION_MS]?.content?.toLong())
+        assertEquals(320L, fields[DiagnosticField.FIRST_TOKEN_MS]?.content?.toLong())
+        assertEquals("failure", fields[DiagnosticField.RESULT]?.content)
     }
 }

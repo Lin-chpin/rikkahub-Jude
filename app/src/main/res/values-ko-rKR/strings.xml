@@ -1,11 +1,12 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <resources>
-  <string name="about_page_github">Github</string>
-  <string name="about_page_license">라이선스</string>
+  <string name="about_page_github">GitHub</string>
+  <string name="about_page_feedback">오류 신고</string>
+  <string name="about_page_feedback_description">앱 오류는 작성자의 샤오홍슈 프로필 페이지에 있는 그룹에서 제보해 주세요.</string>
   <string name="about_page_system">시스템</string>
   <string name="about_page_title">정보</string>
   <string name="about_page_version">버전</string>
-  <string name="about_page_website">웹사이트</string>
+  <string name="about_page_website">작성자의 샤오홍슈</string>
   <string name="add">추가</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">음성 인식</string>
@@ -990,7 +991,7 @@ mDNS 주소: .local 호스트네임을 사용하며, IP를 몰라도 같은 네�
   <string name="skills_page_empty_hint">오른쪽 하단의 + 버튼을 눌러 스킬을 추가하세요</string>
   <string name="skills_page_empty_title">스킬 없음</string>
   <string name="skills_page_import_confirm">가져오기</string>
-  <string name="skills_page_import_description">GitHub 저장소 URL을 입력하면 루트 디렉터리의 SKILL.md 파일이 자동으로 다운로드됩니다.</string>
+  <string name="skills_page_import_description">GitHub 저장소 URL을 입력해 루트의 SKILL.md를 자동으로 다운로드하거나, Skill 메타데이터가 있는 로컬 Markdown 파일을 선택하세요.</string>
   <string name="skills_page_import_failed">가져오기 실패: %s</string>
   <string name="skills_page_import_from_github">GitHub에서 가져오기</string>
   <string name="skills_page_import_success">스킬 가져오기 완료: %s</string>

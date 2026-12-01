@@ -36,6 +36,9 @@ internal data class McpToolSemanticTarget(
 
 internal fun semanticRankingModel(model: Model): Model = model.copy(tools = emptySet())
 
+internal fun Settings.findSelectedMcpToolSemanticModel(): Model? =
+    mcpToolSemanticConfig.modelUuid?.let(this::findModelById)?.takeIf { it.type == ModelType.CHAT }
+
 internal fun resolveMcpToolSemanticTarget(
     settings: Settings,
     currentChatModel: Model?,
@@ -59,7 +62,7 @@ internal fun resolveMcpToolSemanticTarget(
         )
     }
 
-    val model = config.modelUuid?.let(settings::findModelById)
+    val model = settings.findSelectedMcpToolSemanticModel()
         ?: currentChatModel
         ?: return null
     if (model.type != ModelType.CHAT) return null

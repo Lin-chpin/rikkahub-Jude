@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 import me.rerere.common.android.Logging
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.responseMetadata
@@ -19,6 +23,18 @@ internal fun heartbeatPromptExpandedPreferenceKey(assistantId: String?): String 
 
 internal fun resolveHeartbeatPromptExpanded(savedValue: Boolean?): Boolean =
     savedValue ?: DEFAULT_HEARTBEAT_PROMPT_EXPANDED
+
+internal fun heartbeatRunDiagnosticFields(
+    phase: HeartbeatRunPhase,
+    reason: HeartbeatRunReason,
+    triggerSource: String?,
+    durationMillis: Long?,
+): Map<DiagnosticField, DiagnosticValue> = buildMap {
+    put(DiagnosticField.STATE, DiagnosticValue.EnumValue(phase.name.lowercase()))
+    put(DiagnosticField.REASON, DiagnosticValue.EnumValue(reason.name.lowercase()))
+    put(DiagnosticField.SOURCE, DiagnosticValue.EnumValue(triggerSource ?: "heartbeat"))
+    durationMillis?.let { put(DiagnosticField.DURATION_MS, DiagnosticValue.NumberValue(it)) }
+}
 
 /** SharedPreferences-backed heartbeat state, optionally isolated to one assistant. */
 class HeartbeatConfigStore(
@@ -299,6 +315,15 @@ class HeartbeatConfigStore(
         editor.commit()
         mutableRunStatus.value = status
         if (updatedDiagnostics != null) mutableDiagnostics.value = updatedDiagnostics
+        DiagnosticLogStore.record(
+            DiagnosticEventKind.HEARTBEAT,
+            heartbeatRunDiagnosticFields(
+                phase = phase,
+                reason = reason,
+                triggerSource = normalizedSource,
+                durationMillis = status.durationMillis,
+            ),
+        )
         Logging.log(
             tag = HEARTBEAT_LOG_TAG,
             message = buildString {
@@ -328,7 +353,7 @@ class HeartbeatConfigStore(
     }
 
     fun clearPendingRetry() {
-        val updated = readDiagnosticsFromDisk().copy(nextRetryAtMillis = null)
+        val updated = readDiagnosticsFromDisk().clearPendingRetryAfterUserActivity()
         preferences.edit()
             .putString(
                 scopedKey(DIAGNOSTICS_KEY),

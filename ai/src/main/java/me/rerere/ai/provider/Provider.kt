@@ -68,6 +68,13 @@ data class TextGenerationParams(
     @Transient val onTokenUsage: ((JsonObject) -> Unit)? = null,
     @Transient val moveMessagesAfterTools: Boolean = true,
     @Transient val sessionId: String? = null,
+    @Transient val diagnosticContext: ProviderRequestDiagnosticContext? = null,
+)
+
+data class ProviderRequestDiagnosticContext(
+    val source: String,
+    val toolCount: Int,
+    val mcpToolCount: Int,
 )
 
 @Serializable

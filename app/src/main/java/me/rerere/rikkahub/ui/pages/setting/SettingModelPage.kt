@@ -67,6 +67,7 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_OCR_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TITLE_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TRANSLATION_PROMPT
+import me.rerere.rikkahub.data.ai.tools.findSelectedMcpToolSemanticModel
 import me.rerere.rikkahub.ui.components.ai.ReasoningButton
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -514,7 +515,7 @@ private fun DefaultOcrModelSetting(
                             )
                         },
                         providers = settings.providers,
-                        allowClear = true,
+                        allowClear = settings.ocrModelId != null,
                         modifier = Modifier.wrapContentWidth()
                     )
                 }
@@ -689,7 +690,7 @@ private fun DefaultCompressModelSetting(
                             )
                         },
                         providers = settings.providers,
-                        allowClear = true,
+                        allowClear = settings.compressModelId != null,
                         modifier = Modifier.wrapContentWidth()
                     )
                 }
@@ -787,8 +788,14 @@ private fun DefaultMcpToolSemanticSetting(
                         modifier = Modifier.wrapContentWidth(),
                     )
                 } else {
+                    val selectedModel = settings.findSelectedMcpToolSemanticModel()
+                    val unselectedLabel = if (settings.getCurrentChatModel()?.type == ModelType.CHAT) {
+                        stringResource(R.string.setting_model_page_mcp_semantic_follow_chat)
+                    } else {
+                        stringResource(R.string.setting_model_page_mcp_semantic_no_chat_model)
+                    }
                     ModelSelector(
-                        modelId = config.modelUuid ?: settings.getCurrentChatModel()?.id ?: settings.chatModelId,
+                        modelId = selectedModel?.id,
                         type = ModelType.CHAT,
                         onSelect = { model ->
                             vm.updateSettings(
@@ -801,6 +808,7 @@ private fun DefaultMcpToolSemanticSetting(
                         },
                         providers = settings.providers,
                         allowClear = true,
+                        unselectedLabel = unselectedLabel,
                         modifier = Modifier.wrapContentWidth(),
                     )
                 }

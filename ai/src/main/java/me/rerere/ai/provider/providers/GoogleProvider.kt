@@ -62,6 +62,7 @@ import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.stringSafe
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
+import me.rerere.common.http.privateRequestFailure
 import me.rerere.common.http.withoutAutomaticReplay
 import me.rerere.common.http.jsonPrimitiveOrNull
 import okhttp3.HttpUrl
@@ -70,13 +71,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import me.rerere.common.http.suppressContentLogs
-import me.rerere.common.http.privateRequestFailure
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import org.apache.commons.text.StringEscapeUtils
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -240,12 +241,15 @@ class GoogleProvider(
 
             client.newCall(request).await { response ->
                 if (!response.isSuccessful) {
+                    val failure = response.toHttpException(readFromPeekBody = params.suppressContentLogs)
+                    failure.recordProviderFailure("google", params)
                     if (params.suppressContentLogs) {
-                        val failure = privateRequestFailure(null, response.code, response)
+                        val privateFailure = privateRequestFailure(null, response.code, response)
                         response.close()
-                        throw failure
+                        throw privateFailure
                     }
-                    throw response.toHttpException()
+                    response.close()
+                    throw failure
                 }
 
                 val bodyStr = response.body?.string() ?: ""
@@ -307,6 +311,13 @@ class GoogleProvider(
                 .build()
         )
 
+        val terminal = AtomicBoolean(false)
+        fun closeWithFailure(failure: Throwable, diagnosticFailure: Throwable = failure) {
+            if (!terminal.compareAndSet(false, true)) return
+            diagnosticFailure.recordProviderFailure("google", params)
+            close(failure)
+        }
+
         val listener = object : EventSourceListener() {
             override fun onEvent(
                 eventSource: EventSource,
@@ -319,13 +330,15 @@ class GoogleProvider(
                 val result = try {
                     val jsonData = json.parseToJsonElement(data).jsonObject
                     jsonData["error"]?.let { error ->
-                        close(error.parseErrorDetail())
+                        closeWithFailure(error.parseErrorDetail())
+                        eventSource.cancel()
                         return
                     }
                     val reason =
                         jsonData["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
                     if (reason != null) {
-                        close(HttpException("Google prompt was blocked", providerCode = reason.safeProviderIdentifier()))
+                        closeWithFailure(HttpException("Google prompt was blocked", providerCode = reason.safeProviderIdentifier()))
+                        eventSource.cancel()
                         return
                     }
                     val candidates = jsonData["candidates"]?.jsonArray ?: return
@@ -364,7 +377,8 @@ class GoogleProvider(
                     messageChunk
                 } catch (error: Exception) {
                     Log.w(TAG, "Google stream response parse failed type=${error::class.simpleName}")
-                    close(ProviderResponseParseException("Google response event could not be parsed", error))
+                    closeWithFailure(ProviderResponseParseException("Google response event could not be parsed", error))
+                    eventSource.cancel()
                     return
                 }
                 trySendBlocking(result).getOrThrow()
@@ -375,25 +389,22 @@ class GoogleProvider(
                 t: Throwable?,
                 response: Response?
             ) {
-                if (params.suppressContentLogs) {
-                    val failure = privateRequestFailure(t, response?.code, response)
-                    failure.recordProviderFailure("google", params.model.id.toString())
-                    response?.close()
-                    close(failure)
-                    return
+                val diagnosticFailure = response?.takeIf { !it.isSuccessful }
+                    ?.toHttpException(t, readFromPeekBody = params.suppressContentLogs)
+                val failure = if (params.suppressContentLogs && response != null) {
+                    privateRequestFailure(t, response.code, response)
+                } else {
+                    diagnosticFailure ?: t
+                        ?: IllegalStateException("Google SSE request failed without an explicit cause")
                 }
-                val failure = response?.takeIf { !it.isSuccessful }?.toHttpException(t)
-                    ?: t
-                    ?: IllegalStateException("Google SSE request failed without an explicit cause")
                 response?.close()
-                Log.w(TAG, "Google stream request failed: ${failure.safeFailureDiagnostic()}")
-                failure.recordProviderFailure("google", params.model.id.toString())
-                close(failure)
+                Log.w(TAG, "Google stream request failed: ${(diagnosticFailure ?: failure).safeFailureDiagnostic()}")
+                closeWithFailure(failure, diagnosticFailure ?: failure)
             }
 
             override fun onClosed(eventSource: EventSource) {
                 if (!params.suppressContentLogs) println("[onClosed] 连接已关闭")
-                close()
+                if (terminal.compareAndSet(false, true)) close()
             }
         }
 
@@ -489,12 +500,17 @@ class GoogleProvider(
                             add(buildJsonObject {
                                 put("name", JsonPrimitive(tool.name))
                                 put("description", JsonPrimitive(tool.description))
-                                put(
-                                    key = "parameters",
-                                    element = json.encodeToJsonElement(tool.parameters()).let { schema ->
-                                        if (sanitizeGeminiToolSchemas) schema.toGeminiToolSchema() else schema
-                                    }
-                                )
+                                tool.parameters()?.let { parameters ->
+                                    val schema = json.encodeToJsonElement(parameters)
+                                    put(
+                                        key = "parameters",
+                                        element = if (sanitizeGeminiToolSchemas) {
+                                            schema.toGeminiToolSchema()
+                                        } else {
+                                            schema
+                                        },
+                                    )
+                                }
                             })
                         }
                     })

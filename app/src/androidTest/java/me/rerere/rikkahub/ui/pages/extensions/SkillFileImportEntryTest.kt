@@ -52,7 +52,7 @@ class SkillFileImportEntryTest {
     private val sourceDir by lazy {
         context.cacheDir.resolve("skill-import-entry-test").apply { mkdirs() }
     }
-    private val sourceFile by lazy { sourceDir.resolve("SKILL.md") }
+    private val sourceFile by lazy { sourceDir.resolve("helper.md") }
     private val resultRegistry = RecordingActivityResultRegistry()
 
     @Before

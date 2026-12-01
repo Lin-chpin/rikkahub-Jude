@@ -1,9 +1,9 @@
 package me.rerere.rikkahub.ui.pages.setting
 
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Bug01
 import me.rerere.hugeicons.stroke.Code
 import me.rerere.hugeicons.stroke.Earth
-import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.Github
 import me.rerere.hugeicons.stroke.SmartPhone01
 import androidx.compose.foundation.clickable
@@ -157,22 +157,22 @@ fun SettingAboutPage() {
                         modifier = Modifier.padding(horizontal = 8.dp),
                     ) {
                         item(
-                            onClick = { context.openUrl("https://rikka-ai.com/") },
+                            onClick = { context.openUrl(XIAOHONGSHU_PROFILE_URL) },
                             leadingContent = { Icon(HugeIcons.Earth, null) },
-                            supportingContent = { Text("https://rikka-ai.com") },
+                            supportingContent = { Text(XIAOHONGSHU_PROFILE_URL) },
                             headlineContent = { Text(stringResource(R.string.about_page_website)) },
                         )
                         item(
-                            onClick = { context.openUrl("https://github.com/rikkahub/rikkahub") },
+                            onClick = { context.openUrl(REPOSITORY_URL) },
                             leadingContent = { Icon(HugeIcons.Github, null) },
-                            supportingContent = { Text("https://github.com/rikkahub/rikkahub") },
+                            supportingContent = { Text(REPOSITORY_URL) },
                             headlineContent = { Text(stringResource(R.string.about_page_github)) },
                         )
                         item(
-                            onClick = { context.openUrl("https://github.com/rikkahub/rikkahub/blob/master/LICENSE") },
-                            leadingContent = { Icon(HugeIcons.File02, null) },
-                            supportingContent = { Text("https://github.com/rikkahub/rikkahub/blob/master/LICENSE") },
-                            headlineContent = { Text(stringResource(R.string.about_page_license)) },
+                            onClick = { context.openUrl(XIAOHONGSHU_PROFILE_URL) },
+                            leadingContent = { Icon(HugeIcons.Bug01, null) },
+                            supportingContent = { Text(stringResource(R.string.about_page_feedback_description)) },
+                            headlineContent = { Text(stringResource(R.string.about_page_feedback)) },
                         )
                     }
                 }
@@ -180,3 +180,7 @@ fun SettingAboutPage() {
         }
     }
 }
+
+private const val XIAOHONGSHU_PROFILE_URL =
+    "https://www.xiaohongshu.com/user/profile/62bb22a6000000001902b6f4"
+private const val REPOSITORY_URL = "https://github.com/Lin-chpin/rikkahub-Jude"

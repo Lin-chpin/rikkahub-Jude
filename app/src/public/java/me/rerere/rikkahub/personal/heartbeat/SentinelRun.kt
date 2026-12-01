@@ -24,6 +24,10 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Assistant
@@ -105,7 +109,14 @@ class SentinelRun(
             needsApproval = false,
             execute = { arguments ->
                 checkCurrent()
-                Logging.log("Heartbeat", "run=$startedAt stage=sentinel_tool event=call cached=$used")
+                DiagnosticLogStore.record(
+                    DiagnosticEventKind.SENTINEL,
+                    mapOf(
+                        DiagnosticField.STAGE to DiagnosticValue.EnumValue("sentinel_tool_call"),
+                        DiagnosticField.STATE to DiagnosticValue.EnumValue("running"),
+                        DiagnosticField.SOURCE to DiagnosticValue.EnumValue("heartbeat"),
+                    ),
+                )
                 val result = observation.get {
                     checkCurrent()
                     observe(arguments.jsonObject["purpose"]?.jsonPrimitive?.contentOrNull.orEmpty())

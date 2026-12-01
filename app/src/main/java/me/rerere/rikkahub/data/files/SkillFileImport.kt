@@ -23,7 +23,7 @@ internal sealed interface SkillFileValidation {
 internal object SkillFileImportParser {
     fun validate(displayName: String?, content: String): SkillFileValidation {
         val filename = displayName?.substringAfterLast('/')?.substringAfterLast('\\')
-        if (filename != null && !filename.equals("SKILL.md", ignoreCase = true)) {
+        if (filename != null && !filename.endsWith(".md", ignoreCase = true)) {
             return SkillFileValidation.Invalid(SkillFileImportError.INVALID_FILE)
         }
 

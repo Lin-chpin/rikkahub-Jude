@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="setting_model_page_mcp_semantic_model">MCP 工具語意檢索</string>
+    <string name="setting_model_page_mcp_semantic_follow_chat">跟隨目前聊天模型</string>
+    <string name="setting_model_page_mcp_semantic_no_chat_model">目前無可用聊天模型</string>
     <string name="setting_model_page_mcp_semantic_model_desc">可選擇已連線的聊天模型，也可透過扳手設定獨立 API。</string>
     <string name="setting_model_page_mcp_semantic_enabled">啟用工具語意檢索</string>
     <string name="setting_model_page_mcp_semantic_api">MCP 獨立 API</string>

@@ -1,11 +1,12 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <resources>
-  <string name="about_page_github">Github</string>
-  <string name="about_page_license">授權條款</string>
+  <string name="about_page_github">GitHub</string>
+  <string name="about_page_feedback">錯誤回報</string>
+  <string name="about_page_feedback_description">App 錯誤回報請在作者小紅書主頁群組回報</string>
   <string name="about_page_system">系統</string>
   <string name="about_page_title">關於</string>
   <string name="about_page_version">版本</string>
-  <string name="about_page_website">官網</string>
+  <string name="about_page_website">作者小紅書</string>
   <string name="add">添加</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">語音辨識</string>
@@ -1056,11 +1057,11 @@
   <string name="skills_page_empty_hint">輕觸右下角的 + 按鈕以新增技能</string>
   <string name="skills_page_empty_title">尚無技能</string>
   <string name="skills_page_import_confirm">匯入</string>
-  <string name="skills_page_import_description">輸入 GitHub 儲存庫網址，或選擇本機 SKILL.md 檔案。</string>
+  <string name="skills_page_import_description">輸入 GitHub 儲存庫網址，或選擇含有 Skill 中繼資料的本機 Markdown 檔案。</string>
   <string name="skills_page_import_failed">匯入失敗：%s</string>
-  <string name="skills_page_import_file">選擇 SKILL.md 檔案</string>
+  <string name="skills_page_import_file">選擇 Skill Markdown 檔案</string>
   <string name="skills_page_import_file_exists">已存在同名技能，未覆蓋。</string>
-  <string name="skills_page_import_file_invalid">請選擇 frontmatter 含有效 name 與 description 欄位的 SKILL.md 檔案。</string>
+  <string name="skills_page_import_file_invalid">請選擇 frontmatter 含有效 name 與 description 欄位的 Markdown 檔案。</string>
   <string name="skills_page_import_file_read_failed">無法讀取所選檔案。</string>
   <string name="skills_page_import_file_save_failed">技能儲存失敗。</string>
   <string name="skills_page_import_from_github">從 GitHub 匯入</string>

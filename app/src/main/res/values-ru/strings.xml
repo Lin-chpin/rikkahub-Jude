@@ -1,11 +1,12 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <resources>
   <string name="about_page_github">GitHub</string>
-  <string name="about_page_license">Лицензия</string>
+  <string name="about_page_feedback">Сообщить об ошибке</string>
+  <string name="about_page_feedback_description">Сообщайте об ошибках приложения в группе на странице профиля автора в Xiaohongshu.</string>
   <string name="about_page_system">Система</string>
   <string name="about_page_title">О приложении</string>
   <string name="about_page_version">Версия</string>
-  <string name="about_page_website">Веб-сайт</string>
+  <string name="about_page_website">Xiaohongshu автора</string>
   <string name="add">Добавить</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">Распознавание речи</string>
@@ -990,7 +991,7 @@
   <string name="skills_page_empty_hint">Нажмите кнопку + в правом нижнем углу, чтобы добавить навык</string>
   <string name="skills_page_empty_title">Навыки отсутствуют</string>
   <string name="skills_page_import_confirm">Импорт</string>
-  <string name="skills_page_import_description">Введите URL репозитория GitHub, и файл SKILL.md в корневом каталоге будет загружен автоматически.</string>
+  <string name="skills_page_import_description">Введите URL репозитория GitHub, чтобы автоматически скачать корневой SKILL.md, или выберите локальный Markdown-файл с метаданными Skill.</string>
   <string name="skills_page_import_failed">Не удалось импортировать: %s</string>
   <string name="skills_page_import_from_github">Импорт из GitHub</string>
   <string name="skills_page_import_success">Навык импортирован: %s</string>

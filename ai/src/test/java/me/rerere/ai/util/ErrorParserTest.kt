@@ -2,6 +2,9 @@ package me.rerere.ai.util
 
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import me.rerere.ai.provider.ProviderRequestDiagnosticContext
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticValue
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
@@ -108,6 +111,17 @@ class ErrorParserTest {
     }
 
     @Test
+    fun `non Google provider status does not turn numeric provider code into HTTP status`() {
+        val parsed = Json.parseToJsonElement(
+            """{"error":{"code":429,"status":"RATE_LIMITED","type":"rate_limit_error"}}"""
+        ).parseErrorDetail()
+
+        assertEquals(null, parsed.statusCode)
+        assertEquals("429", parsed.providerCode)
+        assertEquals("RATE_LIMITED", parsed.providerStatus)
+    }
+
+    @Test
     fun `unsafe provider identifiers and provider messages are not exposed`() {
         val parsed = Json.parseToJsonElement(
             """{"error":{"code":"contains private data","type":"invalid_request","message":"bad request"}}"""
@@ -119,5 +133,137 @@ class ErrorParserTest {
         assertEquals(null, Json.parseToJsonElement(
             """{"error":{"code":"sk-live-secret-value","type":"api_key_secret"}}""",
         ).parseErrorDetail().providerCode)
+    }
+
+    @Test
+    fun `Google BadRequest metadata keeps only protocol path skeleton and safe schema key`() {
+        val body = """{
+          "error": {
+            "code": 400,
+            "status": "INVALID_ARGUMENT",
+            "message": "private response text",
+            "details": [{
+              "@type": "type.googleapis.com/google.rpc.BadRequest",
+              "fieldViolations": [
+                {
+                  "field": "request.tools[0].functionDeclarations[0].parameters.properties.private_customer.oneOf[1].type",
+                  "description": "Unknown name \"nullable\" in private response text"
+                },
+                {
+                  "field": "request.tools[0].functionDeclarations[0].parameters.properties.other.required",
+                  "description": "another private response detail"
+                }
+              ]
+            }]
+          }
+        }""".trimIndent()
+
+        val parsed = Json.parseToJsonElement(body).parseErrorDetail()
+
+        assertEquals(400, parsed.statusCode)
+        assertEquals("INVALID_ARGUMENT", parsed.providerStatus)
+        assertEquals(2L, parsed.violationCount)
+        assertEquals(
+            "request.tools.function_declarations.parameters.properties.*.one_of.type",
+            parsed.protocolPath,
+        )
+        assertEquals("nullable", parsed.unknownSchemaKey)
+        assertFalse(parsed.protocolPath.orEmpty().contains("private_customer"))
+        assertFalse(parsed.safeFailureDiagnostic().contains("private response"))
+        assertEquals(
+            "request.tools.function_declarations.parameters.properties.*.type",
+            normalizeGoogleProtocolPath(
+                "request.tools[0].functionDeclarations[0].parameters.properties.required.type",
+            ),
+        )
+
+        val rateLimit = Json.parseToJsonElement(
+            """{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{
+              "@type":"type.googleapis.com/google.rpc.BadRequest",
+              "fieldViolations":[{"field":"request.tools.nullable","description":"Unknown name nullable"}]
+            }]}}""",
+        ).parseErrorDetail()
+        assertEquals(null, rateLimit.violationCount)
+        assertEquals(null, rateLimit.protocolPath)
+        assertEquals(null, rateLimit.unknownSchemaKey)
+
+        val invalidSchemaName = Json.parseToJsonElement(
+            """{"error":{"code":400,"details":[{"@type":"type.googleapis.com/google.rpc.BadRequest",
+              "fieldViolations":[{"field":"request.tools.nullable","description":"Unknown name 'unsafe-key'"}]}]}}""",
+        ).parseErrorDetail()
+        assertEquals(null, invalidSchemaName.unknownSchemaKey)
+    }
+
+    @Test
+    fun `suppressed Google HTTP response can be safely parsed without consuming the body`() {
+        val body = """{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{
+          "@type":"type.googleapis.com/google.rpc.BadRequest",
+          "fieldViolations":[{"field":"request.tools[0].functionDeclarations[0].parameters.nullable",
+            "description":"Unknown name 'nullable'"}]
+        }]}}""".trimIndent()
+        val response = Response.Builder()
+            .request(Request.Builder().url("https://example.invalid").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(400)
+            .message("Bad Request")
+            .body(body.toResponseBody())
+            .build()
+
+        val parsed = response.toHttpException(readFromPeekBody = true)
+
+        assertEquals("INVALID_ARGUMENT", parsed.providerStatus)
+        assertEquals(1L, parsed.violationCount)
+        assertEquals("nullable", parsed.unknownSchemaKey)
+        assertEquals(body, response.body?.string())
+    }
+
+    @Test
+    fun `manually supplied provider status is filtered before diagnostic rendering`() {
+        val error = HttpException("private", providerStatus = "customer secret")
+
+        assertFalse(error.safeFailureDiagnostic().contains("customer secret"))
+    }
+
+    @Test
+    fun `provider failure fields correlate request context and limit Google details to 400`() {
+        val context = ProviderRequestDiagnosticContext("Heartbeat", toolCount = 18, mcpToolCount = 18)
+        val badRequest = HttpException(
+            "private error message",
+            statusCode = 400,
+            providerStatus = "INVALID_ARGUMENT",
+            violationCount = 2,
+            protocolPath = "request.tools.function_declarations.parameters.*.type",
+            unknownSchemaKey = "nullable",
+        )
+
+        val fields = badRequest.providerFailureDiagnosticFields(
+            provider = "gemini_oauth",
+            modelId = "123e4567-e89b-12d3-a456-426614174000",
+            requestContext = context,
+        )
+
+        assertEquals(DiagnosticValue.EnumValue("Heartbeat"), fields[DiagnosticField.SOURCE])
+        assertEquals(DiagnosticValue.EnumValue("gemini_oauth"), fields[DiagnosticField.PROVIDER])
+        assertEquals(DiagnosticValue.EnumValue("INVALID_ARGUMENT"), fields[DiagnosticField.PROVIDER_STATUS])
+        assertEquals(DiagnosticValue.NumberValue(18), fields[DiagnosticField.TOOL_COUNT])
+        assertEquals(DiagnosticValue.NumberValue(18), fields[DiagnosticField.MCP_TOOL_COUNT])
+        assertEquals(DiagnosticValue.NumberValue(2), fields[DiagnosticField.VIOLATION_COUNT])
+        assertEquals(
+            DiagnosticValue.ProtocolPathValue("request.tools.function_declarations.parameters.*.type"),
+            fields[DiagnosticField.PROTOCOL_PATH],
+        )
+        assertFalse(fields.toString().contains("private error message"))
+
+        val rateLimit = HttpException(
+            "private error message",
+            statusCode = 429,
+            providerStatus = "RESOURCE_EXHAUSTED",
+            violationCount = 2,
+            protocolPath = "request.tools.function_declarations.parameters.*.type",
+            unknownSchemaKey = "nullable",
+        ).providerFailureDiagnosticFields("gemini_oauth", requestContext = context)
+        assertFalse(DiagnosticField.VIOLATION_COUNT in rateLimit)
+        assertFalse(DiagnosticField.PROTOCOL_PATH in rateLimit)
+        assertFalse(DiagnosticField.UNKNOWN_SCHEMA_KEY in rateLimit)
     }
 }

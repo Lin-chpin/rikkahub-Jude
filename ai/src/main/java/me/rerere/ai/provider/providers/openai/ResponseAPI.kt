@@ -232,7 +232,7 @@ class ResponseAPI(
                 }
                 if (params.suppressContentLogs) {
                     val failure = privateRequestFailure(t, response?.code, response)
-                    failure.recordProviderFailure("openai_responses", params.model.id.toString())
+                    failure.recordProviderFailure("openai_responses", params)
                     response?.close()
                     close(failure)
                     return
@@ -242,7 +242,7 @@ class ResponseAPI(
                     ?: IllegalStateException("Responses API stream failed without an explicit cause")
                 response?.close()
                 Log.w(TAG, "Responses API stream request failed: ${failure.safeFailureDiagnostic()}")
-                failure.recordProviderFailure("openai_responses", params.model.id.toString())
+                failure.recordProviderFailure("openai_responses", params)
                 close(failure)
             }
 

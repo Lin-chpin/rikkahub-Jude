@@ -25,6 +25,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ProviderRequestDiagnosticContext
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.GoogleAuthType
 import me.rerere.ai.provider.TextGenerationParams
@@ -39,7 +40,10 @@ import me.rerere.ai.ui.handleMessageChunk
 import me.rerere.ai.ui.limitContextBySteps
 import me.rerere.ai.util.GenerationTimingTrace
 import me.rerere.ai.util.textCharacterCount
-import me.rerere.common.android.Logging
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.MessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
@@ -212,10 +216,8 @@ class GenerationHandler(
 
             // Skip generation if we have approved/denied tool calls to handle
             if (pendingTools.isEmpty()) {
-                if (suppressContentLogs) Logging.log(
-                    "AIRequest", "source=$requestSource conversation=$conversationId step=${stepIndex + 1} event=start",
-                )
-                generateInternal(
+                try {
+                    generateInternal(
                         assistant = assistant,
                         settings = settings,
                         messages = messages,
@@ -281,13 +283,20 @@ class GenerationHandler(
                         startNewAssistantMessage = startNewAssistantMessagePending,
                         projectGeminiRelayToolHistory = projectGeminiRelayToolHistory,
                         suppressContentLogs = suppressContentLogs,
+                        requestSource = requestSource,
                         timing = timing,
                         voiceCallTiming = voiceCallTiming,
                     )
+                    timing.finish(requestSource, model.id.toString(), "success")
+                } catch (failure: Throwable) {
+                    timing.finish(
+                        requestSource,
+                        model.id.toString(),
+                        if (failure is CancellationException) "cancelled" else "failure",
+                    )
+                    throw failure
+                }
                 startNewAssistantMessagePending = false
-                if (suppressContentLogs) Logging.log(
-                    "AIRequest", "source=$requestSource conversation=$conversationId step=${stepIndex + 1} event=complete",
-                )
                 timing.mark("generation_finish_transforms_started")
                 messages = messages.visualTransforms(
                     transformers = outputTransformers,
@@ -506,6 +515,7 @@ class GenerationHandler(
         startNewAssistantMessage: Boolean = false,
         projectGeminiRelayToolHistory: Boolean = false,
         suppressContentLogs: Boolean = false,
+        requestSource: String,
         timing: GenerationTimingTrace,
         voiceCallTiming: GenerationTimingTrace?,
     ) {
@@ -645,6 +655,13 @@ class GenerationHandler(
             GeminiRelayCacheOverrides(headers, body)
         }
         val sessionHeaders = geminiCacheOverrides.headers.filter { it.name.equals("session-id", ignoreCase = true) }
+        val totalToolCount = tools.size + if (builtInToolsEnabled) model.tools.size else 0
+        val mcpToolCount = tools.count { it.name.startsWith("mcp__") }
+        val diagnosticContext = ProviderRequestDiagnosticContext(
+            source = requestSource,
+            toolCount = totalToolCount,
+            mcpToolCount = mcpToolCount,
+        )
         val params = TextGenerationParams(
             model = if (builtInToolsEnabled) model else model.copy(tools = emptySet()),
             temperature = assistant.temperature,
@@ -668,7 +685,21 @@ class GenerationHandler(
             customHeaders = geminiCacheOverrides.headers,
             customBody = geminiCacheOverrides.body,
             sessionId = effectiveSessionId,
+            diagnosticContext = diagnosticContext,
         )
+        if (suppressContentLogs) {
+            DiagnosticLogStore.record(
+                DiagnosticEventKind.AI_REQUEST,
+                mapOf(
+                    DiagnosticField.STAGE to DiagnosticValue.EnumValue("request_started"),
+                    DiagnosticField.RESULT to DiagnosticValue.EnumValue("started"),
+                    DiagnosticField.SOURCE to DiagnosticValue.EnumValue(requestSource),
+                    DiagnosticField.MODEL_ID to DiagnosticValue.ModelIdValue(model.id.toString()),
+                    DiagnosticField.TOOL_COUNT to DiagnosticValue.NumberValue(totalToolCount.toLong()),
+                    DiagnosticField.MCP_TOOL_COUNT to DiagnosticValue.NumberValue(mcpToolCount.toLong()),
+                ),
+            )
+        }
         timing.mark("model_request_prepared")
         voiceCallTiming?.markOnce("model_request_prepared")
         aiLoggingManager.addLog(

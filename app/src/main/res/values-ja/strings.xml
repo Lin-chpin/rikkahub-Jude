@@ -1,11 +1,12 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <resources>
-  <string name="about_page_github">Github</string>
-  <string name="about_page_license">ライセンス</string>
+  <string name="about_page_github">GitHub</string>
+  <string name="about_page_feedback">不具合の報告</string>
+  <string name="about_page_feedback_description">アプリの不具合は作者の小紅書プロフィールにあるグループで報告してください。</string>
   <string name="about_page_system">システム</string>
   <string name="about_page_title">アプリについて</string>
   <string name="about_page_version">バージョン</string>
-  <string name="about_page_website">ウェブサイト</string>
+  <string name="about_page_website">作者の小紅書</string>
   <string name="add">追加</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">音声認識</string>
@@ -990,7 +991,7 @@ mDNSアドレス: .localホスト名を使用し、IPを知らなくても同じ
   <string name="skills_page_empty_hint">右下の+ボタンをタップしてスキルを追加</string>
   <string name="skills_page_empty_title">スキルがありません</string>
   <string name="skills_page_import_confirm">インポート</string>
-  <string name="skills_page_import_description">GitHubリポジトリのURLを入力すると、ルートディレクトリのSKILL.mdファイルが自動的にダウンロードされます。</string>
+  <string name="skills_page_import_description">GitHubリポジトリのURLを入力してルートのSKILL.mdを自動取得するか、Skillメタデータを含むローカルMarkdownファイルを選択してください。</string>
   <string name="skills_page_import_failed">インポートに失敗しました: %s</string>
   <string name="skills_page_import_from_github">GitHubからインポート</string>
   <string name="skills_page_import_success">スキルをインポートしました: %s</string>

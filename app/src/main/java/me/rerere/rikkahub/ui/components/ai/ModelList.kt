@@ -103,6 +103,7 @@ fun ModelSelector(
     onlyIcon: Boolean = false,
     allowClear: Boolean = false,
     additionalTypes: Set<ModelType> = emptySet(),
+    unselectedLabel: String? = null,
     onSelect: (Model) -> Unit
 ) {
     var popup by remember { mutableStateOf(false) }
@@ -110,6 +111,7 @@ fun ModelSelector(
     val model = providers.findModelById(modelId ?: Uuid.random())
 
     if (!onlyIcon) {
+        val showClear = allowClear && model != null
         Row(
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -117,7 +119,7 @@ fun ModelSelector(
                 onClick = {
                     popup = true
                 },
-                modifier = modifier
+                modifier = if (showClear) modifier.weight(1f, fill = false) else modifier
             ) {
                 model?.modelId?.let {
                     AutoAIIcon(
@@ -128,13 +130,13 @@ fun ModelSelector(
                     )
                 }
                 Text(
-                    text = model?.displayName ?: stringResource(R.string.model_list_select_model),
+                    text = model?.displayName ?: unselectedLabel ?: stringResource(R.string.model_list_select_model),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            if (allowClear && model != null) {
+            if (showClear) {
                 IconButton(
                     onClick = {
                         onSelect(Model())

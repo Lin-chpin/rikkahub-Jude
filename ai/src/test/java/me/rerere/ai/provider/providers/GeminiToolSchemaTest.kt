@@ -21,6 +21,7 @@ import me.rerere.ai.util.json
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -151,6 +152,123 @@ class GeminiToolSchemaTest {
         )
         assertEquals(listOf("mode"), result.getValue("required").jsonArray.map { it.jsonPrimitive.content })
         assertNoUnsupportedKeys(result)
+    }
+
+    @Test
+    fun `Gemini required-only oneOf keeps the parent object without duplicating properties`() {
+        val input = Json.parseToJsonElement(
+            """{
+                "type":"object",
+                "properties":{
+                    "type":{"type":["string","null"],"enum":["page","database","comment"]},
+                    "page":{"type":"object","properties":{"id":{"type":"string"}}},
+                    "database":{"type":"object","properties":{"id":{"type":"string"}}},
+                    "comment":{"type":"object","properties":{"id":{"type":"string"}}}
+                },
+                "required":["type"],
+                "oneOf":[
+                    {"required":["page"]},
+                    {"required":["database"]},
+                    {"required":["comment"]},
+                    {"required":["page","database"]}
+                ]
+            }""",
+        )
+
+        val result = input.toGeminiToolSchema().jsonObject
+        val properties = result.getValue("properties").jsonObject
+        val nullableType = properties.getValue("type").jsonObject
+        val description = result.getValue("description").jsonPrimitive.content
+
+        assertEquals("object", result.getValue("type").jsonPrimitive.content)
+        assertEquals(setOf("type", "page", "database", "comment"), properties.keys)
+        assertEquals(listOf("type"), result.getValue("required").jsonArray.map { it.jsonPrimitive.content })
+        assertFalse(result.containsKey("oneOf"))
+        assertFalse(result.containsKey("anyOf"))
+        assertEquals("string", nullableType.getValue("type").jsonPrimitive.content)
+        assertEquals("true", nullableType.getValue("nullable").jsonPrimitive.content)
+        assertTrue(description.contains("exactly one option"))
+        assertTrue(description.contains("page + database"))
+        assertNoUnsupportedKeys(result)
+    }
+
+    @Test
+    fun `Gemini normalizes general union branches after merging parent required fields`() {
+        val input = Json.parseToJsonElement(
+            """{
+                "oneOf":[
+                    {"type":"object","properties":{"page":{"type":"string"}},"required":["page","missing"]},
+                    {"type":"object","properties":{"page":{"type":"string"}},"required":["page","missing"]},
+                    {"type":"object","properties":{"database":{"type":"string"}},"required":["database"]}
+                ]
+            }""",
+        )
+
+        val result = input.toGeminiToolSchema().jsonObject.getValue("anyOf").jsonArray
+
+        assertEquals(2, result.size)
+        val pageBranch = result.first().jsonObject
+        assertEquals(
+            listOf("page"),
+            pageBranch.getValue("required").jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(setOf("page"), pageBranch.getValue("properties").jsonObject.keys)
+        assertNoUnsupportedKeys(JsonObject(mapOf("anyOf" to result)))
+    }
+
+    @Test
+    fun `Gemini schema converts unsupported enum tuple null and empty required shapes`() {
+        val input = Json.parseToJsonElement(
+            """{
+                "type":"object",
+                "properties":{
+                    "stringEnum":{"enum":["first","second"]},
+                    "numericEnum":{"type":"integer","enum":[1,2]},
+                    "numericConst":{"type":"integer","const":3},
+                    "tuple":{"type":"array","items":[{"type":"string"},{"type":"integer"},{"type":"string"}]},
+                    "nullOnly":{"type":"null"},
+                    "emptyRequired":{"type":"object","properties":{},"required":["missing"]}
+                }
+            }""",
+        )
+
+        val result = input.toGeminiToolSchema().jsonObject
+        val properties = result.getValue("properties").jsonObject
+        val stringEnum = properties.getValue("stringEnum").jsonObject
+        val numericEnum = properties.getValue("numericEnum").jsonObject
+        val numericConst = properties.getValue("numericConst").jsonObject
+        val tupleItems = properties.getValue("tuple").jsonObject.getValue("items").jsonObject
+        val nullOnly = properties.getValue("nullOnly").jsonObject
+        val emptyRequired = properties.getValue("emptyRequired").jsonObject
+
+        assertEquals("string", stringEnum.getValue("type").jsonPrimitive.content)
+        assertEquals(
+            listOf("first", "second"),
+            stringEnum.getValue("enum").jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertFalse(numericEnum.containsKey("enum"))
+        assertTrue(numericEnum.getValue("description").jsonPrimitive.content.contains("Non-string enum"))
+        assertFalse(numericConst.containsKey("enum"))
+        assertTrue(numericConst.getValue("description").jsonPrimitive.content.contains("Non-string const"))
+        assertEquals(2, tupleItems.getValue("anyOf").jsonArray.size)
+        assertTrue(tupleItems.getValue("description").jsonPrimitive.content.contains("Tuple item schemas"))
+        assertFalse(nullOnly.containsKey("type"))
+        assertEquals("true", nullOnly.getValue("nullable").jsonPrimitive.content)
+        assertFalse(emptyRequired.containsKey("required"))
+        assertNoUnsupportedKeys(result)
+    }
+
+    @Test
+    fun `Google function declaration omits null parameters`() {
+        val tool = Tool(name = "no_parameters", description = "", execute = { emptyList() })
+        val body = GoogleProvider(OkHttpClient()).buildCompletionRequestBody(
+            emptyList(),
+            TextGenerationParams(model = Model(modelId = "tool-model"), tools = listOf(tool)),
+        )
+        val declaration = body.getValue("tools").jsonArray.first().jsonObject
+            .getValue("functionDeclarations").jsonArray.first().jsonObject
+
+        assertFalse(declaration.containsKey("parameters"))
     }
 
     @Test
@@ -301,7 +419,15 @@ class GeminiToolSchemaTest {
             .getValue("functionDeclarations").jsonArray.first().jsonObject
             .getValue("parameters").jsonObject.getValue("properties").jsonObject
             .getValue("choice").jsonObject.containsKey("nullable"))
-        assertEquals(rawSchema, googleToolSchema(oauth))
+        val oauthSchema = googleToolSchema(oauth)
+        assertNotEquals(rawSchema, oauthSchema)
+        val oauthChoice = oauthSchema.getValue("properties").jsonObject.getValue("choice").jsonObject
+        assertEquals("string", oauthChoice.getValue("type").jsonPrimitive.content)
+        assertEquals("true", oauthChoice.getValue("nullable").jsonPrimitive.content)
+        assertEquals(listOf("red"), oauthChoice.getValue("enum").jsonArray
+            .map { it.jsonPrimitive.content })
+        assertEquals(listOf("choice"), oauthSchema.getValue("required").jsonArray
+            .map { it.jsonPrimitive.content })
         assertEquals(rawSchema, claude.getValue("tools").jsonArray.first().jsonObject
             .getValue("input_schema"))
         assertFalse(isGeminiOpenAiEndpoint("https://generativelanguage.googleapis.com.evil.test/v1"))

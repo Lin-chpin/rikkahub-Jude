@@ -23,12 +23,16 @@ class SkillFileImportParserTest {
     }
 
     @Test
-    fun rejectsOtherMarkdownFiles() {
+    fun acceptsOtherMarkdownFilesWithSkillMetadata() {
         val result = SkillFileImportParser.validate("README.md", validSkill)
 
         assertEquals(
-            SkillFileValidation.Invalid(SkillFileImportError.INVALID_FILE),
+            SkillFileValidation.Valid("sample-skill", validSkill),
             result,
+        )
+        assertEquals(
+            SkillFileValidation.Invalid(SkillFileImportError.INVALID_FILE),
+            SkillFileImportParser.validate("README.txt", validSkill),
         )
     }
 

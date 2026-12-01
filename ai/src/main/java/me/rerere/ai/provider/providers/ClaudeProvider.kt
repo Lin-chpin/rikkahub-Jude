@@ -240,7 +240,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 if (params.suppressContentLogs) {
                     val failure = privateRequestFailure(t, response?.code, response)
-                    failure.recordProviderFailure("claude", params.model.id.toString())
+                    failure.recordProviderFailure("claude", params)
                     response?.close()
                     close(failure)
                     return
@@ -250,7 +250,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     ?: IllegalStateException("Claude SSE request failed without an explicit cause")
                 response?.close()
                 Log.w(TAG, "Claude stream request failed: ${failure.safeFailureDiagnostic()}")
-                failure.recordProviderFailure("claude", params.model.id.toString())
+                failure.recordProviderFailure("claude", params)
                 close(failure)
             }
 
