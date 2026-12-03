@@ -43,40 +43,35 @@ class ChatVoiceReplyMaterializer(
             }
             return
         }
+        val result = materializeReply(conversation.id, target, settings)
+        val updated = conversation.updateReplyMessage(target.replyMessage.id) { result.message }
+        onUpdate(result.newError?.let { updated.updateChatVoiceReplyToolError(target.toolMessageId, it) } ?: updated)
+    }
+
+    internal suspend fun materializeReply(
+        conversationId: Uuid,
+        target: ChatVoiceReplyMaterializationTarget,
+        settings: Settings,
+    ): ChatVoiceReplyMaterializationResult {
         val replyMessage = target.replyMessage
         val parsedReply = target.parsedReply
-
         if (target.toolError != null) {
-            onUpdate(
-                conversation.updateReplyMessage(replyMessage.id) { message ->
-                    message.withChatVoiceReplyPlainText(parsedReply)
-                }
-            )
-            return
+            return ChatVoiceReplyMaterializationResult(replyMessage.withChatVoiceReplyPlainText(parsedReply))
         }
 
         val provider = settings.getSelectedTTSProvider()
         val configurationError = provider?.configurationError()
         if (provider == null || configurationError != null) {
-            onUpdate(
-                conversation.updateReplyMessage(replyMessage.id) { message ->
-                    message
-                        .withChatVoiceReplyPlainText(parsedReply)
-                }
-                    .updateChatVoiceReplyToolError(
-                        target.toolMessageId,
-                        configurationError ?: ChatVoiceReplyError(ChatVoiceReplyErrorCode.NO_MODEL),
-                    )
+            return ChatVoiceReplyMaterializationResult(
+                message = replyMessage.withChatVoiceReplyPlainText(parsedReply),
+                newError = configurationError ?: ChatVoiceReplyError(ChatVoiceReplyErrorCode.NO_MODEL),
             )
-            return
         }
 
-        val completeReply = replyMessage.withChatVoiceReply(parsedReply)
-        val voiceSegments = completeReply.chatVoiceReplyVoiceSegments()
-        var materialized = conversation.updateReplyMessage(replyMessage.id) { completeReply }
+        var materialized = replyMessage.withChatVoiceReply(parsedReply)
 
         try {
-            voiceSegments.forEach { (segmentIndex, segment) ->
+            materialized.chatVoiceReplyVoiceSegments().forEach { (segmentIndex, segment) ->
                 val audioGroups = audioGenerator.generate(
                     text = segment.text,
                     provider = provider,
@@ -86,38 +81,42 @@ class ChatVoiceReplyMaterializer(
                 if (audioGroups.isEmpty()) {
                     throw ChatVoiceReplyGenerationException(ChatVoiceReplyErrorCode.EMPTY_AUDIO)
                 }
-                materialized = materialized.updateReplyMessage(replyMessage.id) { message ->
-                    message.expandChatVoiceReplySegment(
-                        segmentIndex = segmentIndex,
-                        replacements = audioGroups.map { group ->
-                            ChatVoiceReplySegment(
-                                type = ChatVoiceReplySegmentType.VOICE,
-                                text = group.text,
-                                audioSegments = group.audioSegments,
-                            )
-                        },
-                    )
-                }
+                materialized = materialized.expandChatVoiceReplySegment(
+                    segmentIndex = segmentIndex,
+                    replacements = audioGroups.map { group ->
+                        ChatVoiceReplySegment(
+                            type = ChatVoiceReplySegmentType.VOICE,
+                            text = group.text,
+                            audioSegments = group.audioSegments,
+                        )
+                    },
+                )
             }
         } catch (error: Throwable) {
+            discardAudio(materialized)
             if (error is CancellationException) throw error
             val voiceError = classifyChatVoiceReplyError(error)
             val causeTypes = generateSequence(error as Throwable?) { it.cause }
                 .take(8)
                 .joinToString(">") { it::class.simpleName ?: "Throwable" }
-            Log.w(TAG, "Audio materialization failed conversation=${conversation.id} code=${voiceError.code} causes=$causeTypes")
-            onUpdate(
-                conversation.updateReplyMessage(replyMessage.id) { message ->
-                    message
-                        .withChatVoiceReplyPlainText(parsedReply)
-                }
-                    .updateChatVoiceReplyToolError(target.toolMessageId, voiceError)
+            Log.w(TAG, "Audio materialization failed conversation=$conversationId code=${voiceError.code} causes=$causeTypes")
+            return ChatVoiceReplyMaterializationResult(
+                message = replyMessage.withChatVoiceReplyPlainText(parsedReply),
+                newError = voiceError,
             )
-            return
         }
-        onUpdate(materialized)
+        return ChatVoiceReplyMaterializationResult(materialized)
+    }
+
+    internal suspend fun discardAudio(message: UIMessage) {
+        audioGenerator.discard(message.chatVoiceReply()?.segments.orEmpty().flatMap { it.audioSegments })
     }
 }
+
+internal data class ChatVoiceReplyMaterializationResult(
+    val message: UIMessage,
+    val newError: ChatVoiceReplyError? = null,
+)
 
 internal data class ChatVoiceReplyMaterializationTarget(
     val replyMessage: UIMessage,

@@ -13,4 +13,22 @@ class VoiceCallInviteDeadlineTest {
         assertEquals("answered", invite.copy(status = "answered").effectiveStatus(90_000))
         assertEquals("declined", invite.copy(status = "declined").effectiveStatus(90_000))
     }
+
+    @Test fun heartbeatUsesOriginalSixtySecondDeadlineAcrossEntryPoints() {
+        val invite = VoiceCallInviteDeadline(
+            id = "call",
+            conversationId = "conversation",
+            toolCallId = "call",
+            initiatedAtMillis = 1_000,
+            heartbeatCaller = HeartbeatVoiceCallCaller("assistant", "Assistant", "Hello"),
+        )
+
+        assertEquals(60_000L, invite.remainingMillis(1_000))
+        assertEquals(30_000L, invite.remainingMillis(31_000))
+        assertEquals("pending", invite.effectiveStatus(60_999))
+        assertEquals(0L, invite.remainingMillis(61_000))
+        assertEquals("missed", invite.effectiveStatus(61_000))
+        assertEquals("answered", invite.copy(status = "answered").effectiveStatus(61_000))
+        assertEquals("declined", invite.copy(status = "declined").effectiveStatus(61_000))
+    }
 }

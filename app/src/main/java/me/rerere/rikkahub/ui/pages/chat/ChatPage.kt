@@ -91,11 +91,13 @@ import me.rerere.rikkahub.data.model.momentScopeId
 import me.rerere.rikkahub.data.model.personaScopeId
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.data.voice.voiceCallRecord
+import me.rerere.rikkahub.data.voice.VOICE_CALL_UNAVAILABLE_MESSAGE
 import me.rerere.rikkahub.ui.components.ai.ChatInput
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
 import me.rerere.rikkahub.ui.components.ui.RikkaConfirmDialog
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.context.Navigator
 import me.rerere.rikkahub.ui.hooks.ChatInputState
@@ -118,6 +120,8 @@ fun ChatPage(
     initialAssistantId: Uuid? = null,
     requestedMomentsScopeId: Uuid? = null,
     onMomentsRouteHandled: (() -> Unit)? = null,
+    heartbeatAnswerId: String? = null,
+    onHeartbeatAnswerHandled: (String) -> Unit = {},
 ) {
     val vm: ChatVM = koinViewModel(
         parameters = {
@@ -140,6 +144,9 @@ fun ChatPage(
     val initialization = vm.conversationInitialization
     val initializationError = (initialization as? UiState.Error)?.error
     val isInitializing = setting.init || initialization !is UiState.Success
+    LaunchedEffect(heartbeatAnswerId, initializationError) {
+        if (heartbeatAnswerId != null && initializationError != null) onHeartbeatAnswerHandled(heartbeatAnswerId)
+    }
     var momentsVisible by rememberSaveable(id) { mutableStateOf(false) }
 
     val momentsRoutePending = onMomentsRouteHandled != null
@@ -267,6 +274,8 @@ fun ChatPage(
                             errors = errors,
                             onDismissError = { vm.dismissError(it) },
                             onClearAllErrors = { vm.clearAllErrors() },
+                            heartbeatAnswerId = heartbeatAnswerId.takeUnless { isInitializing },
+                            onHeartbeatAnswerHandled = onHeartbeatAnswerHandled,
                         )
                     }
                 }
@@ -300,6 +309,8 @@ fun ChatPage(
                             errors = errors,
                             onDismissError = { vm.dismissError(it) },
                             onClearAllErrors = { vm.clearAllErrors() },
+                            heartbeatAnswerId = heartbeatAnswerId.takeUnless { isInitializing },
+                            onHeartbeatAnswerHandled = onHeartbeatAnswerHandled,
                         )
                     }
                     BackHandler(drawerState.isOpen) {
@@ -370,6 +381,8 @@ private fun ChatPageContent(
     errors: List<ChatError>,
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
+    heartbeatAnswerId: String?,
+    onHeartbeatAnswerHandled: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
@@ -390,6 +403,23 @@ private fun ChatPageContent(
     val incomingVoiceCall = conversation.currentMessages
         .pendingIncomingVoiceCall()
         ?.takeUnless { it.toolCallId == handledIncomingVoiceCallId }
+    val ttsState = LocalTTSState.current
+    val ttsProviderReady by ttsState.isProviderReady.collectAsStateWithLifecycle()
+    val ttsAvailable by ttsState.isAvailable.collectAsStateWithLifecycle()
+    LaunchedEffect(heartbeatAnswerId, ttsProviderReady, ttsAvailable) {
+        val invitationId = heartbeatAnswerId ?: return@LaunchedEffect
+        if (!ttsProviderReady) return@LaunchedEffect
+        val request = conversation.currentMessages.pendingIncomingVoiceCall(heartbeatId = invitationId)
+        if (!ttsAvailable) {
+            toaster.show(VOICE_CALL_UNAVAILABLE_MESSAGE, type = ToastType.Error)
+        } else if (!voiceCallVisible && request != null && vm.acceptHeartbeatVoiceCall(invitationId)) {
+            awaitInitialVoiceCallReply = true
+            initialVoiceCallAssistantMessageId = request.assistantMessageId
+            initialVoiceCallToolCallId = request.toolCallId
+            voiceCallVisible = true
+        }
+        onHeartbeatAnswerHandled(invitationId)
+    }
     val momentsEnabled = assistant.momentsEnabled
     val momentScopeId = conversation.momentScopeId(assistant)
     val anonymousQuestionBoxEnabled = assistant.anonymousQuestionBoxEnabled

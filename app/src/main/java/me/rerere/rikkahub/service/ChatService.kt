@@ -76,6 +76,7 @@ import me.rerere.rikkahub.data.ai.tools.REQUEST_VOICE_CALL_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.chatInputTransformers
+import me.rerere.rikkahub.data.ai.transformers.HeartbeatVoiceCallContextTransformer
 import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
@@ -273,9 +274,17 @@ class ChatService(
 
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
         when (event) {
-            Lifecycle.Event.ON_START -> _isForeground.value = true
+            Lifecycle.Event.ON_START -> {
+                _isForeground.value = true
+                appScope.launch(Dispatchers.Main) {
+                    VoiceCallInviteDeadlines.setHeartbeatForeground(context, true)
+                    VoiceCallInviteDeadlines.pendingReceipts(context).forEach(::recordHeartbeatVoiceCallOutcome)
+                }
+            }
             Lifecycle.Event.ON_STOP -> {
                 _isForeground.value = false
+                VoiceCallInviteDeadlines.setHeartbeatForeground(context, false)
+                    ?.let(::recordHeartbeatVoiceCallOutcome)
                 startBackgroundGenerationIfNeeded()
             }
             else -> {}
@@ -670,10 +679,84 @@ class ChatService(
         reason: String = "",
         answer: String? = null,
     ) {
+        if (VoiceCallInviteDeadlines.forTool(context, toolCallId)?.heartbeatCaller != null) return
+        resumeToolApproval(conversationId, toolCallId, approved, reason, answer)
+    }
+
+    internal fun acceptHeartbeatVoiceCall(conversationId: Uuid, invitationId: String): Boolean {
+        val session = getOrCreateSession(conversationId)
+        if (session.isGenerating || VoiceCallSessionRegistry.isActive()) return false
+        val conversation = session.state.value
+        val tool = conversation.currentMessages.lastOrNull()?.getTools()?.firstOrNull {
+            it.toolCallId == invitationId && it.isPending && it.isHeartbeatVoiceCall()
+        } ?: return false
+        val storedInvite = VoiceCallInviteDeadlines.forTool(context, tool.toolCallId) ?: return false
+        if (storedInvite.conversationId != conversationId.toString() ||
+            storedInvite.heartbeatCaller?.assistantId != conversation.assistantId.toString()
+        ) return false
+        VoiceCallInviteDeadlines.finishHeartbeatAnswer(context, invitationId, accepted = true) ?: return false
+        resumeToolApproval(conversationId, tool.toolCallId, approved = true, heartbeatAccepted = true)
+        return true
+    }
+
+    internal fun abandonHeartbeatVoiceCallAnswer(invitationId: String) {
+        val resolved = VoiceCallInviteDeadlines.finishHeartbeatAnswer(context, invitationId, accepted = false) ?: return
+        recordHeartbeatVoiceCallOutcome(resolved)
+    }
+
+    internal fun declineHeartbeatVoiceCall(invitationId: String): Job? {
+        val resolved = VoiceCallInviteDeadlines.resolveHeartbeat(context, invitationId, "declined") ?: return null
+        return recordHeartbeatVoiceCallOutcome(resolved)
+    }
+
+    internal fun recordHeartbeatVoiceCallOutcome(invitation: VoiceCallInviteDeadline): Job? {
+        val conversationId = Uuid.parseOrNull(invitation.conversationId) ?: return null
+        val toolId = invitation.toolCallId ?: return null
+        return closeHeartbeatVoiceCallTool(conversationId, toolId, invitation.status, receiptId = invitation.id)
+    }
+
+    internal fun closeHeartbeatVoiceCallTool(
+        conversationId: Uuid, toolId: String, status: String, receiptId: String? = null,
+    ): Job =
+        appScope.launch(Dispatchers.IO) {
+            val reason = when (status) {
+                "missed" -> "The voice call was not answered within 60 seconds."
+                "declined" -> "The user declined the voice call."
+                else -> "The voice call invitation could not be delivered."
+            }
+            updateStoredConversation(conversationId) { conversation ->
+                conversation.copy(messageNodes = conversation.messageNodes.map { node ->
+                    node.copy(messages = node.messages.map { message ->
+                        message.copy(parts = message.parts.map { part ->
+                            if (part is UIMessagePart.Tool && part.toolCallId == toolId && part.isPending && part.isHeartbeatVoiceCall()) {
+                                part.copy(
+                                    approvalState = ToolApprovalState.Denied(reason),
+                                    output = listOf(UIMessagePart.Text(buildJsonObject {
+                                        put("success", false)
+                                        put("status", status)
+                                        put("message", reason)
+                                    }.toString())),
+                                )
+                            } else part
+                        })
+                    })
+                })
+            }
+            if (receiptId != null) VoiceCallInviteDeadlines.acknowledgeReceipt(context, receiptId)
+        }
+
+    private fun resumeToolApproval(
+        conversationId: Uuid,
+        toolCallId: String,
+        approved: Boolean,
+        reason: String = "",
+        answer: String? = null,
+        heartbeatAccepted: Boolean = false,
+    ) {
         val session = getOrCreateSession(conversationId)
         val invite = VoiceCallInviteDeadlines.forTool(context, toolCallId)
         val inviteStatus = invite?.effectiveStatus(System.currentTimeMillis())
-        val effectiveApproved = approved && (inviteStatus == null || inviteStatus == "pending")
+        val effectiveApproved = approved && (heartbeatAccepted || inviteStatus == null || inviteStatus == "pending")
         val effectiveReason = if (approved && !effectiveApproved) {
             if (inviteStatus == "missed") "The voice call was not answered within 30 seconds." else "The voice call invitation is no longer active."
         } else reason
@@ -1084,6 +1167,7 @@ class ChatService(
                     addAll(memoryRepository.getMemories(MemoryScope.assistant(assistant.id)))
                 },
                 inputTransformers = buildList {
+                    add(HeartbeatVoiceCallContextTransformer)
                     addAll(chatInputTransformers)
                     add(templateTransformer)
                 },

@@ -7,6 +7,9 @@
   <string name="about_page_title">關於</string>
   <string name="about_page_version">版本</string>
   <string name="about_page_website">作者小紅書</string>
+  <string name="notification_voice_call_channel">助理來電</string>
+  <string name="heartbeat_voice_call_answer">接聽</string>
+  <string name="heartbeat_voice_call_decline">掛斷</string>
   <string name="add">添加</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">語音辨識</string>

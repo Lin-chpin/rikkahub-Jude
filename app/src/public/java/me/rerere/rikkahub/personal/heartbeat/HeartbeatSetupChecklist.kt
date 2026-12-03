@@ -8,6 +8,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -18,14 +22,31 @@ import me.rerere.rikkahub.R
 internal fun HeartbeatSetupChecklist(
     model: Model?,
     notificationReady: Boolean,
+    fullScreenCallReady: Boolean?,
+    accessibilityReady: Boolean?,
     exactAlarmReady: Boolean,
     batteryOptimizationIgnored: Boolean?,
     onRequestNotifications: () -> Unit,
+    onOpenFullScreenCallSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onRequestExactAlarm: () -> Unit,
     onOpenBatterySettings: () -> Unit,
 ) {
+    var selectedPermission by rememberSaveable { mutableStateOf<HeartbeatSetupPermission?>(null) }
+    selectedPermission?.let { permission ->
+        val (ready, openSettings) = when (permission) {
+            HeartbeatSetupPermission.FULL_SCREEN_CALL -> fullScreenCallReady to onOpenFullScreenCallSettings
+            HeartbeatSetupPermission.ACCESSIBILITY -> accessibilityReady to onOpenAccessibilitySettings
+        }
+        if (ready != null) {
+            HeartbeatPermissionGuide(permission, ready, openSettings) { selectedPermission = null }
+        }
+    }
+
     if (model != null &&
         notificationReady &&
+        fullScreenCallReady != false &&
+        accessibilityReady != false &&
         exactAlarmReady &&
         batteryOptimizationIgnored == true
     ) {
@@ -72,6 +93,30 @@ internal fun HeartbeatSetupChecklist(
             actionLabel = if (notificationReady) null else stringResource(R.string.heartbeat_setup_open_settings),
             onAction = if (notificationReady) null else onRequestNotifications,
         )
+        if (fullScreenCallReady != null) {
+            HeartbeatSetupRow(
+                title = stringResource(R.string.heartbeat_setup_full_screen_call_title),
+                detail = stringResource(
+                    if (fullScreenCallReady) R.string.heartbeat_setup_permission_ready
+                    else R.string.heartbeat_setup_full_screen_call_missing,
+                ),
+                status = if (fullScreenCallReady) HeartbeatSetupStatus.READY else HeartbeatSetupStatus.ACTION_REQUIRED,
+                actionLabel = stringResource(R.string.heartbeat_setup_permission_check),
+                onAction = { selectedPermission = HeartbeatSetupPermission.FULL_SCREEN_CALL },
+            )
+        }
+        if (accessibilityReady != null) {
+            HeartbeatSetupRow(
+                title = stringResource(R.string.heartbeat_setup_accessibility_title),
+                detail = stringResource(
+                    if (accessibilityReady) R.string.sentinel_permission_ready
+                    else R.string.heartbeat_setup_accessibility_missing,
+                ),
+                status = if (accessibilityReady) HeartbeatSetupStatus.READY else HeartbeatSetupStatus.ACTION_REQUIRED,
+                actionLabel = stringResource(R.string.heartbeat_setup_permission_check),
+                onAction = { selectedPermission = HeartbeatSetupPermission.ACCESSIBILITY },
+            )
+        }
         HeartbeatSetupRow(
             title = stringResource(R.string.heartbeat_setup_exact_alarm_title),
             detail = if (exactAlarmReady) {

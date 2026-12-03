@@ -1,6 +1,13 @@
 package me.rerere.rikkahub.data.voice
 
+import android.util.Log
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.ChatVoiceAudioSegment
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
@@ -13,7 +20,6 @@ import me.rerere.tts.model.AudioFormat
 import me.rerere.tts.provider.TTSManager
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.tts.provider.isElevenLabsV4Family
-import kotlinx.coroutines.CancellationException
 
 class ChatVoiceReplyAudioGenerator(
     ttsManager: TTSManager,
@@ -43,35 +49,50 @@ class ChatVoiceReplyAudioGenerator(
         }
         if (chunks.isEmpty()) throw ChatVoiceReplyGenerationException(ChatVoiceReplyErrorCode.EMPTY_TEXT)
 
-        val audioSegments = chunks.map { chunk ->
-            val response = synthesizer.synthesize(provider, chunk)
-            if (response.audioData.isEmpty()) {
-                throw ChatVoiceReplyGenerationException(ChatVoiceReplyErrorCode.EMPTY_AUDIO)
+        val audioSegments = mutableListOf<ChatVoiceAudioSegment>()
+        try {
+            chunks.forEach { chunk ->
+                val response = synthesizer.synthesize(provider, chunk)
+                if (response.audioData.isEmpty()) {
+                    throw ChatVoiceReplyGenerationException(ChatVoiceReplyErrorCode.EMPTY_AUDIO)
+                }
+                currentCoroutineContext().ensureActive()
+                try {
+                    // Track each file before cancellation can interrupt the caller.
+                    withContext(NonCancellable) {
+                        val file = filesManager.saveUploadFromBytes(
+                            bytes = response.audioData,
+                            displayName = "chat-voice-message",
+                            mimeType = response.format.toMimeType(),
+                        )
+                        audioSegments += ChatVoiceAudioSegment(
+                            text = chunk.text,
+                            audioUri = filesManager.getFile(file).toUri().toString(),
+                            format = response.format.name,
+                            sampleRate = response.sampleRate,
+                        )
+                    }
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    throw ChatVoiceReplyGenerationException(ChatVoiceReplyErrorCode.AUDIO_STORAGE, error)
+                }
             }
-            val managedFile = try {
-                filesManager.saveUploadFromBytes(
-                    bytes = response.audioData,
-                    displayName = "chat-voice-message",
-                    mimeType = response.format.toMimeType(),
-                )
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                throw ChatVoiceReplyGenerationException(ChatVoiceReplyErrorCode.AUDIO_STORAGE, error)
-            }
-            val audioUri = try {
-                filesManager.getFile(managedFile).toUri().toString()
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                throw ChatVoiceReplyGenerationException(ChatVoiceReplyErrorCode.AUDIO_STORAGE, error)
-            }
-            ChatVoiceAudioSegment(
-                text = chunk.text,
-                audioUri = audioUri,
-                format = response.format.name,
-                sampleRate = response.sampleRate,
-            )
+            currentCoroutineContext().ensureActive()
+        } catch (error: Throwable) {
+            discard(audioSegments)
+            throw error
         }
         return listOf(ChatVoiceReplyAudioGroup(speechText, audioSegments))
+    }
+
+    internal suspend fun discard(audioSegments: List<ChatVoiceAudioSegment>) {
+        if (audioSegments.isEmpty()) return
+        withContext(NonCancellable) {
+            withContext(Dispatchers.IO) {
+                runCatching { filesManager.deleteChatFiles(audioSegments.map { it.audioUri.toUri() }) }
+                    .onFailure { Log.w("ChatVoiceReply", "Audio cleanup failed type=${it::class.simpleName}") }
+            }
+        }
     }
 }
 

@@ -112,6 +112,7 @@
         android:value="background AI chat generation and tool execution" />
     </service>
     <receiver android:name=".service.VoiceCallInviteTimeoutReceiver" android:exported="false" />
+    <receiver android:name=".service.HeartbeatVoiceCallDeclineReceiver" android:exported="false" />
 
     <service
       android:name=".service.MomentsReplyService"

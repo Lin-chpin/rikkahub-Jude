@@ -35,6 +35,7 @@ import me.rerere.rikkahub.utils.readClipboardText
 import me.rerere.rikkahub.utils.writeClipboardText
 import me.rerere.usagetracker.UsageStatsPeriod
 import me.rerere.usagetracker.UsageStatsReader
+import me.rerere.weather.WeatherLocationUnavailableException
 import me.rerere.weather.WeatherRepository
 import kotlinx.coroutines.flow.first
 import java.time.Instant
@@ -46,6 +47,11 @@ import java.util.Locale
 import kotlin.uuid.Uuid
 
 const val REQUEST_VOICE_CALL_TOOL_NAME = "request_voice_call"
+internal const val LOCAL_WEATHER_TOOL_NAME = "get_local_weather"
+internal const val LOCAL_WEATHER_TOOL_DESCRIPTION =
+    "Get current weather and a short forecast for the user's local Android device location. " +
+        "This reads the device location only after Android location permission has been granted, " +
+        "then calls the built-in weather API directly from the app."
 
 @Serializable
 sealed class LocalToolOption {
@@ -688,13 +694,10 @@ class LocalTools(
 
     val weatherTool by lazy {
         Tool(
-            name = "get_local_weather",
-            description = """
-                Get current weather and a short forecast for the user's local Android device location.
-                This reads the device location only after Android location permission has been granted, then calls the built-in weather API directly from the app.
-                Use this only when the user asks about local weather, temperature, rain, wind, or forecast.
-                The tool requires user approval before each execution because location can be sensitive.
-            """.trimIndent().replace("\n", " "),
+            name = LOCAL_WEATHER_TOOL_NAME,
+            description = "$LOCAL_WEATHER_TOOL_DESCRIPTION " +
+                "Use this only when the user asks about local weather, temperature, rain, wind, or forecast. " +
+                "The tool requires user approval before each execution because location can be sensitive.",
             parameters = {
                 InputSchema.Obj(properties = buildJsonObject { })
             },
@@ -705,7 +708,17 @@ class LocalTools(
                         put("error", "Location permission is not granted.")
                     }
                 } else {
-                    weatherRepository.loadLocalWeather().toJson()
+                    try {
+                        weatherRepository.loadLocalWeather().toJson()
+                    } catch (_: WeatherLocationUnavailableException) {
+                        buildJsonObject {
+                            put(
+                                "error",
+                                "Device location is unavailable. Check location services. " +
+                                    "Android may restrict location access while the app is in the background.",
+                            )
+                        }
+                    }
                 }
                 listOf(UIMessagePart.Text(payload.toString()))
             }

@@ -551,6 +551,9 @@
   <string name="notification_live_update_writing">Writing response...</string>
   <string name="notification_voice_call_title">%1$s is inviting you to a voice call</string>
   <string name="notification_voice_call_default_reason">The assistant would like to talk with you.</string>
+  <string name="notification_voice_call_channel">Assistant calls</string>
+  <string name="heartbeat_voice_call_answer">Answer</string>
+  <string name="heartbeat_voice_call_decline">Decline</string>
   <string name="notification_web_server_running">Web Server Running</string>
   <string name="notification_web_server_starting">Starting...</string>
   <string name="notification_web_server_stop">Stop</string>

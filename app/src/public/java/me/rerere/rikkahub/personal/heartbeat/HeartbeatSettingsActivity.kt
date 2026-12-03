@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import android.app.AlarmManager
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -50,6 +52,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
@@ -78,6 +81,7 @@ class HeartbeatSettingsActivity : ComponentActivity() {
     private var requestedAssistantId by mutableStateOf<String?>(null)
     private var noticeAssistantIdToClear: String? = null
     private var exactAlarmAllowed by mutableStateOf(true)
+    private var fullScreenCallAllowed by mutableStateOf<Boolean?>(null)
     private var batteryOptimizationIgnored by mutableStateOf<Boolean?>(null)
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -113,6 +117,7 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                 val diagnostics by assistantStore.diagnostics.collectAsStateWithLifecycle()
                 val sentinelState by assistantStore.sentinelState.collectAsStateWithLifecycle()
                 val sentinelDiagnostics by assistantStore.sentinelDiagnostics.collectAsStateWithLifecycle()
+                val sentinelAccessibilityReady by SentinelCaptureService.available.collectAsStateWithLifecycle()
                 val nextTriggerAt by assistantStore.nextTriggerAt.collectAsStateWithLifecycle()
                 var draft by remember(currentAssistantId, storedConfig) {
                     mutableStateOf(storedConfig)
@@ -188,9 +193,19 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                         HeartbeatSetupChecklist(
                             model = currentModel,
                             notificationReady = notificationPermissionState.allPermissionsGranted,
+                            fullScreenCallReady = fullScreenCallAllowed.takeIf {
+                                LocalToolOption.VoiceCall in currentAssistant.localTools
+                            },
+                            accessibilityReady = sentinelAccessibilityReady.takeIf {
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                            },
                             exactAlarmReady = exactAlarmAllowed,
                             batteryOptimizationIgnored = batteryOptimizationIgnored,
                             onRequestNotifications = notificationPermissionState::requestPermissions,
+                            onOpenFullScreenCallSettings = ::openFullScreenCallSettings,
+                            onOpenAccessibilitySettings = {
+                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            },
                             onRequestExactAlarm = ::requestExactAlarmPermissionIfNeeded,
                             onOpenBatterySettings = ::openBatteryOptimizationSettings,
                         )
@@ -410,6 +425,9 @@ class HeartbeatSettingsActivity : ComponentActivity() {
 
     private fun refreshSetupChecks() {
         exactAlarmAllowed = canScheduleExactAlarms()
+        fullScreenCallAllowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+        } else null
         batteryOptimizationIgnored = isIgnoringBatteryOptimizations()
     }
 
@@ -439,6 +457,17 @@ class HeartbeatSettingsActivity : ComponentActivity() {
 
     private fun openBatteryOptimizationSettings() {
         startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+
+    private fun openFullScreenCallSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        try {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")),
+            )
+        } catch (_: ActivityNotFoundException) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
     }
 
     override fun onDestroy() {

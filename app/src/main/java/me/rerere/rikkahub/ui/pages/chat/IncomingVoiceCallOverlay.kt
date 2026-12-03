@@ -69,6 +69,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.service.VoiceCallInviteDeadlines
+import me.rerere.rikkahub.service.isHeartbeatVoiceCall
 import kotlin.math.roundToInt
 
 internal data class IncomingVoiceCallRequest(
@@ -77,21 +78,22 @@ internal data class IncomingVoiceCallRequest(
     val reason: String,
 )
 
-internal fun List<UIMessage>.pendingIncomingVoiceCall(): IncomingVoiceCallRequest? {
+internal fun List<UIMessage>.pendingIncomingVoiceCall(heartbeatId: String? = null): IncomingVoiceCallRequest? {
+    fun matches(tool: UIMessagePart.Tool): Boolean =
+        tool.toolName == REQUEST_VOICE_CALL_TOOL_NAME && tool.isPending &&
+            if (heartbeatId == null) !tool.isHeartbeatVoiceCall()
+            else tool.toolCallId == heartbeatId && tool.isHeartbeatVoiceCall()
+
     val pendingMessage = asReversed()
         .asSequence()
         .firstOrNull { message ->
             message.parts
                 .filterIsInstance<UIMessagePart.Tool>()
-                .any { tool ->
-                    tool.toolName == REQUEST_VOICE_CALL_TOOL_NAME && tool.isPending
-                }
+                .any(::matches)
         } ?: return null
     val pendingTool = pendingMessage.parts
         .filterIsInstance<UIMessagePart.Tool>()
-        .first { tool ->
-            tool.toolName == REQUEST_VOICE_CALL_TOOL_NAME && tool.isPending
-        }
+        .first(::matches)
 
     val input = pendingTool.inputAsJson() as? JsonObject
     val reason = input

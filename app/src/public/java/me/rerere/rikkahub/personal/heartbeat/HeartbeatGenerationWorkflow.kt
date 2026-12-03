@@ -1,12 +1,18 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import android.content.Context
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.catch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -45,11 +51,16 @@ import me.rerere.rikkahub.data.model.MemoryScope
 import me.rerere.rikkahub.data.model.messagesForGeneration
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
+import me.rerere.rikkahub.data.voice.chatVoiceReply
 import me.rerere.rikkahub.service.ChatService
-import me.rerere.rikkahub.service.VoiceCallNotifications
 import me.rerere.rikkahub.service.VoiceCallInviteDeadlines
+import me.rerere.rikkahub.service.HEARTBEAT_VOICE_CALL_METADATA
+import me.rerere.rikkahub.service.HeartbeatVoiceCallCaller
+import me.rerere.rikkahub.data.ai.transformers.HeartbeatVoiceCallContextTransformer
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import kotlin.time.TimeMark
 import kotlin.uuid.Uuid
 
 class HeartbeatGenerationWorkflow(
@@ -59,6 +70,7 @@ class HeartbeatGenerationWorkflow(
     private val conversationRepository: ConversationRepository by inject()
     private val memoryRepository: MemoryRepository by inject()
     private val generationHandler: GenerationHandler by inject()
+    private val voiceReplyMaterializer: ChatVoiceReplyMaterializer by inject()
     private val templateTransformer: TemplateTransformer by inject()
     private val localTools: LocalTools by inject()
     private val mcpManager: McpManager by inject()
@@ -68,6 +80,7 @@ class HeartbeatGenerationWorkflow(
     private val privateExperienceStore = HeartbeatPrivateExperienceStore(context)
     suspend fun run(
         config: HeartbeatConfig,
+        runDeadline: TimeMark,
         mode: HeartbeatExecutionMode = HeartbeatExecutionMode.LIVE,
         manualTrigger: Boolean = false,
         runStartedAtMillis: Long = System.currentTimeMillis(),
@@ -170,7 +183,12 @@ class HeartbeatGenerationWorkflow(
                     }.orEmpty(),
             )
             val requestMessages = history + prompt
-            val filteredTools = HeartbeatToolPolicy(effectiveConfig).filter(allAvailableTools, mode)
+            val filteredTools = HeartbeatToolPolicy(effectiveConfig).filter(allAvailableTools, mode).map { tool ->
+                // Approval is resumed by the call UI after the pending invocation has been stored.
+                if (isLiveRun && tool.name == REQUEST_VOICE_CALL_TOOL_NAME && settings.getSelectedTTSProvider() != null) {
+                    tool.copy(needsApproval = true)
+                } else tool
+            }
             val allowedTools = sentinelRun?.guard(filteredTools) ?: filteredTools
             // Heartbeat is bound to the conversation it is about; assistant/global scopes
             // would reintroduce cross-window memory leakage during background runs.
@@ -212,6 +230,7 @@ class HeartbeatGenerationWorkflow(
                     }
                 },
                 inputTransformers = listOf(
+                    HeartbeatVoiceCallContextTransformer,
                     TimeReminderTransformer,
                     PromptInjectionTransformer,
                     PlaceholderTransformer,
@@ -271,20 +290,33 @@ class HeartbeatGenerationWorkflow(
                 return block.toGenerationResult()
             }
 
+            if (isLiveRun && generatedReply != null) {
+                val callTool = generatedReply.parts.filterIsInstance<UIMessagePart.Tool>().firstOrNull {
+                    it.toolName == REQUEST_VOICE_CALL_TOOL_NAME && it.isPending
+                }
+                if (callTool != null) {
+                    return publishIncomingCall(
+                        conversationId, assistant, generatedReply, callTool, runStartedAtMillis,
+                        createIfMissing = storedConversation == null,
+                        sentinelEvidence = sentinelReplyEvidence(
+                            generatedMessages.drop(requestMessages.size), sentinelRun?.replyScreenshotPart(),
+                        ),
+                        onSaved = { sentinelRun?.markReplyScreenshotDelivered() },
+                    )
+                }
+            }
+
             if (isLiveRun && goodNightActive) {
                 updateGoodNightNoUsageCounter(generatedMessages.drop(requestMessages.size), config.assistantId)
             }
 
-            val rawGeneratedText = generatedReply?.toText().orEmpty()
-            val modelGeneratedText = rawGeneratedText
-                .replace(PASS_MARKER, "")
-                .trim()
+            val responseMessages = generatedMessages.drop(requestMessages.size)
+            val replyContent = resolveHeartbeatReplyContent(generatedReply, responseMessages, allowVoice = isLiveRun)
             val sentinelUsed = sentinelRun?.wasUsed() == true
-            val explicitPass = PASS_MARKER.containsMatchIn(rawGeneratedText)
             val finalResponseRequestedTool = generatedReply?.parts
                 ?.filterIsInstance<UIMessagePart.Tool>()
                 ?.isNotEmpty() == true
-            val modelPassed = explicitPass || modelGeneratedText.isBlank()
+            val modelPassed = replyContent.explicitPass || replyContent.text.isBlank()
             if (modelPassed && !sentinelUsed) {
                 recordExperience(mode, conversationId, "PASS", desireState)
                 return HeartbeatGenerationResult(
@@ -297,9 +329,9 @@ class HeartbeatGenerationWorkflow(
                 )
             }
             val generatedText = if (modelPassed && sentinelUsed) {
-                sentinelNoBodyReceipt(explicitPass, finalResponseRequestedTool)
+                sentinelNoBodyReceipt(replyContent.explicitPass, finalResponseRequestedTool)
             } else {
-                modelGeneratedText
+                replyContent.text
             }
 
             val decision = HeartbeatDecisionEngine(
@@ -335,16 +367,19 @@ class HeartbeatGenerationWorkflow(
                 )
             }
 
-            val message = requireNotNull(generatedReply).copy(
-                parts = buildList {
-                    add(UIMessagePart.Text(generatedText))
-                    addAll(sentinelReplyEvidence(
-                        generatedMessages.drop(requestMessages.size), sentinelRun?.replyScreenshotPart(),
-                    ))
-                },
-                annotations = emptyList(),
+            val voiceReply = replyContent.voiceTarget?.takeUnless { modelPassed }?.let { target ->
+                synthesizeHeartbeatVoiceReply(
+                    runDeadline = runDeadline,
+                    synthesize = { voiceReplyMaterializer.materializeReply(conversationId, target, settings).message },
+                    discard = voiceReplyMaterializer::discardAudio,
+                )
+            }
+            val message = requireNotNull(generatedReply).heartbeatDeliveryMessage(
+                text = generatedText,
+                voiceReply = voiceReply,
+                sentinelEvidence = sentinelReplyEvidence(responseMessages, sentinelRun?.replyScreenshotPart()),
             )
-            val savedConversationId = appendMessage(
+            val savedConversationId = appendReply(
                 conversationId = conversationId,
                 assistant = assistant,
                 message = message,
@@ -536,27 +571,6 @@ class HeartbeatGenerationWorkflow(
                             )
                         },
                     )
-                    tool.name == REQUEST_VOICE_CALL_TOOL_NAME && voiceCallConfigured -> tool.copy(
-                        needsApproval = false,
-                        execute = { arguments ->
-                            VoiceCallNotifications.show(
-                                context = context,
-                                conversationId = conversationId.toString(),
-                                senderName = assistant.name.ifBlank { "AI" },
-                                reasonPayload = arguments.toString(),
-                                channelId = HeartbeatNotifications.CHANNEL_ID,
-                            )
-                            listOf(
-                                UIMessagePart.Text(
-                                    buildJsonObject {
-                                        put("success", true)
-                                        put("status", "notified")
-                                        put("instruction", "The user was notified. The call is not connected yet.")
-                                    }.toString(),
-                                ),
-                            )
-                        },
-                    )
                     else -> tool
                 }
             },
@@ -574,6 +588,74 @@ class HeartbeatGenerationWorkflow(
         addAll(buildMcpTools(mcpManager.getAllAvailableTools(settings, assistant)) { serverId, name, arguments ->
             mcpManager.callTool(serverId, name, arguments, suppressContentLogs = suppressContentLogs)
         })
+    }
+
+    private suspend fun appendReply(
+        conversationId: Uuid,
+        assistant: Assistant,
+        message: UIMessage,
+        runStartedAtMillis: Long,
+        createIfMissing: Boolean,
+    ): Uuid? {
+        if (message.chatVoiceReply() == null) {
+            return appendMessage(conversationId, assistant, message, runStartedAtMillis, createIfMissing)
+        }
+        var audioAttached = false
+        try {
+            currentCoroutineContext().ensureActive()
+            // Keep audio referenced if cancellation races with the message commit.
+            return withContext(NonCancellable) {
+                try {
+                    appendMessage(conversationId, assistant, message, runStartedAtMillis, createIfMissing)
+                        .also { audioAttached = it != null }
+                } catch (error: Exception) {
+                    // The append may already be visible even when persistence reports a failure.
+                    audioAttached = chatService.getConversationFlow(conversationId).value.messageNodes.any { node ->
+                        node.messages.any { it.id == message.id }
+                    }
+                    throw error
+                }
+            }
+        } finally {
+            if (!audioAttached) voiceReplyMaterializer.discardAudio(message)
+        }
+    }
+
+    private suspend fun publishIncomingCall(
+        conversationId: Uuid,
+        assistant: Assistant,
+        reply: UIMessage,
+        tool: UIMessagePart.Tool,
+        startedAtMillis: Long,
+        createIfMissing: Boolean,
+        sentinelEvidence: List<UIMessagePart>,
+        onSaved: () -> Unit,
+    ): HeartbeatGenerationResult {
+        val pending = tool.copy(metadata = buildJsonObject {
+            tool.metadata?.forEach { (key, value) -> put(key, value) }
+            put(HEARTBEAT_VOICE_CALL_METADATA, true)
+        })
+        val message = reply.copy(
+            parts = reply.parts.filterNot { it is UIMessagePart.Tool } + pending + sentinelEvidence,
+            annotations = emptyList(),
+        )
+        val saved = appendMessage(conversationId, assistant, message, startedAtMillis, createIfMissing)
+        val incoming = saved?.let {
+            onSaved()
+            val arguments = tool.inputAsJson() as? JsonObject
+            val reason = (arguments?.get("reason") as? JsonPrimitive)
+                ?.contentOrNull?.trim().orEmpty()
+            VoiceCallInviteDeadlines.beginHeartbeat(
+                context, conversationId.toString(), tool.toolCallId,
+                HeartbeatVoiceCallCaller(assistant.id.toString(), assistant.name.ifBlank { "AI" }, reason),
+            )
+        }
+        if (incoming == null) {
+            if (saved != null) chatService.closeHeartbeatVoiceCallTool(conversationId, tool.toolCallId, "unavailable").join()
+            return HeartbeatGenerationResult(HeartbeatGenerationOutcome.BUSY, HeartbeatRunReason.CONVERSATION_BUSY)
+        }
+        HeartbeatUserActivity.recordAssistantMessage(context, message, assistant.id.toString(), reschedule = false)
+        return HeartbeatGenerationResult(HeartbeatGenerationOutcome.SENT, HeartbeatRunReason.MESSAGE_SENT)
     }
 
     private suspend fun appendMessage(
@@ -620,7 +702,6 @@ class HeartbeatGenerationWorkflow(
         }
 
     companion object {
-        private val PASS_MARKER = Regex("\\[PASS]", RegexOption.IGNORE_CASE)
         private val GOOD_NIGHT_SYSTEM_PROMPT = """
             你是当前助手的“晚安模式”定时自主唤醒。
             只能使用本请求中包含的工具（已通过后台安全白名单）。不要请求审批，也不要声称存在被屏蔽的工具。

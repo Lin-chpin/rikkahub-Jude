@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.message
 
+import me.rerere.rikkahub.service.isHeartbeatVoiceCall
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -255,7 +257,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                 overflow = TextOverflow.Ellipsis,
             )
         },
-        extra = if (isPending && onToolApproval != null) {
+        extra = if (isPending && !tool.isHeartbeatVoiceCall() && onToolApproval != null) {
             {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

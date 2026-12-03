@@ -158,16 +158,10 @@ internal fun SentinelSettingsSection(
                     Text(stringResource(testResultResource), color = if (verification.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                     verification.response?.let { HeartbeatResponseStats(it, R.string.sentinel_vision_test_usage) }
                 }
-                Text(stringResource(if (captureReady) R.string.sentinel_permission_ready else R.string.sentinel_permission_required))
-                Text(stringResource(R.string.sentinel_accessibility_guide), style = MaterialTheme.typography.bodySmall)
-                Image(
-                    painter = painterResource(R.drawable.sentinel_accessibility_example),
-                    contentDescription = stringResource(R.string.sentinel_accessibility_example),
-                    modifier = Modifier.fillMaxWidth(),
+                SentinelAccessibilityGuide(
+                    ready = captureReady,
+                    onOpenSettings = { context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) },
                 )
-                TextButton(onClick = { context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
-                    Text(stringResource(R.string.sentinel_grant_permission))
-                }
             }
         },
         confirmButton = { TextButton(
@@ -180,4 +174,18 @@ internal fun SentinelSettingsSection(
         ) { Text(stringResource(R.string.sentinel_enable)) } },
         dismissButton = { TextButton(onClick = { showSetup = false }) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+@Composable
+internal fun SentinelAccessibilityGuide(ready: Boolean, onOpenSettings: () -> Unit) {
+    Text(stringResource(if (ready) R.string.sentinel_permission_ready else R.string.sentinel_permission_required))
+    Text(stringResource(R.string.sentinel_accessibility_guide), style = MaterialTheme.typography.bodySmall)
+    Image(
+        painter = painterResource(R.drawable.sentinel_accessibility_example),
+        contentDescription = stringResource(R.string.sentinel_accessibility_example),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    TextButton(onClick = onOpenSettings) {
+        Text(stringResource(R.string.sentinel_grant_permission))
+    }
 }

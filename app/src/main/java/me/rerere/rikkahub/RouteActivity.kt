@@ -73,6 +73,10 @@ import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.event.AppStartupNoticeRegistry
 import me.rerere.rikkahub.service.UsageReminderService
+import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.EXTRA_ANSWER_HEARTBEAT_CALL
+import me.rerere.rikkahub.service.EXTRA_ANSWER_HEARTBEAT_TOKEN
+import me.rerere.rikkahub.service.VoiceCallInviteDeadlines
 import me.rerere.rikkahub.ui.activity.SafeModeActivity
 import me.rerere.rikkahub.ui.components.ui.TTSController
 import me.rerere.rikkahub.ui.context.LocalASRState
@@ -97,6 +101,7 @@ import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantPromptPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantRequestPage
 import me.rerere.rikkahub.ui.pages.backup.BackupPage
 import me.rerere.rikkahub.ui.pages.chat.ChatPage
+import me.rerere.rikkahub.ui.pages.chat.HeartbeatIncomingCallBanner
 import me.rerere.rikkahub.ui.pages.debug.DebugPage
 import me.rerere.rikkahub.ui.pages.developer.DeveloperPage
 import me.rerere.rikkahub.ui.pages.extensions.ExtensionsPage
@@ -149,6 +154,7 @@ const val EXTRA_OPEN_MOMENTS = "openMoments"
 const val EXTRA_MOMENTS_SCOPE_ID = "momentsScopeId"
 
 private const val STATE_MOMENTS_CONVERSATION_ID = "momentsRouteConversationId"
+private const val STATE_HEARTBEAT_CALL_ID = "heartbeatCallId"
 
 private fun Intent.momentsNotificationRoute(): MomentsNotificationRoute? {
     if (!getBooleanExtra(EXTRA_OPEN_MOMENTS, false)) return null
@@ -162,8 +168,10 @@ class RouteActivity : ComponentActivity() {
     private val highlighter by inject<Highlighter>()
     private val okHttpClient by inject<OkHttpClient>()
     private val settingsStore by inject<SettingsStore>()
+    private val chatService by inject<ChatService>()
     private var navStack: MutableList<NavKey>? = null
     private var pendingMomentsRoute by mutableStateOf<MomentsNotificationRoute?>(null)
+    private var heartbeatAnswerId by mutableStateOf<String?>(null)
 
     // Volume key listener registry — last registered handler wins
     internal val volumeKeyListeners = mutableListOf<(isVolumeUp: Boolean) -> Boolean>()
@@ -187,6 +195,11 @@ class RouteActivity : ComponentActivity() {
         disableNavigationBarContrast()
         super.onCreate(savedInstanceState)
         if (CrashHandler.hasCrashed(this)) {
+            intent?.takeIf { incoming ->
+                incoming.getStringExtra(EXTRA_ANSWER_HEARTBEAT_CALL)
+                    ?.let(VoiceCallInviteDeadlines::ownsHeartbeatUnlockAnswer) == true
+            }?.let(::requestHeartbeatNotificationAnswer)
+            heartbeatAnswerId?.let(chatService::abandonHeartbeatVoiceCallAnswer)
             startActivity(Intent(this, SafeModeActivity::class.java))
             finish()
             return
@@ -200,6 +213,12 @@ class RouteActivity : ComponentActivity() {
                     scopeId = savedInstanceState.getString(EXTRA_MOMENTS_SCOPE_ID)?.let(Uuid::parseOrNull),
                 )
             }
+        }
+        val restoredHeartbeatAnswer = savedInstanceState?.getString(STATE_HEARTBEAT_CALL_ID)
+        if (restoredHeartbeatAnswer != null && VoiceCallInviteDeadlines.ownsHeartbeatAnswer(restoredHeartbeatAnswer)) {
+            heartbeatAnswerId = restoredHeartbeatAnswer
+        } else if (savedInstanceState == null) {
+            intent?.let(::requestHeartbeatNotificationAnswer)
         }
         setContent {
             RikkahubTheme {
@@ -225,8 +244,30 @@ class RouteActivity : ComponentActivity() {
         }
     }
 
+    private fun requestHeartbeatVoiceCallAnswer(invitationId: String) {
+        if (VoiceCallInviteDeadlines.claimHeartbeatAnswer(this, invitationId)) heartbeatAnswerId = invitationId
+    }
+
+    private fun requestHeartbeatNotificationAnswer(intent: Intent) {
+        val id = intent.getStringExtra(EXTRA_ANSWER_HEARTBEAT_CALL) ?: return
+        val token = intent.getStringExtra(EXTRA_ANSWER_HEARTBEAT_TOKEN) ?: return
+        if (VoiceCallInviteDeadlines.claimHeartbeatNotificationAnswer(this, id, token)) heartbeatAnswerId = id
+    }
+
+    private fun finishHeartbeatAnswerRoute(id: String) {
+        if (heartbeatAnswerId != id) return
+        chatService.abandonHeartbeatVoiceCallAnswer(id)
+        heartbeatAnswerId = null
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) heartbeatAnswerId?.let(chatService::abandonHeartbeatVoiceCallAnswer)
+        super.onDestroy()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(STATE_HEARTBEAT_CALL_ID, heartbeatAnswerId)
         pendingMomentsRoute?.let {
             outState.putString(STATE_MOMENTS_CONVERSATION_ID, it.conversationId.toString())
             outState.putString(EXTRA_MOMENTS_SCOPE_ID, it.scopeId?.toString())
@@ -268,6 +309,10 @@ class RouteActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.hasExtra(EXTRA_ANSWER_HEARTBEAT_CALL)) {
+            requestHeartbeatNotificationAnswer(intent)
+            return
+        }
         if (intent.getBooleanExtra(EXTRA_OPEN_MODEL_SETTINGS, false)) {
             navStack?.add(Screen.SettingModels)
             intent.removeExtra(EXTRA_OPEN_MODEL_SETTINGS)
@@ -317,6 +362,21 @@ class RouteActivity : ComponentActivity() {
         val backStack = rememberNavBackStack(startScreen)
         SideEffect { this@RouteActivity.navStack = backStack }
 
+        val currentHeartbeatInvite by VoiceCallInviteDeadlines.heartbeatInvitation.collectAsStateWithLifecycle()
+        val requestedAnswer = heartbeatAnswerId
+        val chatService = this@RouteActivity.chatService
+        val answerInvite = currentHeartbeatInvite?.takeIf { it.id == requestedAnswer }
+        LaunchedEffect(backStack, requestedAnswer, answerInvite) {
+            val invitation = answerInvite ?: return@LaunchedEffect
+            val conversationId = invitation.conversationId
+            val existingChat = backStack.indexOfLast { (it as? Screen.Chat)?.id == conversationId }
+            if (existingChat < 0) {
+                backStack.add(Screen.Chat(conversationId, initialAssistantId = invitation.heartbeatCaller?.assistantId))
+            } else {
+                repeat(backStack.lastIndex - existingChat) { backStack.removeLastOrNull() }
+            }
+        }
+
         val momentsRoute = pendingMomentsRoute
         LaunchedEffect(backStack, momentsRoute) {
             momentsRoute?.navigate(backStack)
@@ -365,7 +425,13 @@ class RouteActivity : ComponentActivity() {
                             rememberViewModelStoreNavEntryDecorator(),
                         ),
                         modifier = Modifier.fillMaxSize(),
-                        onBack = { backStack.removeLastOrNull() },
+                        onBack = {
+                            val leavingChat = backStack.lastOrNull() as? Screen.Chat
+                            answerInvite?.takeIf { it.conversationId == leavingChat?.id }?.let {
+                                finishHeartbeatAnswerRoute(it.id)
+                            }
+                            backStack.removeLastOrNull()
+                        },
                         transitionSpec = {
                             if (backStack.size == 1) fadeIn() togetherWith fadeOut()
                             else {
@@ -395,6 +461,10 @@ class RouteActivity : ComponentActivity() {
                                     files = key.files.map { it.toUri() },
                                     nodeId = key.nodeId?.let { Uuid.parse(it) },
                                     initialAssistantId = key.initialAssistantId?.let(Uuid::parseOrNull),
+                                    heartbeatAnswerId = answerInvite?.takeIf {
+                                        it.conversationId == key.id && backStack.lastOrNull() == key
+                                    }?.id,
+                                    onHeartbeatAnswerHandled = ::finishHeartbeatAnswerRoute,
                                     requestedMomentsScopeId = momentTarget?.scopeId,
                                     onMomentsRouteHandled = momentTarget?.let { target ->
                                         {
@@ -634,6 +704,14 @@ class RouteActivity : ComponentActivity() {
                             }
                         }
                     )
+                    currentHeartbeatInvite?.takeUnless { it.id == requestedAnswer }?.let { invitation ->
+                        HeartbeatIncomingCallBanner(
+                            invitation = invitation,
+                            onAnswer = { requestHeartbeatVoiceCallAnswer(invitation.id) },
+                            onDecline = { chatService.declineHeartbeatVoiceCall(invitation.id) },
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
                     AnimatedVisibility(
                         visible = migrationState is MigrationState.Migrating,
                         enter = fadeIn(),

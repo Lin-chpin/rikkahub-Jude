@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import me.rerere.ai.core.Tool
+import me.rerere.rikkahub.data.ai.tools.LOCAL_WEATHER_TOOL_DESCRIPTION
+import me.rerere.rikkahub.data.ai.tools.LOCAL_WEATHER_TOOL_NAME
 
 /**
  * Filters tools before request construction. Execution-time approval is not the primary guard:
@@ -12,14 +14,20 @@ class HeartbeatToolPolicy(private val config: HeartbeatConfig) {
         mode: HeartbeatExecutionMode = HeartbeatExecutionMode.LIVE,
     ): List<Tool> =
         availableTools.mapNotNull { tool ->
-            if (mode == HeartbeatExecutionMode.READ_ONLY_TEST &&
-                classify(tool) != HeartbeatToolRisk.READ_ONLY
-            ) {
+            val risk = classify(tool)
+            if (mode == HeartbeatExecutionMode.READ_ONLY_TEST && risk != HeartbeatToolRisk.READ_ONLY) {
                 return@mapNotNull null
             }
-            when (classify(tool)) {
+            when (risk) {
                 HeartbeatToolRisk.READ_ONLY,
-                HeartbeatToolRisk.AUTONOMOUS -> tool.copy(needsApproval = false)
+                HeartbeatToolRisk.AUTONOMOUS -> tool.copy(
+                    needsApproval = false,
+                    description = if (tool.name == LOCAL_WEATHER_TOOL_NAME) {
+                        "$LOCAL_WEATHER_TOOL_DESCRIPTION Use it when weather is relevant to the heartbeat instructions."
+                    } else {
+                        tool.description
+                    },
+                )
 
                 HeartbeatToolRisk.LOW_RISK_WRITE -> {
                     tool.copy(needsApproval = false).takeIf { config.allowLowRiskWrites }
@@ -30,6 +38,8 @@ class HeartbeatToolPolicy(private val config: HeartbeatConfig) {
 
     fun classify(tool: Tool): HeartbeatToolRisk {
         if (tool.name == SentinelRun.NAME && config.enabled && config.sentinel.enabled) return HeartbeatToolRisk.AUTONOMOUS
+        // The assistant's weather switch controls registration. Saved tool lists may predate heartbeat weather.
+        if (tool.name == LOCAL_WEATHER_TOOL_NAME) return HeartbeatToolRisk.READ_ONLY
         if (tool.name.startsWith(MCP_TOOL_PREFIX)) {
             return if (tool.needsApproval) {
                 HeartbeatToolRisk.HIGH_RISK

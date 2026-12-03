@@ -20,6 +20,8 @@ import me.rerere.common.android.Logging
 import me.rerere.rikkahub.service.VoiceCallSessionRegistry
 import org.koin.core.component.KoinComponent
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 class HeartbeatForegroundService : Service(), KoinComponent {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -273,9 +275,12 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 HeartbeatNotifications.updateServiceStatus(this@HeartbeatForegroundService, generating = true)
 
                 if (privateRun) Logging.log(TAG, "run=$runStartedAtMillis event=start")
-                val result = withTimeout(executionConfig.generationTimeoutSeconds * 1_000L) {
+                val runTimeoutMillis = executionConfig.generationTimeoutSeconds * 1_000L
+                val runDeadline = TimeSource.Monotonic.markNow() + runTimeoutMillis.milliseconds
+                val result = withTimeout(runTimeoutMillis) {
                     HeartbeatGenerationWorkflow(this@HeartbeatForegroundService).run(
                         config = config,
+                        runDeadline = runDeadline,
                         mode = if (readOnlyTest) {
                             HeartbeatExecutionMode.READ_ONLY_TEST
                         } else {

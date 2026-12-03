@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="heartbeat_setup_full_screen_call_title">锁屏来电</string>
+  <string name="heartbeat_setup_full_screen_call_missing">在系统设置中允许全屏通知，便可在锁屏或息屏时显示来电界面。</string>
+</resources>

@@ -56,8 +56,7 @@ class WeatherRepository(
     }
 
     suspend fun loadLocalWeather(): WeatherReport {
-        val location = getDeviceLocation()
-            ?: error("没有可用的本机定位。请先授权定位，并确认系统定位服务已开启。")
+        val location = getDeviceLocation() ?: throw WeatherLocationUnavailableException()
         return loadWeather(location.latitude, location.longitude)
     }
 
@@ -164,6 +163,9 @@ class WeatherRepository(
         }
     }
 }
+
+class WeatherLocationUnavailableException :
+    IllegalStateException("没有可用的本机定位。请先授权定位，并确认系统定位服务已开启。")
 
 data class WeatherReport(
     val latitude: Double,
