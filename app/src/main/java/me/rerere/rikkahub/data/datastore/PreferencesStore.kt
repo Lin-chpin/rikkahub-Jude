@@ -695,15 +695,13 @@ data class ImageGenerationOpenAIConfig(
 @Serializable
 data class McpToolSemanticConfig(
     val enabled: Boolean = false,
-    // The connected chat model is stored by UUID so its own provider credentials remain in use.
     val modelUuid: Uuid? = null,
     val useSeparateApi: Boolean = false,
     val apiKey: String = "",
     val baseUrl: String = "https://api.openai.com/v1",
+    val embeddingModelId: String? = null,
+    // Older saves used these fields for text generation or previous model selections.
     val chatModelId: String = "",
-    val chatCompletionsPath: String = "/chat/completions",
-    val useResponseApi: Boolean = false,
-    // Retained under their old serialized names so saved API credentials still load.
     @SerialName("modelId") val legacyModelId: String = "",
     @SerialName("selectedModelId") val legacySelectedModelId: String = "",
 )

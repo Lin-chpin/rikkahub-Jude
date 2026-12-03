@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -40,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -64,7 +62,6 @@ fun BackgroundPicker(
     backgroundOpacityProvider: (() -> Float)? = null,
     labelResId: Int = R.string.assistant_page_chat_background,
     descriptionResId: Int = R.string.assistant_page_chat_background_desc,
-    isVoiceCallBackground: Boolean = false,
     onUpdate: (String?, BackgroundCropTransform) -> Unit
 ) {
     val filesManager: FilesManager = koinInject()
@@ -169,7 +166,6 @@ fun BackgroundPicker(
                     model = background,
                     crop = crop,
                     opacity = previewOpacity,
-                    isVoiceCallBackground = isVoiceCallBackground,
                     modifier = Modifier
                         .widthIn(max = 160.dp)
                         .aspectRatio(screenAspectRatio),
@@ -292,7 +288,6 @@ fun BackgroundPicker(
                 model = source,
                 crop = editorInitialCrop,
                 opacity = previewOpacity,
-                isVoiceCallBackground = isVoiceCallBackground,
                 onCancel = { dismissCropEditor() },
                 onSave = { draft ->
                     onUpdate(source, draft.normalized())
@@ -308,7 +303,6 @@ private fun BackgroundCropPreview(
     model: String,
     crop: BackgroundCropTransform,
     opacity: Float,
-    isVoiceCallBackground: Boolean,
     modifier: Modifier = Modifier,
     editing: Boolean = false,
     onCancel: () -> Unit = {},
@@ -376,9 +370,6 @@ private fun BackgroundCropPreview(
                     .then(gestureModifier),
             )
         }
-        if (!isVoiceCallBackground) {
-            ChatBackgroundScrim(Modifier.fillMaxSize())
-        }
         if (editing) {
             Column(
                 modifier = Modifier
@@ -442,7 +433,6 @@ private fun BackgroundCropEditor(
     model: String,
     crop: BackgroundCropTransform,
     opacity: Float,
-    isVoiceCallBackground: Boolean,
     onSave: (BackgroundCropTransform) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -462,7 +452,6 @@ private fun BackgroundCropEditor(
                     model = model,
                     crop = crop,
                     opacity = opacity,
-                    isVoiceCallBackground = isVoiceCallBackground,
                     modifier = Modifier.fillMaxSize(),
                     editing = true,
                     onSave = onSave,
@@ -472,19 +461,4 @@ private fun BackgroundCropEditor(
             }
         }
     }
-}
-
-@Composable
-private fun ChatBackgroundScrim(modifier: Modifier = Modifier) {
-    val backgroundColor = MaterialTheme.colorScheme.background
-    Box(
-        modifier = modifier.background(
-            Brush.verticalGradient(
-                colors = listOf(
-                    backgroundColor.copy(alpha = 0.2f),
-                    backgroundColor.copy(alpha = 0.5f),
-                ),
-            ),
-        ),
-    )
 }

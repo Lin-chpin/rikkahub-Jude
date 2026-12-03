@@ -50,6 +50,7 @@ class ToolCatalog {
             totalToolCount = totalToolCount,
             mcpToolCount = mcpTools.size,
             policy = settings.mcpToolLoadingPolicy,
+            semanticSearchEnabled = settings.mcpToolSemanticConfig.enabled,
         )
 
         val frequent = mcpTools.asSequence()
@@ -182,6 +183,7 @@ class ToolCatalog {
             totalToolCount: Int,
             mcpToolCount: Int,
             policy: McpToolLoadingPolicy,
+            semanticSearchEnabled: Boolean = false,
         ): ToolCatalogTier {
             if (mcpToolCount <= 0 || policy == McpToolLoadingPolicy.ALWAYS_FULL) {
                 return ToolCatalogTier.FULL_SCHEMA
@@ -189,10 +191,10 @@ class ToolCatalog {
             return when (policy) {
                 McpToolLoadingPolicy.ALWAYS_FULL -> ToolCatalogTier.FULL_SCHEMA
                 McpToolLoadingPolicy.ALWAYS_ON_DEMAND ->
-                    if (mcpToolCount > 40) ToolCatalogTier.SERVER_SEARCH else ToolCatalogTier.COMPACT_INDEX
+                    if (semanticSearchEnabled || mcpToolCount > 40) ToolCatalogTier.SERVER_SEARCH else ToolCatalogTier.COMPACT_INDEX
                 McpToolLoadingPolicy.AUTO -> when {
                     totalToolCount <= 12 || mcpToolCount <= 10 -> ToolCatalogTier.FULL_SCHEMA
-                    totalToolCount <= 40 -> ToolCatalogTier.COMPACT_INDEX
+                    totalToolCount <= 40 && !semanticSearchEnabled -> ToolCatalogTier.COMPACT_INDEX
                     else -> ToolCatalogTier.SERVER_SEARCH
                 }
             }

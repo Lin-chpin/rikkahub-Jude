@@ -5,9 +5,9 @@
     <string name="setting_mcp_tool_loading_auto">Auto</string>
     <string name="setting_mcp_tool_loading_full_desc">Includes the full schema for every enabled MCP tool in each normal chat request.</string>
     <string name="setting_mcp_tool_loading_full">Full (default)</string>
-    <string name="setting_mcp_tool_loading_on_demand_desc">Starts with a compact tool index and loads full schemas when needed; very large catalogs use server search.</string>
+    <string name="setting_mcp_tool_loading_on_demand_desc">Loads full schemas when needed. With semantic search enabled, chat starts with a server summary instead of the full tool index.</string>
     <string name="setting_mcp_tool_loading_on_demand">On demand (recommended)</string>
-    <string name="setting_mcp_tool_semantic_hint">Large catalog? Choose a chat model for MCP semantic search under Default Models / Prompts.</string>
+    <string name="setting_mcp_tool_semantic_hint">Choose an Embedding model for MCP semantic search under Default Models / Prompts.</string>
     <string name="setting_mcp_usage_guide">Usage guide</string>
     <string name="setting_mcp_usage_guide_desc">Added to the dynamic system prompt when a tool from this server is available.</string>
     <string name="setting_mcp_usage_guide_placeholder">Recommended call order, authentication notes, or parameter cautions</string>

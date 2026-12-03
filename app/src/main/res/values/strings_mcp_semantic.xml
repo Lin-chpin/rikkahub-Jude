@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="setting_model_page_mcp_semantic_model">MCP Semantic Tool Search</string>
-    <string name="setting_model_page_mcp_semantic_follow_chat">Follow current chat model</string>
-    <string name="setting_model_page_mcp_semantic_no_chat_model">No current chat model available</string>
-    <string name="setting_model_page_mcp_semantic_model_desc">Choose a connected chat model, or configure a standalone API with the wrench.</string>
+    <string name="setting_model_page_mcp_semantic_select_embedding">Select an embedding model</string>
+    <string name="setting_model_page_mcp_semantic_enable_first">Enable MCP semantic tool search first.</string>
+    <string name="setting_model_page_mcp_semantic_model_desc">• Recommended: BAAI/bge-m3, Qwen Embedding, or Alibaba Embedding.\n• Avoid: older English-only models and resource-heavy options such as 8B models or 4096-dimensional embeddings.</string>
     <string name="setting_model_page_mcp_semantic_enabled">Enable semantic tool search</string>
     <string name="setting_model_page_mcp_semantic_api">MCP independent API</string>
-    <string name="setting_model_page_mcp_semantic_api_desc">When enabled, semantic ranking uses the configured endpoint, API key, and selected chat model.</string>
+    <string name="setting_model_page_mcp_semantic_api_desc">Uses the configured URL, API key, and embedding model for tool search.</string>
     <string name="setting_model_page_mcp_semantic_separate_api">Use independent MCP API</string>
     <string name="setting_model_page_mcp_semantic_provider_name">MCP API</string>
 </resources>

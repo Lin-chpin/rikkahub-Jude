@@ -33,7 +33,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import me.rerere.rikkahub.ui.theme.LiquidGlassModalBottomSheet as ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ProvideTextStyle
@@ -42,7 +41,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,11 +65,9 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_OCR_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TITLE_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TRANSLATION_PROMPT
-import me.rerere.rikkahub.data.ai.tools.findSelectedMcpToolSemanticModel
 import me.rerere.rikkahub.ui.components.ai.ReasoningButton
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.FormItem
@@ -188,11 +184,10 @@ private fun DefaultTranslationModelSetting(
     )
 
     if (showModal) {
-        ModalBottomSheet(
+        ModelSettingsSheet(
             onDismissRequest = {
                 showModal = false
             },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
@@ -231,7 +226,6 @@ private fun DefaultTranslationModelSetting(
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 10,
                     )
                     TextButton(
                         onClick = {
@@ -298,11 +292,10 @@ private fun DefaultSuggestionModelSetting(
     )
 
     if (showModal) {
-        ModalBottomSheet(
+        ModelSettingsSheet(
             onDismissRequest = {
                 showModal = false
             },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
@@ -328,7 +321,6 @@ private fun DefaultSuggestionModelSetting(
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 8
                     )
                     TextButton(
                         onClick = {
@@ -392,11 +384,10 @@ private fun DefaultTitleModelSetting(
     )
 
     if (showModal) {
-        ModalBottomSheet(
+        ModelSettingsSheet(
             onDismissRequest = {
                 showModal = false
             },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
@@ -422,7 +413,6 @@ private fun DefaultTitleModelSetting(
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 8
                     )
                     TextButton(
                         onClick = {
@@ -532,11 +522,10 @@ private fun DefaultOcrModelSetting(
     )
 
     if (showModal) {
-        ModalBottomSheet(
+        ModelSettingsSheet(
             onDismissRequest = {
                 showModal = false
             },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
@@ -564,7 +553,6 @@ private fun DefaultOcrModelSetting(
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 10,
                     )
                     TextButton(
                         onClick = {
@@ -707,11 +695,10 @@ private fun DefaultCompressModelSetting(
     )
 
     if (showModal) {
-        ModalBottomSheet(
+        ModelSettingsSheet(
             onDismissRequest = {
                 showModal = false
             },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
@@ -739,7 +726,6 @@ private fun DefaultCompressModelSetting(
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 10,
                     )
                     TextButton(
                         onClick = {
@@ -753,136 +739,6 @@ private fun DefaultCompressModelSetting(
                         Text(stringResource(R.string.setting_model_page_reset_to_default))
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DefaultMcpToolSemanticSetting(
-    settings: Settings,
-    vm: SettingVM,
-) {
-    var showModal by remember { mutableStateOf(false) }
-    val config = settings.mcpToolSemanticConfig
-    ModelFeatureCard(
-        title = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model), maxLines = 1) },
-        description = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model_desc)) },
-        icon = { Icon(HugeIcons.Notebook01, null) },
-        actions = {
-            Box(modifier = Modifier.weight(1f)) {
-                if (config.useSeparateApi) {
-                    SeparateOpenAIModelSelector(
-                        providerName = stringResource(R.string.setting_model_page_mcp_semantic_provider_name),
-                        modelId = config.chatModelId,
-                        apiKey = config.apiKey,
-                        baseUrl = config.baseUrl,
-                        chatCompletionsPath = config.chatCompletionsPath,
-                        useResponseApi = config.useResponseApi,
-                        onModelIdChange = { modelId ->
-                            vm.updateSettings(
-                                settings.copy(mcpToolSemanticConfig = config.copy(chatModelId = modelId)),
-                            )
-                        },
-                        modelType = ModelType.CHAT,
-                        modifier = Modifier.wrapContentWidth(),
-                    )
-                } else {
-                    val selectedModel = settings.findSelectedMcpToolSemanticModel()
-                    val unselectedLabel = if (settings.getCurrentChatModel()?.type == ModelType.CHAT) {
-                        stringResource(R.string.setting_model_page_mcp_semantic_follow_chat)
-                    } else {
-                        stringResource(R.string.setting_model_page_mcp_semantic_no_chat_model)
-                    }
-                    ModelSelector(
-                        modelId = selectedModel?.id,
-                        type = ModelType.CHAT,
-                        onSelect = { model ->
-                            vm.updateSettings(
-                                settings.copy(
-                                    mcpToolSemanticConfig = config.copy(
-                                        modelUuid = model.id.takeIf { model.modelId.isNotBlank() },
-                                    ),
-                                ),
-                            )
-                        },
-                        providers = settings.providers,
-                        allowClear = true,
-                        unselectedLabel = unselectedLabel,
-                        modifier = Modifier.wrapContentWidth(),
-                    )
-                }
-            }
-            IconButton(
-                onClick = { showModal = true },
-                colors = IconButtonDefaults.filledTonalIconButtonColors(),
-            ) {
-                Icon(HugeIcons.Tools, null)
-            }
-        },
-    )
-
-    if (showModal) {
-        ModalBottomSheet(
-            onDismissRequest = { showModal = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FormItem(
-                    label = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model)) },
-                    description = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model_desc)) },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(stringResource(R.string.setting_model_page_mcp_semantic_enabled))
-                        Switch(
-                            checked = config.enabled,
-                            onCheckedChange = { enabled ->
-                                vm.updateSettings(settings.copy(mcpToolSemanticConfig = config.copy(enabled = enabled)))
-                            },
-                        )
-                    }
-                }
-
-                SeparateOpenAIConfigForm(
-                    title = stringResource(R.string.setting_model_page_mcp_semantic_api),
-                    description = stringResource(R.string.setting_model_page_mcp_semantic_api_desc),
-                    toggleLabel = stringResource(R.string.setting_model_page_mcp_semantic_separate_api),
-                    enabled = config.useSeparateApi,
-                    apiKey = config.apiKey,
-                    baseUrl = config.baseUrl,
-                    chatCompletionsPath = config.chatCompletionsPath,
-                    useResponseApi = config.useResponseApi,
-                    onEnabledChange = { enabled ->
-                        vm.updateSettings(
-                            settings.copy(mcpToolSemanticConfig = config.copy(useSeparateApi = enabled)),
-                        )
-                    },
-                    onApiKeyChange = { apiKey ->
-                        vm.updateSettings(settings.copy(mcpToolSemanticConfig = config.copy(apiKey = apiKey)))
-                    },
-                    onBaseUrlChange = { baseUrl ->
-                        vm.updateSettings(settings.copy(mcpToolSemanticConfig = config.copy(baseUrl = baseUrl)))
-                    },
-                    onChatCompletionsPathChange = { path ->
-                        vm.updateSettings(
-                            settings.copy(mcpToolSemanticConfig = config.copy(chatCompletionsPath = path)),
-                        )
-                    },
-                    onUseResponseApiChange = { useResponseApi ->
-                        vm.updateSettings(
-                            settings.copy(mcpToolSemanticConfig = config.copy(useResponseApi = useResponseApi)),
-                        )
-                    },
-                )
             }
         }
     }
@@ -937,9 +793,8 @@ private fun DefaultImageGenerationModelSetting(
     )
 
     if (showModal) {
-        ModalBottomSheet(
+        ModelSettingsSheet(
             onDismissRequest = { showModal = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             ImageGenerationOpenAIConfigForm(settings = settings, vm = vm)
         }
@@ -1010,7 +865,6 @@ private fun ImageGenerationOpenAIConfigForm(
                     },
                     label = { Text(stringResource(R.string.setting_provider_page_api_key)) },
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
                 )
                 OutlinedTextField(
                     value = config.baseUrl,
@@ -1021,7 +875,6 @@ private fun ImageGenerationOpenAIConfigForm(
                     },
                     label = { Text(stringResource(R.string.setting_provider_page_api_base_url)) },
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
                 )
                 OutlinedTextField(
                     value = config.size,
@@ -1032,7 +885,6 @@ private fun ImageGenerationOpenAIConfigForm(
                     },
                     label = { Text(stringResource(R.string.setting_model_page_image_generation_api_size)) },
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
                     placeholder = { Text("384x384") },
                 )
             }
@@ -1110,13 +962,13 @@ private fun CompressOpenAIConfigForm(
 
 
 @Composable
-private fun SeparateOpenAIModelSelector(
+internal fun SeparateOpenAIModelSelector(
     providerName: String,
     modelId: String,
     apiKey: String,
     baseUrl: String,
-    chatCompletionsPath: String,
-    useResponseApi: Boolean,
+    chatCompletionsPath: String = "/chat/completions",
+    useResponseApi: Boolean = false,
     onModelIdChange: (String) -> Unit,
     modelType: ModelType = ModelType.CHAT,
     modifier: Modifier = Modifier,
@@ -1135,6 +987,7 @@ private fun SeparateOpenAIModelSelector(
         runCatching {
             value = providerManager.getProviderByType(provider)
                 .listModels(provider)
+                .filter { modelType != ModelType.EMBEDDING || it.type == ModelType.EMBEDDING }
                 .map { model ->
                     model.copy(
                         type = modelType,
@@ -1219,21 +1072,18 @@ private fun SeparateOpenAIConfigForm(
                     onValueChange = onApiKeyChange,
                     label = { Text("API Key") },
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
                 )
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = onBaseUrlChange,
                     label = { Text("Base URL") },
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
                 )
                 OutlinedTextField(
                     value = chatCompletionsPath,
                     onValueChange = onChatCompletionsPathChange,
                     label = { Text("Chat Completions Path") },
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1252,7 +1102,7 @@ private fun SeparateOpenAIConfigForm(
 }
 
 @Composable
-private fun ModelFeatureCard(
+internal fun ModelFeatureCard(
     modifier: Modifier = Modifier,
     description: @Composable () -> Unit = {},
     icon: @Composable () -> Unit,

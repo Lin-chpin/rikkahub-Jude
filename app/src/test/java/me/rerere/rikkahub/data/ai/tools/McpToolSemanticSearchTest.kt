@@ -1,13 +1,24 @@
 package me.rerere.rikkahub.data.ai.tools
 
-import me.rerere.ai.provider.BuiltInTools
-import me.rerere.ai.provider.GoogleAuthType
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.rikkahub.data.datastore.CompressOpenAIConfig
+import me.rerere.ai.provider.providers.OpenAIProvider
+import me.rerere.common.http.RequestLogPrivacy
 import me.rerere.rikkahub.data.datastore.McpToolSemanticConfig
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.utils.JsonInstant
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -15,140 +26,117 @@ import org.junit.Test
 
 class McpToolSemanticSearchTest {
     @Test
-    fun resolvesExplicitConnectedModelUuidAndKeepsItsSubscriptionProvider() {
-        val selectedModel = Model(modelId = "selected-gemini-model")
-        val currentChatModel = Model(modelId = "current-chat-model")
-        val provider = ProviderSetting.Google(
-            name = "Gemini subscription",
-            authType = GoogleAuthType.GEMINI_SUBSCRIPTION,
-            models = listOf(selectedModel, currentChatModel),
-        )
+    fun resolvesConnectedEmbeddingWithItsOwnCredentialsAndAcceptsPreviouslyImportedKnownIds() {
+        val model = Model(modelId = "BAAI/bge-m3")
+        val provider = ProviderSetting.OpenAI(apiKey = "connected-key", models = listOf(model))
         val settings = Settings(
-            mcpToolSemanticConfig = McpToolSemanticConfig(enabled = true, modelUuid = selectedModel.id),
             providers = listOf(provider),
+            mcpToolSemanticConfig = McpToolSemanticConfig(enabled = true, modelUuid = model.id),
         )
 
-        val target = resolveMcpToolSemanticTarget(settings, currentChatModel)
+        val target = resolveMcpToolSemanticTarget(settings)
 
-        assertEquals(selectedModel, target?.model)
-        assertEquals(GoogleAuthType.GEMINI_SUBSCRIPTION, (target?.providerSetting as? ProviderSetting.Google)?.authType)
+        assertEquals(model.id, target?.model?.id)
+        assertEquals(ModelType.EMBEDDING, target?.model?.type)
+        assertEquals(provider, target?.providerSetting)
     }
 
     @Test
-    fun fallsBackToCurrentChatModelWhenNoMcpModelWasSelected() {
-        val currentChatModel = Model(modelId = "codex-chat-model")
-        val provider = ProviderSetting.OpenAI(
-            name = "ChatGPT subscription",
-            authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION,
-            models = listOf(currentChatModel),
-        )
-        val settings = Settings(
-            mcpToolSemanticConfig = McpToolSemanticConfig(enabled = true),
-            providers = listOf(provider),
-        )
+    fun onlyUsesEnabledEmbeddingRoute() {
+        val chat = Model(modelId = "chat")
+        val embedding = Model(modelId = "custom-embedding", type = ModelType.EMBEDDING)
+        val provider = ProviderSetting.OpenAI(models = listOf(chat, embedding))
+        val settings = Settings(providers = listOf(provider))
+        val enabled = McpToolSemanticConfig(enabled = true, modelUuid = embedding.id)
 
-        val target = resolveMcpToolSemanticTarget(settings, currentChatModel)
-
-        assertEquals(currentChatModel, target?.model)
-        assertEquals(OpenAIAuthType.CHATGPT_SUBSCRIPTION, (target?.providerSetting as? ProviderSetting.OpenAI)?.authType)
+        assertNull(resolveMcpToolSemanticTarget(settings.copy(
+            mcpToolSemanticConfig = enabled.copy(enabled = false, useSeparateApi = true, embeddingModelId = "BAAI/bge-m3"),
+        )))
+        assertNull(resolveMcpToolSemanticTarget(settings.copy(mcpToolSemanticConfig = enabled.copy(modelUuid = chat.id))))
+        assertNull(resolveMcpToolSemanticTarget(settings.copy(mcpToolSemanticConfig = enabled.copy(modelUuid = null))))
+        assertNull(resolveMcpToolSemanticTarget(settings.copy(
+            providers = listOf(provider.copy(authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION)),
+            mcpToolSemanticConfig = enabled,
+        )))
+        assertNull(resolveMcpToolSemanticTarget(settings.copy(
+            providers = listOf(provider.copy(enabled = false)),
+            mcpToolSemanticConfig = enabled,
+        )))
+        assertNull(resolveMcpToolSemanticTarget(settings.copy(mcpToolSemanticConfig = enabled.copy(useSeparateApi = true))))
     }
 
     @Test
-    fun unavailableSavedModelFallsBackToCurrentChatModelLikeCompression() {
-        val currentChatModel = Model(modelId = "current-chat-model")
-        val provider = ProviderSetting.OpenAI(name = "Connected", models = listOf(currentChatModel))
-        val settings = Settings(
-            mcpToolSemanticConfig = McpToolSemanticConfig(enabled = true, modelUuid = Model().id),
-            providers = listOf(provider),
+    fun preservesOldApiSettingsWhileRequiringAnEmbeddingModel() {
+        val config = JsonInstant.decodeFromString<McpToolSemanticConfig>(
+            """{"enabled":true,"useSeparateApi":true,"apiKey":"mcp-key","baseUrl":"https://mcp.example/v1",
+                "chatModelId":"old-chat","chatCompletionsPath":"/chat/completions","useResponseApi":true}""",
         )
+        val settings = Settings(mcpToolSemanticConfig = config)
+        assertNull(resolveMcpToolSemanticTarget(settings))
 
-        assertEquals(currentChatModel, resolveMcpToolSemanticTarget(settings, currentChatModel)?.model)
+        val target = resolveMcpToolSemanticTarget(settings.copy(
+            mcpToolSemanticConfig = config.copy(embeddingModelId = "text-embedding-v4"),
+        ))
+        assertEquals("text-embedding-v4", target?.model?.modelId)
+        assertEquals("mcp-key", target?.providerSetting?.apiKey)
+        assertEquals("https://mcp.example/v1", target?.providerSetting?.baseUrl)
+        assertEquals("BAAI/bge-m3", config.copy(legacyModelId = "BAAI/bge-m3").selectedEmbeddingModelId())
     }
 
     @Test
-    fun independentApiUsesItsOwnEndpointAndSelectedChatModel() {
-        val settings = Settings(
-            compressOpenAIConfig = CompressOpenAIConfig(
-                enabled = true,
-                apiKey = "compression-key",
-                baseUrl = "https://compression.example/v1",
-            ),
-            mcpToolSemanticConfig = McpToolSemanticConfig(
-                enabled = true,
-                useSeparateApi = true,
-                apiKey = "mcp-key",
-                baseUrl = "https://mcp.example/v1",
-                chatModelId = "mcp-chat-model",
-                chatCompletionsPath = "/chat/completions",
-            ),
-        )
+    fun ranksCompleteCatalogUsingTheConfiguredEmbeddingEndpointAndResponseIndices() = runBlocking {
+        val requests = mutableListOf<List<String>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("/v1/embeddings", request.url.encodedPath)
+            assertEquals("Bearer mcp-key", request.header("Authorization"))
+            assertEquals(RequestLogPrivacy, request.tag(RequestLogPrivacy::class.java))
+            val buffer = Buffer()
+            request.body!!.writeTo(buffer)
+            val body = Json.parseToJsonElement(buffer.readUtf8()).jsonObject
+            assertEquals("text-embedding-v4", body.getValue("model").jsonPrimitive.content)
+            val input = body.getValue("input").jsonArray.map { it.jsonPrimitive.content }
+            requests.add(input)
+            val rows = input.mapIndexed { index, value ->
+                val vector = when {
+                    value == "明天的天气" || value.startsWith("weather_tool") -> "[1,0]"
+                    else -> "[-1,0]"
+                }
+                """{"index":${index},"embedding":${vector}}"""
+            }.reversed().joinToString(",")
+            Response.Builder()
+                .request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"data":[${rows}]}""".toResponseBody()).build()
+        }.build()
+        val search = McpToolSemanticSearch { OpenAIProvider(client) }
+        val documents = (1..34).map { document("other_${it}") } + document("weather_tool")
+        val settings = Settings(mcpToolSemanticConfig = McpToolSemanticConfig(
+            enabled = true,
+            useSeparateApi = true,
+            embeddingModelId = "text-embedding-v4",
+            apiKey = "mcp-key",
+            baseUrl = "https://mcp.example/v1/",
+        ))
 
-        val target = resolveMcpToolSemanticTarget(settings, currentChatModel = null)
-        val provider = target?.providerSetting as? ProviderSetting.OpenAI
+        val matches = search.search("明天的天气", documents, 4, settings)
 
-        assertEquals("mcp-chat-model", target?.model?.modelId)
-        assertEquals("mcp-key", provider?.apiKey)
-        assertEquals("https://mcp.example/v1", provider?.baseUrl)
+        assertEquals(listOf("weather_tool"), matches?.map { it.document.toolName })
+        assertEquals(listOf(10, 10, 10, 6), requests.map { it.size })
+        assertEquals("明天的天气", requests.first().first())
+        assertTrue(requests.last().last().contains("Weather forecast"))
+        assertTrue(requests.last().last().contains("city"))
     }
 
     @Test
-    fun independentApiWithoutASelectedModelDoesNotInventOne() {
-        val settings = Settings(
-            mcpToolSemanticConfig = McpToolSemanticConfig(
-                enabled = true,
-                useSeparateApi = true,
-                apiKey = "mcp-key",
-            ),
-        )
-
-        assertNull(resolveMcpToolSemanticTarget(settings, currentChatModel = null))
+    fun invalidVectorsSignalLexicalFallback() {
+        val documents = listOf(document("weather_tool"))
+        assertNull(rankEmbeddedTools(documents, listOf(listOf(1f, 0f), listOf(1f)), 1))
+        assertNull(rankEmbeddedTools(documents, listOf(listOf(1f), listOf(Float.NaN)), 1))
+        assertNull(rankEmbeddedTools(documents, listOf(listOf(1f)), 1))
     }
 
-    @Test
-    fun disabledSemanticSearchHasNoModelTarget() {
-        assertNull(resolveMcpToolSemanticTarget(Settings(), currentChatModel = Model(modelId = "chat")))
-    }
-
-    @Test
-    fun semanticRankingModelDoesNotCarryChatModelBuiltInTools() {
-        val chatModel = Model(
-            modelId = "gemini-chat",
-            tools = setOf(BuiltInTools.Search, BuiltInTools.UrlContext),
-        )
-
-        assertTrue(semanticRankingModel(chatModel).tools.isEmpty())
-    }
-
-    @Test
-    fun semanticRankingParsesJsonFromMarkdownAndPreservesReturnedOrder() {
-        val weather = document("weather_tool")
-        val calendar = document("calendar_tool")
-        val parsed = McpToolSemanticSearch.parseRankedDocumentIds(
-            """```json
-                {"tool_ids":["${calendar.documentId}","${weather.documentId}"]}
-                ```""".trimIndent(),
-        )
-
-        assertEquals(listOf(calendar.documentId, weather.documentId), parsed)
-    }
-
-    @Test
-    fun semanticRankingPromptIncludesQueryAndToolMetadata() {
-        val weather = document("weather_tool").copy(description = "Forecast for a city")
-        val prompt = McpToolSemanticSearch.buildRankingPrompt("明天的天气", listOf(weather))
-
-        assertTrue(prompt.contains("明天的天气"))
-        assertTrue(prompt.contains(weather.documentId))
-        assertTrue(prompt.contains("Forecast for a city"))
-    }
-
-    private fun document(toolName: String) = ToolSearchDocument(
-        serverId = "server",
-        serverName = "Utilities",
-        toolName = toolName,
-        description = "",
-        nameTokens = toolName,
-        serverNameTokens = "utilities",
-        paramKeyTokens = "",
+    private fun document(name: String) = ToolSearchDocument(
+        serverId = "server", serverName = "Utilities", toolName = name,
+        description = "Weather forecast", nameTokens = name, serverNameTokens = "utilities", paramKeyTokens = "city",
     )
 }

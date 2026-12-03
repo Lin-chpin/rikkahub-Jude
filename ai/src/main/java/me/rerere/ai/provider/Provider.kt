@@ -105,6 +105,7 @@ data class EmbeddingGenerationParams(
     val dimensions: Int? = null,
     val customHeaders: List<CustomHeader> = emptyList(),
     val customBody: List<CustomBody> = emptyList(),
+    val suppressContentLogs: Boolean = false,
 )
 
 @Serializable

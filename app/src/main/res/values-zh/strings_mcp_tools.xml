@@ -5,9 +5,9 @@
     <string name="setting_mcp_tool_loading_auto">自动</string>
     <string name="setting_mcp_tool_loading_full_desc">每次普通聊天请求都携带已启用 MCP 工具的完整参数。</string>
     <string name="setting_mcp_tool_loading_full">完整（默认）</string>
-    <string name="setting_mcp_tool_loading_on_demand_desc">先提供精简工具目录，调用时再加载完整参数；工具很多时改用服务端搜索。</string>
+    <string name="setting_mcp_tool_loading_on_demand_desc">需要时才加载工具的完整参数。开启语义检索后，聊天首轮只提供待加载工具的服务器摘要。</string>
     <string name="setting_mcp_tool_loading_on_demand">按需（推荐）</string>
-    <string name="setting_mcp_tool_semantic_hint">工具较多时，可在“默认模型/提示词”中为 MCP 语义检索选择聊天模型。</string>
+    <string name="setting_mcp_tool_semantic_hint">可在“默认模型/提示词”中为 MCP 语义检索选择 Embedding 模型。</string>
     <string name="setting_mcp_usage_guide">使用指引</string>
     <string name="setting_mcp_usage_guide_desc">此服务器的工具可用时，指引会加入动态系统提示词。</string>
     <string name="setting_mcp_usage_guide_placeholder">推荐调用顺序、身份验证说明或参数注意事项</string>

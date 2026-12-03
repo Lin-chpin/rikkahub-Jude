@@ -181,7 +181,7 @@ class GenerationHandler(
                 catalog = toolCatalog,
                 plan = plan,
                 searchTools = { query, allowedIds, limit ->
-                    toolSearchIndex.search(query, allowedIds, limit, settings, model)
+                    toolSearchIndex.search(query, allowedIds, limit, settings)
                 },
             )
         } else {

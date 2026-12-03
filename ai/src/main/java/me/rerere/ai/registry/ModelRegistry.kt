@@ -9,6 +9,17 @@ fun interface ModelData<T> {
 }
 
 object ModelRegistry {
+    private val TEXT_EMBEDDING_MODEL_IDS = setOf(
+        "bge-m3",
+        "qwen3-embedding-0.6b", "qwen3-embedding-4b", "qwen3-embedding-8b",
+        "qwen3.7-text-embedding", "qwen3.7-text-embedding-flash",
+        "text-embedding-ada-002", "text-embedding-3-small", "text-embedding-3-large",
+        "text-embedding-v1", "text-embedding-v2", "text-embedding-v3", "text-embedding-v4",
+    )
+
+    fun isTextEmbeddingModel(modelId: String): Boolean =
+        modelId.substringAfterLast('/').lowercase() in TEXT_EMBEDDING_MODEL_IDS
+
     // Responses image generation is a built-in tool on documented mainline models, not a standalone model.
     private val OPENAI_RESPONSES_IMAGE_GENERATION_MODEL_IDS = setOf(
         "chat-latest",

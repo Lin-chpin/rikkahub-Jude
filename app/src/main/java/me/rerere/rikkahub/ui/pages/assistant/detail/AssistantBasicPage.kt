@@ -585,7 +585,6 @@ internal fun AssistantBasicContent(
                 backgroundOpacityProvider = { voiceCallBackgroundOpacityState.displayValue },
                 labelResId = R.string.assistant_page_voice_call_background,
                 descriptionResId = R.string.assistant_page_voice_call_background_desc,
-                isVoiceCallBackground = true,
                 onUpdate = { background, crop ->
                     onUpdate(
                         assistant.copy(

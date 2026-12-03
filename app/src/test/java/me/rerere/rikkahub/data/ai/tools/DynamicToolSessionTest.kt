@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpTool
 import me.rerere.rikkahub.data.ai.mcp.buildMcpTools
 import me.rerere.rikkahub.data.datastore.McpToolLoadingPolicy
+import me.rerere.rikkahub.data.datastore.McpToolSemanticConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -144,8 +145,43 @@ class DynamicToolSessionTest {
         assertTrue(fixture.session.activatedTools.isEmpty())
     }
 
+    @Test
+    fun thirtyOnDemandToolsUseServerSearchWithoutSendingTheirDirectory() = runBlocking {
+        var allowedCount = 0
+        val fixture = fixture(
+            toolCount = 30,
+            policy = McpToolLoadingPolicy.ALWAYS_ON_DEMAND,
+            semanticSearchEnabled = true,
+        ) { query, allowedIds, _ ->
+            assertEquals("find a tool", query)
+            allowedCount = allowedIds.size
+            val document = ToolSearchDocument(
+                serverId = "11111111-1111-4111-8111-111111111111",
+                serverName = "test-server", toolName = "tool30", description = "Tool 30",
+                nameTokens = "tool30", serverNameTokens = "test server", paramKeyTokens = "",
+            )
+            assertTrue(document.documentId in allowedIds)
+            listOf(ToolSearchMatch(document, rank = 0, usedFallback = false))
+        }
+        val session = fixture.session
+        val prompt = session.dynamicPrompt(emptyList())
+        assertTrue("test-server" in prompt)
+        assertTrue("30 tools" in prompt)
+        assertFalse("tool30" in prompt)
+        assertFalse(fixture.toolNames.any { name -> session.toolsForStep(emptyList()).any { it.name == name } })
+
+        session.toolsForStep(emptyList()).single { it.name == "search_tools" }
+            .execute(Json.parseToJsonElement("""{"query":"find a tool"}"""))
+
+        assertEquals(30, allowedCount)
+        assertEquals(listOf(fixture.toolNames.last()), session.activatedTools.map { it.name })
+        assertTrue(session.toolsForStep(emptyList()).any { it.name == fixture.toolNames.last() })
+    }
+
     private fun fixture(
         toolCount: Int = 13,
+        policy: McpToolLoadingPolicy = McpToolLoadingPolicy.AUTO,
+        semanticSearchEnabled: Boolean = false,
         searchTools: suspend (String, Set<String>, Int) -> List<ToolSearchMatch> = { _, _, _ -> emptyList() },
     ): Fixture {
         val server = McpServerConfig.StreamableHTTPServer(
@@ -158,7 +194,8 @@ class DynamicToolSessionTest {
         val assistant = Assistant(mcpServers = setOf(server.id))
         val settings = Settings(
             mcpServers = listOf(server),
-            mcpToolLoadingPolicy = McpToolLoadingPolicy.AUTO,
+            mcpToolLoadingPolicy = policy,
+            mcpToolSemanticConfig = McpToolSemanticConfig(enabled = semanticSearchEnabled),
         )
         val runtime = buildMcpTools(
             availableTools = server.commonOptions.tools.map { server.id to it },

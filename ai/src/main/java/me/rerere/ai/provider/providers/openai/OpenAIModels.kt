@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.registry.ModelRegistry
@@ -46,7 +47,11 @@ internal fun parseOpenAIModels(body: String): List<Model> {
             ?: modelObj["model"]?.jsonPrimitive?.contentOrNull
             ?: return@mapNotNull null
         val displayName = modelObj["display_name"]?.jsonPrimitive?.contentOrNull ?: id
-        Model(modelId = id, displayName = displayName)
+        Model(
+            modelId = id,
+            displayName = displayName,
+            type = if (ModelRegistry.isTextEmbeddingModel(id)) ModelType.EMBEDDING else ModelType.CHAT,
+        )
     }
 }
 

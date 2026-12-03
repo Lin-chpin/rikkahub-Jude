@@ -300,6 +300,11 @@ private fun ColumnScope.ProviderConfigureOpenAI(
     var showCodexTutorial by remember(provider.id) { mutableStateOf(false) }
     var pendingAuthType by remember(provider.id) { mutableStateOf<OpenAIAuthType?>(null) }
     val selectedAuthType = provider.authType
+    val supportedAuthTypes = if (provider.supportsChatGPTSubscription()) {
+        OpenAIAuthType.entries
+    } else {
+        listOf(OpenAIAuthType.API_KEY)
+    }
     val hasApiCredentials = provider.apiKey.isNotBlank()
     val hasSubscriptionCredentials = provider.codexCredentials != null
     val hasAuthConflict = hasApiCredentials && hasSubscriptionCredentials
@@ -374,11 +379,11 @@ private fun ColumnScope.ProviderConfigureOpenAI(
 
     Text(stringResource(R.string.setting_provider_page_auth_method))
     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        OpenAIAuthType.entries.forEachIndexed { index, authType ->
+        supportedAuthTypes.forEachIndexed { index, authType ->
             SegmentedButton(
                 shape = SegmentedButtonDefaults.itemShape(
                     index = index,
-                    count = OpenAIAuthType.entries.size,
+                    count = supportedAuthTypes.size,
                 ),
                 label = {
                     Text(

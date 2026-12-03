@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="setting_model_page_mcp_semantic_model">MCP 工具语义检索</string>
-    <string name="setting_model_page_mcp_semantic_follow_chat">跟随当前聊天模型</string>
-    <string name="setting_model_page_mcp_semantic_no_chat_model">当前无可用聊天模型</string>
-    <string name="setting_model_page_mcp_semantic_model_desc">可选择已连接的聊天模型，也可通过扳手配置独立 API。</string>
+    <string name="setting_model_page_mcp_semantic_select_embedding">选择 Embedding 模型</string>
+    <string name="setting_model_page_mcp_semantic_enable_first">请先启用 MCP 工具语义检索。</string>
+    <string name="setting_model_page_mcp_semantic_model_desc">• 推荐：可选 BAAI/bge-m3、Qwen Embedding 或阿里 Embedding。\n• 不推荐：只支持英文的旧模型，以及 8B、4096 维等开销较大的模型。</string>
     <string name="setting_model_page_mcp_semantic_enabled">启用工具语义检索</string>
     <string name="setting_model_page_mcp_semantic_api">MCP 独立 API</string>
-    <string name="setting_model_page_mcp_semantic_api_desc">开启后，语义排序使用这份 API 自己的地址、密钥和所选聊天模型。</string>
+    <string name="setting_model_page_mcp_semantic_api_desc">开启后，工具检索使用这里的地址、密钥和所选 Embedding 模型。</string>
     <string name="setting_model_page_mcp_semantic_separate_api">单独使用 MCP API</string>
     <string name="setting_model_page_mcp_semantic_provider_name">MCP API</string>
 </resources>

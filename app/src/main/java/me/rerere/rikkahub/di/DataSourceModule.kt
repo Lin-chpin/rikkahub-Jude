@@ -103,7 +103,10 @@ val dataSourceModule = module {
     }
 
     single { ToolCatalog() }
-    single { McpToolSemanticSearch(get()) }
+    single {
+        val providers = get<ProviderManager>()
+        McpToolSemanticSearch(providers::getProviderByType)
+    }
     single { ToolSearchIndex(get(), get()) }
     single { ToolUsageStatsStore(get()) }
 

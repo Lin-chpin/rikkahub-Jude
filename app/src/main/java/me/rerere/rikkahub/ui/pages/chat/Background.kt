@@ -16,7 +16,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -202,8 +201,6 @@ fun AssistantBackground(
     val backgroundCrop = targetAssistant.backgroundCropFor(useVoiceCallBackground)
     val glassBackdrop = LocalLiquidGlass.current.enabled && !useVoiceCallBackground
     if (background != null || glassBackdrop) {
-        val backgroundColor = MaterialTheme.colorScheme.background
-        val previewOpacity = backgroundOpacity.coerceIn(0f, 1f)
         Box(
             modifier = if (glassBackdrop) {
                 modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clipToBounds()
@@ -213,22 +210,8 @@ fun AssistantBackground(
                 AssistantBackgroundImage(
                     model = background,
                     crop = backgroundCrop,
-                    opacity = previewOpacity,
+                    opacity = backgroundOpacity,
                     modifier = Modifier.fillMaxSize(),
-                )
-
-                // 全屏渐变遮罩
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    backgroundColor.copy(alpha = 0.2f),
-                                    backgroundColor.copy(alpha = 0.5f)
-                                )
-                            )
-                        )
                 )
             }
         }

@@ -8,7 +8,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.ai.core.InputSchema
-import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpTool
 import me.rerere.rikkahub.data.db.AppDatabase
@@ -83,7 +82,6 @@ class ToolSearchIndex internal constructor(
         allowedDocumentIds: Set<String> = emptySet(),
         limit: Int = 6,
         settings: Settings? = null,
-        chatModel: Model? = null,
     ): List<ToolSearchMatch> = withContext(Dispatchers.IO) {
         if (query.isBlank() || limit <= 0) return@withContext emptyList()
 
@@ -91,35 +89,17 @@ class ToolSearchIndex internal constructor(
             allowedDocumentIds.isEmpty() || it.documentId in allowedDocumentIds
         }
         if (searchSnapshot.isEmpty()) return@withContext emptyList()
-        val config = settings?.mcpToolSemanticConfig
-        val semanticEnabled = config?.enabled == true
-        val lexicalLimit = if (semanticEnabled) {
-            MAX_SEMANTIC_CANDIDATES
-        } else {
-            limit
-        }
-        val lexicalMatches = searchLexically(query, searchSnapshot, lexicalLimit)
-
-        if (settings != null && semanticEnabled) {
-            val semanticCandidates = if (searchSnapshot.size <= MAX_SEMANTIC_CANDIDATES) {
-                searchSnapshot
-            } else {
-                val lexicalDocuments = lexicalMatches.map { it.document }
-                val lexicalIds = lexicalDocuments.mapTo(mutableSetOf(), ToolSearchDocument::documentId)
-                (lexicalDocuments + searchSnapshot.filterNot { it.documentId in lexicalIds })
-                    .take(MAX_SEMANTIC_CANDIDATES)
-            }
+        if (settings?.mcpToolSemanticConfig?.enabled == true) {
             semanticSearch?.search(
                 query = query,
-                candidateDocuments = semanticCandidates,
+                candidateDocuments = searchSnapshot,
                 limit = limit,
                 settings = settings,
-                currentChatModel = chatModel,
             )
                 ?.let { return@withContext it }
         }
 
-        lexicalMatches.take(limit)
+        searchLexically(query, searchSnapshot, limit)
     }
 
     private suspend fun searchLexically(
@@ -151,8 +131,6 @@ class ToolSearchIndex internal constructor(
     }
 
     companion object {
-        internal const val MAX_SEMANTIC_CANDIDATES = 32
-
         internal fun documentsFor(servers: List<McpServerConfig>): List<ToolSearchDocument> =
             servers.asSequence()
                 .filter { it.commonOptions.enable }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -39,6 +40,8 @@ import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
 import me.rerere.common.http.getByKey
+import me.rerere.common.http.privateRequestFailure
+import me.rerere.common.http.suppressContentLogs
 import okhttp3.MultipartBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -167,24 +170,37 @@ class OpenAIProvider(
         )
 
         val requestBuilder = Request.Builder()
-            .url("${providerSetting.baseUrl}/embeddings")
+            .url("${providerSetting.baseUrl.trimEnd('/')}/embeddings")
+            .suppressContentLogs(params.suppressContentLogs)
             .headers(params.customHeaders.toHeaders())
             .addHeader("Content-Type", "application/json")
             .post(requestBody.toRequestBody("application/json".toMediaType()))
         val request = authenticator.authenticate(requestBuilder, providerSetting).build()
 
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            throw response.toHttpException()
+        val bodyStr = client.newCall(request).await().use { response ->
+            if (!response.isSuccessful) {
+                if (params.suppressContentLogs) {
+                    throw privateRequestFailure(null, response.code, response)
+                }
+                throw response.toHttpException()
+            }
+            response.body?.string().orEmpty()
         }
-
-        val bodyStr = response.body?.string() ?: ""
         val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
         val data = bodyJson["data"]?.jsonArray ?: error("No data in response")
         val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: params.model.modelId
 
-        val embeddings = data.map { embeddingJson ->
-            val embeddingArray = embeddingJson.jsonObject["embedding"]?.jsonArray
+        val rows = data.map { it.jsonObject }
+        val indices = rows.map { it["index"]?.jsonPrimitive?.intOrNull }
+        require(rows.size == params.input.size) { "Embedding response count does not match input" }
+        val orderedRows = if (indices.all { it == null }) {
+            rows
+        } else {
+            require(indices.toSet() == rows.indices.toSet()) { "Invalid embedding response indices" }
+            rows.sortedBy { it.getValue("index").jsonPrimitive.intOrNull }
+        }
+        val embeddings = orderedRows.map { row ->
+            val embeddingArray = row["embedding"]?.jsonArray
                 ?: error("No embedding in response")
             embeddingArray.map { it.jsonPrimitive.content.toFloat() }
         }
