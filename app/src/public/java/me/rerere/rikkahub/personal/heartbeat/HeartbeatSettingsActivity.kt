@@ -46,6 +46,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -271,6 +274,15 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                                 value = draft.maxToolSteps,
                                 onValueChange = { draft = draft.copy(maxToolSteps = it) },
                             )
+                            ToggleRow(
+                                label = stringResource(R.string.heartbeat_use_alarm_clock),
+                                checked = draft.useAlarmClock,
+                                onCheckedChange = { draft = draft.copy(useAlarmClock = it) },
+                            )
+                            Text(
+                                stringResource(R.string.heartbeat_use_alarm_clock_description),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             if (draft.normalized() != draft) {
                                 Text(
                                     text = stringResource(R.string.heartbeat_config_adjustment_warning),
@@ -296,11 +308,17 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                                 onClick = {
                                     val updated = draft.copy(assistantId = currentAssistantId)
                                     val normalized = updated.normalized()
+                                    val onlyAlarmModeChanged = normalized.useAlarmClock != storedConfig.useAlarmClock &&
+                                        normalized == storedConfig.copy(useAlarmClock = normalized.useAlarmClock)
                                     draft = normalized
                                     assistantStore.update(normalized)
-                                    HeartbeatScheduler.scheduleNext(this@HeartbeatSettingsActivity, normalized)
+                                    HeartbeatScheduler.scheduleNext(
+                                        this@HeartbeatSettingsActivity,
+                                        normalized,
+                                        preserveRegularPlan = onlyAlarmModeChanged,
+                                    )
                                     if (updated.sentinelIntervalsExceedHeartbeat()) showSentinelIntervalMismatch = true
-                                    if (draft.enabled) {
+                                    if (normalized.enabled || (normalized.useAlarmClock && !storedConfig.useAlarmClock)) {
                                         requestExactAlarmPermissionIfNeeded()
                                     }
                                 },
@@ -374,7 +392,9 @@ class HeartbeatSettingsActivity : ComponentActivity() {
             SentinelReadiness.clearPendingNotice(this, assistantId)
             noticeAssistantIdToClear = null
         }
-        HeartbeatScheduler.sync(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            HeartbeatScheduler.sync(applicationContext)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -436,11 +456,12 @@ private fun ToggleRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
+            modifier = Modifier.weight(1f),
             color = MaterialTheme.colorScheme.onSurface,
         )
         Switch(checked = checked, onCheckedChange = onCheckedChange)

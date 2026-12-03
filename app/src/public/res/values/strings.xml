@@ -34,6 +34,8 @@
   <string name="heartbeat_next_trigger">&#x4E0B;&#x6B21;&#x89E6;&#x53D1;&#xFF1A;%1$s</string>
   <string name="heartbeat_not_scheduled">&#x5C1A;&#x672A;&#x5B89;&#x6392;</string>
   <string name="heartbeat_runtime_settings_title">心跳运行参数</string>
+  <string name="heartbeat_use_alarm_clock">使用系统闹钟调度（抗息屏冻结）</string>
+  <string name="heartbeat_use_alarm_clock_description">开启后通过系统闹钟唤醒，可减少息屏冻结导致的闹钟丢失。需要精确闹钟权限，状态栏会显示系统闹钟图标。</string>
   <string name="heartbeat_min_interval">&#x6700;&#x77ED;&#x95F4;&#x9694;&#xFF08;&#x5206;&#x949F;&#xFF09;</string>
   <string name="heartbeat_max_interval">&#x6700;&#x957F;&#x95F4;&#x9694;&#xFF08;&#x5206;&#x949F;&#xFF09;</string>
   <string name="heartbeat_timeout">&#x5355;&#x6B21;&#x8D85;&#x65F6;&#xFF08;&#x79D2;&#xFF09;</string>

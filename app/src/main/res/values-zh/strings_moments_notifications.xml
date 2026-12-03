@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_channel_moments_replies">朋友圈回复</string>
+    <string name="notification_channel_moments_processing">朋友圈后台处理</string>
+    <string name="notification_moments_processing">正在处理朋友圈回复</string>
+    <string name="notification_moments_liked_and_commented">赞并评论了你的朋友圈</string>
+    <string name="notification_moments_commented">评论了你的朋友圈</string>
+    <string name="notification_moments_liked">赞了你的朋友圈</string>
+    <string name="notification_moments_replied_to_comment">回复了你的评论</string>
+    <plurals name="notification_moments_interactions">
+        <item quantity="other">朋友圈有 %d 条新互动</item>
+    </plurals>
+</resources>

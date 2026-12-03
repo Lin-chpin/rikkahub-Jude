@@ -54,10 +54,12 @@ object HeartbeatNotifications {
     }
 
     fun updateServiceStatus(context: Context, generating: Boolean) {
-        NotificationManagerCompat.from(context).notify(
-            RUNNING_NOTIFICATION_ID,
-            serviceNotification(context, generating),
-        )
+        runCatching {
+            NotificationManagerCompat.from(context).notify(
+                RUNNING_NOTIFICATION_ID,
+                serviceNotification(context, generating),
+            )
+        }
     }
 
     fun showQuestion(
@@ -114,7 +116,9 @@ object HeartbeatNotifications {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .build()
-        NotificationManagerCompat.from(context).notify(FAILURE_NOTIFICATION_ID, notification)
+        runCatching {
+            NotificationManagerCompat.from(context).notify(FAILURE_NOTIFICATION_ID, notification)
+        }
     }
 
     fun showSentinelDisabled(

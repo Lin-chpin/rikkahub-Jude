@@ -71,6 +71,7 @@ class ChatVM(
     private val analytics: FirebaseAnalytics,
     private val filesManager: FilesManager,
     private val favoriteRepository: FavoriteRepository,
+    initialAssistantId: Uuid? = null,
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(id)
     var conversationInitialization by mutableStateOf<UiState<Unit>>(UiState.Loading)
@@ -116,7 +117,7 @@ class ChatVM(
         // 初始化对话
         viewModelScope.launch {
             try {
-                chatService.initializeConversation(_conversationId)
+                chatService.initializeConversation(_conversationId, initialAssistantId)
                 context.writeStringPreference("lastConversationId", _conversationId.toString())
                 conversationInitialization = UiState.Success(Unit)
             } catch (error: CancellationException) {

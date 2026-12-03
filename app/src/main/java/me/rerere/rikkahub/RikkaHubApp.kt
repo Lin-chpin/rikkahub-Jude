@@ -40,6 +40,8 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.RestoreFailedException
 import me.rerere.rikkahub.local.LocalBuildIntegration
+import me.rerere.rikkahub.service.MomentsNotifications
+import me.rerere.rikkahub.service.MomentsReplyScheduler
 import me.rerere.rikkahub.service.UsageReminderService
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.DatabaseUtil
@@ -83,6 +85,7 @@ class RikkaHubApp : Application() {
             modules(appModule, viewModelModule, dataSourceModule, repositoryModule)
         }
         this.createNotificationChannel()
+        get<MomentsNotifications>().createChannels()
 
         // set cursor window size to 32MB
         DatabaseUtil.setCursorWindowSize(32 * 1024 * 1024)
@@ -119,11 +122,14 @@ class RikkaHubApp : Application() {
                 if (event == Lifecycle.Event.ON_START) {
                     runCatching { get<ConnectionPool>().evictAll() }
                         .onFailure { Log.e(TAG, "evictAll connections failed", it) }
+                    get<MomentsReplyScheduler>().sync()
                 }
             }
         })
 
         LocalBuildIntegration.onApplicationCreated(this)
+        // Application can also be created by a background broadcast before any Activity starts.
+        get<MomentsReplyScheduler>().sync(allowImmediate = false)
 
         // Increment launch count
         incrementLaunchCount()

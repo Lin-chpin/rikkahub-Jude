@@ -15,6 +15,9 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyAudioGenerator
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.MomentsNotifications
+import me.rerere.rikkahub.service.MomentsReplyProcessor
+import me.rerere.rikkahub.service.MomentsReplyScheduler
 import me.rerere.rikkahub.utils.EmojiData
 import me.rerere.rikkahub.utils.EmojiUtils
 import me.rerere.rikkahub.utils.JsonInstant
@@ -23,6 +26,7 @@ import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.tts.provider.TTSManager
 import me.rerere.weather.WeatherRepository
 import org.koin.dsl.module
+import org.koin.core.module.dsl.singleOf
 
 val appModule = module {
     single<Json> { JsonInstant }
@@ -64,6 +68,10 @@ val appModule = module {
     single {
         AppScope()
     }
+
+    singleOf(::MomentsReplyProcessor)
+    singleOf(::MomentsReplyScheduler)
+    singleOf(::MomentsNotifications)
 
     single<EmojiData> {
         EmojiUtils.loadEmoji(get())

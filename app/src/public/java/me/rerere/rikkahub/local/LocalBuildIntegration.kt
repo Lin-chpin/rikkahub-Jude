@@ -45,7 +45,7 @@ import kotlin.uuid.Uuid
  * English mode remains a personal-only integration; the heartbeat is now part of public.
  */
 object LocalBuildIntegration {
-    private val sentinelCheckScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val heartbeatScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun diagnosticsSnapshot(context: Context): JsonElement {
         val rootStore = HeartbeatConfigStore(context)
@@ -125,19 +125,21 @@ object LocalBuildIntegration {
 
     fun onApplicationCreated(application: Application) {
         HeartbeatNotifications.createChannel(application)
-        HeartbeatScheduler.sync(application)
         val store = HeartbeatConfigStore(application)
-        val enabled = store.read().enabled
+        val enabled = store.readAllConfigs().any { it.enabled }
         store.close()
         if (!enabled) HeartbeatForegroundService.stopPersistent(application)
         SentinelReadiness.restorePendingNotice(application)
-        sentinelCheckScope.launch {
+        heartbeatScope.launch {
+            // Application can be created by a broadcast before Android allows a service start.
+            HeartbeatScheduler.sync(application, recoverOverdue = false)
             SentinelReadiness.checkAllAssistantsAsync(application)
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
                 if (event == Lifecycle.Event.ON_START) {
-                    sentinelCheckScope.launch {
+                    heartbeatScope.launch {
+                        HeartbeatScheduler.sync(application)
                         SentinelReadiness.checkAllAssistantsAsync(application)
                     }
                 }

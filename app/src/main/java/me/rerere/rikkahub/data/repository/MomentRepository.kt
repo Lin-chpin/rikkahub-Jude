@@ -3,7 +3,8 @@ package me.rerere.rikkahub.data.repository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import me.rerere.rikkahub.data.db.dao.MomentDAO
 import me.rerere.rikkahub.data.db.entity.MomentCommentEntity
@@ -40,16 +41,17 @@ class MomentRepository(
         }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeHasUnread(assistantId: Uuid): Flow<Boolean> {
-        return dao.observeProfile(assistantId.toString()).flatMapLatest { profile ->
-            dao.observeHasUnread(
-                assistantId = assistantId.toString(),
-                lastViewedAt = profile?.lastViewedAt ?: 0L,
-                aiAuthor = MomentAuthor.ASSISTANT.value,
-                userAuthor = MomentAuthor.USER.value,
-            )
-        }
+    fun observeHasUnread(assistantId: Uuid): Flow<Boolean> =
+        observeLatestUnreadAt(assistantId).map { it != null }.distinctUntilChanged()
+
+    fun observeLatestUnreadAt(assistantId: Uuid): Flow<Long?> {
+        val scopeId = assistantId.toString()
+        return combine(
+            dao.observeProfile(scopeId),
+            dao.observeLatestVisibleInteractionAt(scopeId, MomentAuthor.ASSISTANT.value, MomentAuthor.USER.value),
+        ) { profile, latest ->
+            latest?.takeIf { it > (profile?.lastViewedAt ?: 0L) }
+        }.distinctUntilChanged()
     }
 
     suspend fun getTimeline(assistantId: Uuid): List<MomentEntry> {
@@ -197,27 +199,34 @@ class MomentRepository(
             )
         )
 
-    suspend fun markViewed(assistantId: Uuid, viewedAt: Long = System.currentTimeMillis()) {
-        val current = dao.getProfile(assistantId.toString())
-        dao.upsertProfile(
-            MomentProfileEntity(
-                assistantId = assistantId.toString(),
-                coverUri = current?.coverUri.orEmpty(),
-                lastViewedAt = viewedAt,
-            )
-        )
+    suspend fun markViewed(assistantId: Uuid, viewedAt: Long = System.currentTimeMillis()) =
+        dao.markViewed(assistantId.toString(), viewedAt)
+
+    suspend fun updateCover(assistantId: Uuid, coverUri: String) =
+        dao.updateCover(assistantId.toString(), coverUri)
+
+    suspend fun getNextPendingReplyDueAt(): Long? {
+        val author = MomentAuthor.USER.value
+        val pending = MomentReplyStatus.PENDING.value
+        return listOfNotNull(
+            dao.getEarliestPendingMomentDueAt(author, pending),
+            dao.getEarliestPendingCommentDueAt(author, pending),
+        ).minOrNull()
     }
 
-    suspend fun updateCover(assistantId: Uuid, coverUri: String) {
-        val current = dao.getProfile(assistantId.toString())
-        dao.upsertProfile(
-            MomentProfileEntity(
-                assistantId = assistantId.toString(),
-                coverUri = coverUri,
-                lastViewedAt = current?.lastViewedAt ?: 0L,
-            )
-        )
-    }
+    suspend fun getAllDueUserMoments(now: Long, limit: Int): List<Moment> =
+        dao.getAllDueMoments(MomentAuthor.USER.value, MomentReplyStatus.PENDING.value, now, limit)
+            .map { it.toMoment() }
+
+    suspend fun getAllDueUserComments(now: Long, limit: Int): List<MomentComment> =
+        dao.getAllDueComments(MomentAuthor.USER.value, MomentReplyStatus.PENDING.value, now, limit)
+            .map { it.toMomentComment() }
+
+    suspend fun deferPendingMoment(id: Uuid, now: Long, retryAt: Long) =
+        dao.deferPendingMoment(id.toString(), now, retryAt)
+
+    suspend fun deferPendingComment(id: Uuid, now: Long, retryAt: Long) =
+        dao.deferPendingComment(id.toString(), now, retryAt)
 
     suspend fun getDueUserMoments(assistantId: Uuid, now: Long, limit: Int): List<Moment> =
         dao.getDueMoments(

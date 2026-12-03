@@ -33,8 +33,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -143,12 +145,25 @@ private const val TAG = "RouteActivity"
 
 const val EXTRA_OPEN_USAGE_TRACKER = "openUsageTracker"
 const val EXTRA_OPEN_MODEL_SETTINGS = "openModelSettings"
+const val EXTRA_OPEN_MOMENTS = "openMoments"
+const val EXTRA_MOMENTS_SCOPE_ID = "momentsScopeId"
+
+private const val STATE_MOMENTS_CONVERSATION_ID = "momentsRouteConversationId"
+
+private fun Intent.momentsNotificationRoute(): MomentsNotificationRoute? {
+    if (!getBooleanExtra(EXTRA_OPEN_MOMENTS, false)) return null
+    return MomentsNotificationRoute.parse(
+        conversationId = getStringExtra("conversationId"),
+        scopeId = getStringExtra(EXTRA_MOMENTS_SCOPE_ID),
+    )
+}
 
 class RouteActivity : ComponentActivity() {
     private val highlighter by inject<Highlighter>()
     private val okHttpClient by inject<OkHttpClient>()
     private val settingsStore by inject<SettingsStore>()
     private var navStack: MutableList<NavKey>? = null
+    private var pendingMomentsRoute by mutableStateOf<MomentsNotificationRoute?>(null)
 
     // Volume key listener registry — last registered handler wins
     internal val volumeKeyListeners = mutableListOf<(isVolumeUp: Boolean) -> Boolean>()
@@ -176,6 +191,16 @@ class RouteActivity : ComponentActivity() {
             finish()
             return
         }
+        pendingMomentsRoute = if (savedInstanceState == null) {
+            intent?.momentsNotificationRoute()
+        } else {
+            savedInstanceState.getString(STATE_MOMENTS_CONVERSATION_ID)?.let(Uuid::parseOrNull)?.let {
+                MomentsNotificationRoute(
+                    conversationId = it,
+                    scopeId = savedInstanceState.getString(EXTRA_MOMENTS_SCOPE_ID)?.let(Uuid::parseOrNull),
+                )
+            }
+        }
         setContent {
             RikkahubTheme {
                 setSingletonImageLoaderFactory { context ->
@@ -197,6 +222,14 @@ class RouteActivity : ComponentActivity() {
                 }
                 AppRoutes()
             }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingMomentsRoute?.let {
+            outState.putString(STATE_MOMENTS_CONVERSATION_ID, it.conversationId.toString())
+            outState.putString(EXTRA_MOMENTS_SCOPE_ID, it.scopeId?.toString())
         }
     }
 
@@ -239,9 +272,13 @@ class RouteActivity : ComponentActivity() {
             navStack?.add(Screen.SettingModels)
             intent.removeExtra(EXTRA_OPEN_MODEL_SETTINGS)
         }
-        // Navigate to the chat screen if a conversation ID is provided
-        intent.getStringExtra("conversationId")?.let { text ->
-            navStack?.add(Screen.Chat(text))
+        val momentsRoute = intent.momentsNotificationRoute()
+        if (momentsRoute != null) {
+            pendingMomentsRoute = momentsRoute
+        } else {
+            intent.getStringExtra("conversationId")?.let(Uuid::parseOrNull)?.let {
+                navStack?.add(Screen.Chat(it.toString()))
+            }
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_USAGE_TRACKER, false)) {
             navStack?.add(Screen.UsageTracker)
@@ -267,19 +304,23 @@ class RouteActivity : ComponentActivity() {
         val migrationState by DatabaseMigrationTracker.state.collectAsStateWithLifecycle()
         val startupNotice by AppStartupNoticeRegistry.notice.collectAsStateWithLifecycle()
 
-        val startScreen = Screen.Chat(
-            id = if (readBooleanPreference("create_new_conversation_on_start", true)) {
-                Uuid.random().toString()
-            } else {
-                readStringPreference(
-                    "lastConversationId",
+        val startScreen = remember {
+            pendingMomentsRoute?.chatScreen() ?: Screen.Chat(
+                id = if (readBooleanPreference("create_new_conversation_on_start", true)) {
                     Uuid.random().toString()
-                ) ?: Uuid.random().toString()
-            }
-        )
+                } else {
+                    readStringPreference("lastConversationId") ?: Uuid.random().toString()
+                }
+            )
+        }
 
         val backStack = rememberNavBackStack(startScreen)
         SideEffect { this@RouteActivity.navStack = backStack }
+
+        val momentsRoute = pendingMomentsRoute
+        LaunchedEffect(backStack, momentsRoute) {
+            momentsRoute?.navigate(backStack)
+        }
 
         LaunchedEffect(backStack) {
             if (intent?.getBooleanExtra(EXTRA_OPEN_MODEL_SETTINGS, false) == true) {
@@ -345,11 +386,21 @@ class RouteActivity : ComponentActivity() {
                                 metadata = NavDisplay.transitionSpec { fadeIn() togetherWith fadeOut() }
                                         + NavDisplay.popTransitionSpec { fadeIn() togetherWith fadeOut() }
                             ) { key ->
+                                val momentTarget = momentsRoute?.takeIf {
+                                    it.conversationId.toString() == key.id && backStack.lastOrNull() == key
+                                }
                                 ChatPage(
                                     id = Uuid.parse(key.id),
                                     text = key.text,
                                     files = key.files.map { it.toUri() },
-                                    nodeId = key.nodeId?.let { Uuid.parse(it) }
+                                    nodeId = key.nodeId?.let { Uuid.parse(it) },
+                                    initialAssistantId = key.initialAssistantId?.let(Uuid::parseOrNull),
+                                    requestedMomentsScopeId = momentTarget?.scopeId,
+                                    onMomentsRouteHandled = momentTarget?.let { target ->
+                                        {
+                                            if (pendingMomentsRoute == target) pendingMomentsRoute = null
+                                        }
+                                    },
                                 )
                             }
 
@@ -660,7 +711,8 @@ sealed interface Screen : NavKey {
         val id: String,
         val text: String? = null,
         val files: List<String> = emptyList(),
-        val nodeId: String? = null
+        val nodeId: String? = null,
+        val initialAssistantId: String? = null,
     ) : Screen
 
     @Serializable

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.util.Log
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +13,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -22,12 +20,11 @@ import me.rerere.common.android.Logging
 import me.rerere.rikkahub.service.VoiceCallSessionRegistry
 import org.koin.core.component.KoinComponent
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.min
 
 class HeartbeatForegroundService : Service(), KoinComponent {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var executionJob: Job? = null
-    private var schedulerJob: Job? = null
+    private var executionAssistantId: String? = null
     @Volatile
     private var destroyed = false
 
@@ -63,7 +60,7 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 HeartbeatNotifications.showFailure(this, retryAtMillis)
             }
             if (!readOnlyTest && config.enabled) {
-                HeartbeatScheduler.scheduleNext(this, config)
+                HeartbeatScheduler.scheduleNext(this, config, preserveRegularPlan = true, deferOverdueAutonomousWake = true)
             }
             stopSelf(startId)
             return START_NOT_STICKY
@@ -84,6 +81,7 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 source = intent.getStringExtra(EXTRA_TRIGGER_SOURCE).orEmpty(),
                 readOnlyTest = readOnlyTest,
                 targetAssistantId = intent.getStringExtra(EXTRA_ASSISTANT_ID),
+                expectedTriggerAt = intent.getLongExtra(EXTRA_EXPECTED_TRIGGER_AT, 0L).takeIf { it > 0L },
             )
         } else if (recoverQueuedRun) {
             requestRun(
@@ -98,52 +96,30 @@ class HeartbeatForegroundService : Service(), KoinComponent {
         return START_STICKY
     }
 
-    private fun ensureScheduler() {
-        if (schedulerJob?.isActive == true) return
-        schedulerJob = serviceScope.launch {
-            while (true) {
-                val store = HeartbeatConfigStore(this@HeartbeatForegroundService)
-                val config = store.read()
-                val nextTriggerAt = store.readNextTriggerAt()
-                store.close()
-                if (!config.enabled) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    return@launch
-                }
-
-                val now = System.currentTimeMillis()
-                when {
-                    nextTriggerAt == null -> {
-                        HeartbeatScheduler.scheduleNext(this@HeartbeatForegroundService, config)
-                        delay(CHECK_INTERVAL_MILLIS)
-                    }
-                    nextTriggerAt > now -> {
-                        delay(min(nextTriggerAt - now, CHECK_INTERVAL_MILLIS))
-                    }
-                    else -> {
-                        requestRun(
-                            forceTrigger = false,
-                            source = "persistent",
-                            readOnlyTest = false,
-                        )
-                        delay(POST_TRIGGER_PAUSE_MILLIS)
-                    }
-                }
-            }
-        }
-    }
-
     private fun requestRun(
         forceTrigger: Boolean,
         source: String,
         readOnlyTest: Boolean,
         targetAssistantId: String? = null,
+        expectedTriggerAt: Long? = null,
     ) {
         val triggerStore = HeartbeatConfigStore(this, targetAssistantId)
         val triggerConfig = triggerStore.read()
         triggerStore.close()
         val runAssistantId = targetAssistantId ?: triggerConfig.assistantId
+        val executionBusy = executionJob?.isActive == true
+        if (executionBusy && runAssistantId == executionAssistantId) return
+        if (executionBusy && expectedTriggerAt != null) {
+            // Another request may begin after the alarm is queued but before it reaches the service.
+            clearQueuedRequest(runAssistantId, source)
+            return
+        }
+
+        // A user message or settings change can move the plan while the service is starting.
+        if (expectedTriggerAt != null && !HeartbeatScheduler.consumePendingTrigger(this, runAssistantId, expectedTriggerAt)) {
+            clearQueuedRequest(runAssistantId, source)
+            return
+        }
         val autonomousTrigger = !readOnlyTest && !forceTrigger && (
             HeartbeatScheduleStore(this)
                 .nextWakeAtMillis(triggerConfig.assistantId)
@@ -151,27 +127,11 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 == true
             )
         if (VoiceCallSessionRegistry.isActive()) {
-            val store = HeartbeatConfigStore(this, runAssistantId)
-            val config = store.read()
-            store.recordRunStatus(
-                phase = HeartbeatRunPhase.SKIPPED_BUSY,
-                reason = HeartbeatRunReason.VOICE_CALL_ACTIVE,
-                assistantId = runAssistantId,
-                triggerSource = source,
-                completionImpact = if (readOnlyTest) {
-                    HeartbeatRunImpact.NEUTRAL
-                } else {
-                    HeartbeatRunImpact.SKIPPED
-                },
-            )
-            store.close()
-            if (!readOnlyTest && config.enabled) {
-                HeartbeatScheduler.scheduleNext(this, config)
-            }
+            HeartbeatScheduler.skipForVoiceCall(this, triggerConfig, source, readOnlyTest)
             return
         }
 
-        if (executionJob?.isActive == true) {
+        if (executionBusy) {
             val busyStore = HeartbeatConfigStore(this, runAssistantId)
             busyStore.recordRunStatus(
                 phase = HeartbeatRunPhase.SKIPPED_BUSY,
@@ -194,9 +154,6 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 ?.let { retryAt -> retryAt <= System.currentTimeMillis() }
                 == true
             )
-        if (!readOnlyTest) {
-            queuedStore.recordNextTriggerAt(null)
-        }
         queuedStore.recordRunStatus(
             phase = HeartbeatRunPhase.QUEUED,
             reason = if (readOnlyTest) HeartbeatRunReason.READ_ONLY_TEST else HeartbeatRunReason.NONE,
@@ -204,8 +161,11 @@ class HeartbeatForegroundService : Service(), KoinComponent {
             triggerSource = source,
         )
         queuedStore.close()
-        if (!readOnlyTest) HeartbeatScheduler.consumePendingTrigger(this, runAssistantId)
+        if (!readOnlyTest && expectedTriggerAt == null) {
+            HeartbeatScheduler.consumePendingTrigger(this, runAssistantId, expectedTriggerAt = null)
+        }
 
+        executionAssistantId = runAssistantId
         executionJob = serviceScope.launch {
             var store: HeartbeatConfigStore? = null
             var gateAcquired = false
@@ -443,7 +403,7 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                                     ),
                                 )
                             } else {
-                                HeartbeatScheduler.cancel(this@HeartbeatForegroundService)
+                                HeartbeatScheduler.cancel(this@HeartbeatForegroundService, runAssistantId)
                                 stopForeground(STOP_FOREGROUND_REMOVE)
                                 stopSelf()
                             }
@@ -452,13 +412,30 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                     }
                 }
             }
+        }.also { job ->
+            val appContext = applicationContext
+            job.invokeOnCompletion { HeartbeatScheduler.rearmEarliest(appContext) }
         }
+    }
+
+    private fun clearQueuedRequest(assistantId: String?, source: String) {
+        HeartbeatConfigStore(this, assistantId).run {
+            val status = readRunStatus()
+            if (status.phase == HeartbeatRunPhase.QUEUED && status.triggerSource == source) {
+                recordRunStatus(
+                    phase = HeartbeatRunPhase.CANCELLED,
+                    reason = HeartbeatRunReason.CANCELLED,
+                    triggerSource = source,
+                )
+            }
+            close()
+        }
+        HeartbeatScheduler.rearmEarliest(this)
     }
 
     override fun onDestroy() {
         destroyed = true
         executionJob?.cancel()
-        schedulerJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -471,35 +448,8 @@ class HeartbeatForegroundService : Service(), KoinComponent {
         const val EXTRA_TRIGGER_SOURCE = "trigger_source"
         const val EXTRA_READ_ONLY_TEST = "read_only_test"
         const val EXTRA_ASSISTANT_ID = "assistant_id"
-        private const val CHECK_INTERVAL_MILLIS = 60_000L
-        private const val POST_TRIGGER_PAUSE_MILLIS = 30_000L
+        const val EXTRA_EXPECTED_TRIGGER_AT = "expected_trigger_at"
         private const val TAG = "HeartbeatForeground"
-
-        fun startPersistent(context: Context) {
-            val intent = Intent(context, HeartbeatForegroundService::class.java)
-            runCatching {
-                ContextCompat.startForegroundService(context, intent)
-            }.onFailure {
-                val detail = it.toHeartbeatDiagnosticDetail(stage = "persistent_start")
-                Logging.log(
-                    tag = "Heartbeat",
-                    message = "persistent service start failed $detail",
-                )
-                val store = HeartbeatConfigStore(context)
-                val config = store.read()
-                store.recordRunStatus(
-                    phase = HeartbeatRunPhase.FAILED,
-                    detail = detail,
-                    reason = HeartbeatRunReason.SERVICE_START_FAILURE,
-                    triggerSource = "persistent_start",
-                    completionImpact = HeartbeatRunImpact.FAILURE,
-                )
-                val retryAtMillis = store.readDiagnostics().nextRetryAtMillis
-                store.close()
-                HeartbeatNotifications.showFailure(context, retryAtMillis)
-                if (config.enabled) HeartbeatScheduler.scheduleNext(context, config)
-            }
-        }
 
         fun stopPersistent(context: Context) {
             context.stopService(Intent(context, HeartbeatForegroundService::class.java))

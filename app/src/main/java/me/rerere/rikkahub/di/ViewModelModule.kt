@@ -24,6 +24,7 @@ import me.rerere.rikkahub.ui.pages.translator.TranslatorVM
 import org.koin.core.module.dsl.viewModel
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
+import kotlin.uuid.Uuid
 
 val viewModelModule = module {
     viewModel<ChatVM> { params ->
@@ -37,6 +38,7 @@ val viewModelModule = module {
             analytics = get(),
             filesManager = get(),
             favoriteRepository = get(),
+            initialAssistantId = params.getOrNull<Uuid>(),
         )
     }
     viewModelOf(::ChatDrawerVM)

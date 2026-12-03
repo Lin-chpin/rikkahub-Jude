@@ -16,6 +16,7 @@ data class HeartbeatConfig(
     val lowRiskWriteToolNames: Set<String> = DEFAULT_LOW_RISK_WRITE_TOOLS,
     val autonomousToolNames: Set<String> = DEFAULT_AUTONOMOUS_TOOLS,
     val sentinel: SentinelConfig = SentinelConfig(),
+    val useAlarmClock: Boolean = false,
 ) {
     fun normalized(): HeartbeatConfig {
         val normalizedMin = minIntervalMinutes.coerceIn(5, 24 * 60)

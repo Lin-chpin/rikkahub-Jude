@@ -42,6 +42,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,10 +110,18 @@ import org.koin.core.parameter.parametersOf
 import kotlin.uuid.Uuid
 
 @Composable
-fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
+fun ChatPage(
+    id: Uuid,
+    text: String?,
+    files: List<Uri>,
+    nodeId: Uuid? = null,
+    initialAssistantId: Uuid? = null,
+    requestedMomentsScopeId: Uuid? = null,
+    onMomentsRouteHandled: (() -> Unit)? = null,
+) {
     val vm: ChatVM = koinViewModel(
         parameters = {
-            parametersOf(id.toString())
+            parametersOf(id.toString(), initialAssistantId)
         }
     )
     val filesManager: FilesManager = koinInject()
@@ -131,6 +140,30 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
     val initialization = vm.conversationInitialization
     val initializationError = (initialization as? UiState.Error)?.error
     val isInitializing = setting.init || initialization !is UiState.Success
+    var momentsVisible by rememberSaveable(id) { mutableStateOf(false) }
+
+    val momentsRoutePending = onMomentsRouteHandled != null
+    val displayedMomentsScopeId = if (momentsRoutePending) {
+        setting.getAssistantById(conversation.assistantId)?.let(conversation::momentScopeId)
+    } else {
+        null
+    }
+    LaunchedEffect(momentsRoutePending, requestedMomentsScopeId, isInitializing, initializationError, displayedMomentsScopeId) {
+        val handled = onMomentsRouteHandled ?: return@LaunchedEffect
+        if (initializationError != null) {
+            handled()
+        } else if (!isInitializing) {
+            val initializedConversation = vm.conversation.value
+            val assistant = setting.getAssistantById(initializedConversation.assistantId)
+            val scopeId = assistant?.let(initializedConversation::momentScopeId)
+            // Wait until the screen collects the initialized conversation before opening its timeline.
+            if (scopeId != displayedMomentsScopeId) return@LaunchedEffect
+            if (assistant?.momentsEnabled == true && (requestedMomentsScopeId == null || scopeId == requestedMomentsScopeId)) {
+                momentsVisible = true
+            }
+            handled()
+        }
+    }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
@@ -229,6 +262,8 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
                             chatListState = chatListState,
                             currentChatModel = currentChatModel,
                             bigScreen = true,
+                            momentsVisible = momentsVisible,
+                            onMomentsVisibilityChange = { momentsVisible = it },
                             errors = errors,
                             onDismissError = { vm.dismissError(it) },
                             onClearAllErrors = { vm.clearAllErrors() },
@@ -260,6 +295,8 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
                             chatListState = chatListState,
                             currentChatModel = currentChatModel,
                             bigScreen = false,
+                            momentsVisible = momentsVisible,
+                            onMomentsVisibilityChange = { momentsVisible = it },
                             errors = errors,
                             onDismissError = { vm.dismissError(it) },
                             onClearAllErrors = { vm.clearAllErrors() },
@@ -328,6 +365,8 @@ private fun ChatPageContent(
     vm: ChatVM,
     chatListState: LazyListState,
     currentChatModel: Model?,
+    momentsVisible: Boolean,
+    onMomentsVisibilityChange: (Boolean) -> Unit,
     errors: List<ChatError>,
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
@@ -346,7 +385,6 @@ private fun ChatPageContent(
     var initialVoiceCallToolCallId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var handledIncomingVoiceCallId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var pendingVoiceCallDeleteId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
-    var momentsVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var anonymousQuestionBoxVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
     val assistant = setting.getAssistantById(conversation.assistantId) ?: setting.getCurrentAssistant()
     val incomingVoiceCall = conversation.currentMessages
@@ -359,10 +397,16 @@ private fun ChatPageContent(
     val momentAssistantName = conversation.momentPersonaName(assistant)
     val momentsVM: MomentsVM = koinViewModel()
     val anonymousQuestionBoxVM: AnonymousQuestionBoxVM = koinViewModel()
-    val rawMomentsUnread by remember(momentScopeId) {
-        momentsVM.observeHasUnread(momentScopeId)
-    }.collectAsStateWithLifecycle(false)
-    val momentsUnread = momentsEnabled && rawMomentsUnread
+    val momentsUnread = key(momentScopeId) {
+        val latestUnreadAt by remember(momentsVM) {
+            momentsVM.observeLatestUnreadAt(momentScopeId)
+        }.collectAsStateWithLifecycle(null)
+        val displayedThrough = remember(momentsVM) { momentsVM.displayedThrough(momentScopeId) }
+        val observedDisplayedAt by displayedThrough.collectAsStateWithLifecycle()
+        // Dismissing the overlay can recompose before the latest displayed time reaches the collector.
+        val displayedAt = maxOf(observedDisplayedAt, displayedThrough.value)
+        momentsEnabled && !momentsVisible && latestUnreadAt?.let { it > displayedAt } == true
+    }
     val rawAnonymousQuestionUnread by remember(anonymousQuestionScopeId) {
         anonymousQuestionBoxVM.observeHasUnread(anonymousQuestionScopeId)
     }.collectAsStateWithLifecycle(false)
@@ -380,7 +424,7 @@ private fun ChatPageContent(
     )
     LaunchedEffect(momentsEnabled) {
         if (!momentsEnabled) {
-            momentsVisible = false
+            onMomentsVisibilityChange(false)
         }
     }
     LaunchedEffect(anonymousQuestionBoxEnabled) {
@@ -436,7 +480,7 @@ private fun ChatPageContent(
                         showMoments = momentsEnabled,
                         momentsUnread = momentsUnread,
                         onOpenMoments = {
-                            momentsVisible = true
+                            onMomentsVisibilityChange(true)
                         },
                         showAnonymousQuestionBox = anonymousQuestionBoxEnabled,
                         anonymousQuestionBoxUnread = anonymousQuestionUnread,
@@ -716,7 +760,7 @@ private fun ChatPageContent(
             settings = setting,
             vm = momentsVM,
             onDismiss = {
-                momentsVisible = false
+                onMomentsVisibilityChange(false)
             },
         )
         AnonymousQuestionBoxOverlay(

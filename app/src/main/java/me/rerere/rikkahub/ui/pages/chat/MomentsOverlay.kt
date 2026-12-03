@@ -46,9 +46,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -105,12 +108,12 @@ fun MomentsOverlay(
     if (!visible) return
 
     val scope = rememberCoroutineScope()
-    val timeline by remember(assistantId) {
-        vm.observeTimeline(assistantId)
-    }.collectAsStateWithLifecycle(emptyList())
-    val profile by remember(assistantId) {
-        vm.observeProfile(assistantId)
-    }.collectAsStateWithLifecycle(MomentProfile(assistantId))
+    val timeline by key(assistantId, vm) {
+        remember { vm.observeTimeline(assistantId) }.collectAsStateWithLifecycle(emptyList())
+    }
+    val profile by key(assistantId, vm) {
+        remember { vm.observeProfile(assistantId) }.collectAsStateWithLifecycle(MomentProfile(assistantId))
+    }
     val processing by vm.processing.collectAsStateWithLifecycle()
     var composerVisible by remember { mutableStateOf(false) }
     var selectedDayStartMillis by remember(assistantId) { mutableStateOf<Long?>(null) }
@@ -129,7 +132,6 @@ fun MomentsOverlay(
     }
 
     LaunchedEffect(assistantId, conversation.compressedSummary) {
-        vm.markViewed(assistantId)
         vm.processDue(assistantId, assistant, conversation)
     }
 
@@ -140,6 +142,15 @@ fun MomentsOverlay(
             decorFitsSystemWindows = false,
         )
     ) {
+        val renderedTimeline by rememberUpdatedState(visibleTimeline)
+        LifecycleResumeEffect(assistantId, vm) {
+            vm.setOverlayVisible(assistantId, true)
+            vm.onTimelineDisplayed(assistantId, renderedTimeline)
+            onPauseOrDispose { vm.setOverlayVisible(assistantId, false) }
+        }
+        LaunchedEffect(assistantId, vm, visibleTimeline) {
+            vm.onTimelineDisplayed(assistantId, visibleTimeline)
+        }
         val isDark = isSystemInDarkTheme()
         val timelineColor = if (isDark) Color.Black else Color(0xFFFFF7ED)
         val userName = settings.displaySetting.userNickname
@@ -165,7 +176,6 @@ fun MomentsOverlay(
                             onDismiss = onDismiss,
                             onRefresh = {
                                 vm.processDue(assistantId, assistant, conversation, manual = true)
-                                vm.markViewed(assistantId)
                             },
                             onPost = {
                                 composerVisible = true
