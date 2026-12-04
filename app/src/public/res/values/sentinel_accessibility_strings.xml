@@ -1,0 +1,3 @@
+<resources>
+    <string name="sentinel_service_unbound">Service disconnected. Turn Sentinel off and back on in system accessibility settings.</string>
+</resources>

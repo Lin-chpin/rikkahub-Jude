@@ -88,19 +88,23 @@ class SentinelCycleTest {
     }
 
     @Test fun readinessReportsBothPrerequisitesAndAutoDisablePreservesParameters() {
-        val bothMissing = SentinelReadiness.evaluatePrerequisites(accessibilityReady = false, visionReady = false)
+        val bothMissing = SentinelReadinessCheck(SentinelAccessibilityState.DISABLED, visionReady = false)
         assertFalse(bothMissing.allReady)
         assertTrue(bothMissing.missingAccessibility)
         assertTrue(bothMissing.missingVision)
         assertEquals(SentinelReadinessCheck.REASON_BOTH_UNAVAILABLE, bothMissing.reasonCode)
 
-        val visionOnlyMissing = SentinelReadiness.evaluatePrerequisites(accessibilityReady = true, visionReady = false)
+        assertTrue(bothMissing.shouldAutoDisable)
+
+        val visionOnlyMissing = SentinelReadinessCheck(SentinelAccessibilityState.CONNECTED, visionReady = false)
         assertFalse(visionOnlyMissing.allReady)
         assertEquals(SentinelReadinessCheck.REASON_VISION_REQUIRED, visionOnlyMissing.reasonCode)
 
-        val accessibilityOnlyMissing = SentinelReadiness.evaluatePrerequisites(accessibilityReady = false, visionReady = true)
+        val accessibilityOnlyMissing = SentinelReadinessCheck(SentinelAccessibilityState.UNBOUND, visionReady = true)
         assertFalse(accessibilityOnlyMissing.allReady)
         assertEquals(SentinelReadinessCheck.REASON_ACCESSIBILITY_DISCONNECTED, accessibilityOnlyMissing.reasonCode)
+        assertFalse(visionOnlyMissing.shouldAutoDisable)
+        assertFalse(accessibilityOnlyMissing.shouldAutoDisable)
 
         val original = HeartbeatConfig(
             enabled = true,

@@ -23,6 +23,7 @@ enum class DiagnosticEventKind {
     VOICE_CALL_FLOW,
     HEARTBEAT,
     SENTINEL,
+    SENTINEL_ACCESSIBILITY,
     CRASH,
     DIAGNOSTIC_BUNDLE,
 }
@@ -54,12 +55,17 @@ enum class DiagnosticField {
     FIRST_TOKEN_MS,
     TOOL_NAME,
     EXCEPTION_TYPES,
+    SERVICE_READY,
+    ENABLED_BY_MANAGER,
+    SETTINGS_SECURE_FOUND,
+    SETTINGS_SECURE_READABLE,
 }
 
 /** Values are typed so callers cannot accidentally persist arbitrary text. */
 sealed interface DiagnosticValue {
     data class EnumValue(val value: String) : DiagnosticValue
     data class NumberValue(val value: Long) : DiagnosticValue
+    data class BooleanValue(val value: Boolean) : DiagnosticValue
     data class HostValue(val value: String) : DiagnosticValue
     data class PathValue(val value: String) : DiagnosticValue
     data class ProtocolPathValue(val value: String) : DiagnosticValue
@@ -291,6 +297,13 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.TOOL_NAME,
         DiagnosticField.EXCEPTION_TYPES,
     )
+    DiagnosticEventKind.SENTINEL_ACCESSIBILITY -> setOf(
+        DiagnosticField.STATE,
+        DiagnosticField.SERVICE_READY,
+        DiagnosticField.ENABLED_BY_MANAGER,
+        DiagnosticField.SETTINGS_SECURE_FOUND,
+        DiagnosticField.SETTINGS_SECURE_READABLE,
+    )
     DiagnosticEventKind.CRASH -> setOf(
         DiagnosticField.SOURCE,
         DiagnosticField.COUNT,
@@ -316,6 +329,12 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { isSafeEnum(field, it) }
         ?.let(::JsonPrimitive)
+
+    DiagnosticField.SERVICE_READY,
+    DiagnosticField.ENABLED_BY_MANAGER,
+    DiagnosticField.SETTINGS_SECURE_FOUND,
+    DiagnosticField.SETTINGS_SECURE_READABLE,
+    -> (value as? DiagnosticValue.BooleanValue)?.value?.let(::JsonPrimitive)
 
     DiagnosticField.HOST -> (value as? DiagnosticValue.HostValue)?.value
         ?.let(::sanitizeHost)?.let(::JsonPrimitive)
@@ -732,6 +751,7 @@ private val SAFE_ENUM_STAGES = SAFE_TEXT_LOG_STAGES + setOf(
     "output_transforms_finished", "provider_text_consumed", "model_first_text", "provider_stream_collected",
 )
 private val SAFE_TEXT_LOG_STATES = setOf(
+    "connected", "unbound", "disabled",
     "idle", "queued", "running", "sent", "pass", "skipped_pending_user", "skipped_busy",
     "skipped_no_model", "skipped_disabled", "timed_out", "cancelled", "failed", "tested",
     "active", "inactive", "waking", "observing", "observed", "not_called", "skipped",

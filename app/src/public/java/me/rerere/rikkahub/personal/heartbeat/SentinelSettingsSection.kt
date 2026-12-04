@@ -92,7 +92,14 @@ internal fun SentinelSettingsSection(
         TextButton(onClick = { showBlockedApps = true }) {
             Text(stringResource(R.string.sentinel_blocked_apps_button, config.sentinel.blockedPackages.size))
         }
-        if (state.pauseReason != null) {
+        if (config.sentinel.enabled && !captureReady) {
+            Text(stringResource(R.string.sentinel_service_unbound), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                Text(stringResource(R.string.sentinel_grant_permission))
+            }
+        } else if (state.pauseReason != null &&
+            !(config.sentinel.enabled && state.pauseReason == SentinelReadinessCheck.REASON_ACCESSIBILITY_DISCONNECTED)
+        ) {
             Text(stringResource(when {
                 state.pauseReason == "heartbeat_prompt_required" -> R.string.sentinel_prompt_required
                 state.pauseReason == SentinelReadinessCheck.REASON_BOTH_UNAVAILABLE -> R.string.sentinel_both_prereqs_problem

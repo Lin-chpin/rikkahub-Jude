@@ -129,6 +129,7 @@ object LocalBuildIntegration {
         val enabled = store.readAllConfigs().any { it.enabled }
         store.close()
         if (!enabled) HeartbeatForegroundService.stopPersistent(application)
+        SentinelReadiness.beginRebindGrace()
         SentinelReadiness.restorePendingNotice(application)
         heartbeatScope.launch {
             // Application can be created by a broadcast before Android allows a service start.
@@ -138,6 +139,7 @@ object LocalBuildIntegration {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
                 if (event == Lifecycle.Event.ON_START) {
+                    SentinelReadiness.beginRebindGrace()
                     heartbeatScope.launch {
                         HeartbeatScheduler.sync(application)
                         SentinelReadiness.checkAllAssistantsAsync(application)

@@ -1,0 +1,3 @@
+<resources>
+    <string name="sentinel_service_unbound">服务已断开，请在系统无障碍中关闭重开</string>
+</resources>

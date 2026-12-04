@@ -159,14 +159,17 @@ class HeartbeatGenerationWorkflow(
             assistantId = config.assistantId,
         )
 
-        val sentinelGate = SentinelReadiness.enforceBeforeWake(
-            context = context,
-            settings = settings,
-            assistant = assistant,
-            config = config,
-            mutateStore = isLiveRun,
-        )
-        val effectiveConfig = sentinelGate.config
+        val effectiveConfig = if (config.sentinel.enabled) {
+            SentinelReadiness.enforceBeforeWake(
+                context = context,
+                settings = settings,
+                assistant = assistant,
+                config = config,
+                mutateStore = isLiveRun,
+            ).config
+        } else {
+            config
+        }
         val sentinelRun = if (isLiveRun) SentinelRun(
             context, effectiveConfig, assistant, settingsStore, runStartedAtMillis, autonomousPlan != null, manualTrigger,
         ) else null
@@ -246,7 +249,7 @@ class HeartbeatGenerationWorkflow(
                 },
                 sessionIdOverride = "heartbeat-$conversationId",
                 requestSource = "Heartbeat",
-                suppressContentLogs = effectiveConfig.sentinel.enabled,
+                suppressContentLogs = config.sentinel.enabled,
             ).catch { error ->
                 if (!isLiveRun || sentinelRun?.wasUsed() != true) throw error
                 preserveSentinelReplyOnFailure(
