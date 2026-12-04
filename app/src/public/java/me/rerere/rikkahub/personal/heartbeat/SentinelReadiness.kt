@@ -4,15 +4,19 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
-import android.text.TextUtils
 import android.util.Log
 import android.view.accessibility.AccessibilityManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
@@ -23,9 +27,11 @@ import me.rerere.rikkahub.data.model.Assistant
 import org.koin.core.context.GlobalContext
 
 data class SentinelReadinessCheck(
-    val accessibilityReady: Boolean,
+    val accessibility: SentinelAccessibilityState,
     val visionReady: Boolean,
 ) {
+    val accessibilityReady: Boolean get() = accessibility == SentinelAccessibilityState.CONNECTED
+    val shouldAutoDisable: Boolean get() = accessibility == SentinelAccessibilityState.DISABLED
     val allReady: Boolean get() = accessibilityReady && visionReady
     val missingAccessibility: Boolean get() = !accessibilityReady
     val missingVision: Boolean get() = !visionReady
@@ -72,6 +78,21 @@ internal fun removeSentinelDisabledNotice(
 
 internal fun canRunSentinelReadiness(settings: Settings): Boolean = !settings.init
 
+enum class SentinelAccessibilityState { CONNECTED, UNBOUND, DISABLED }
+
+internal data class SentinelAccessibilitySignals(
+    val serviceReady: Boolean,
+    val enabledByManager: Boolean,
+    val settingsSecureFound: Boolean?,
+) {
+    fun state(inRebindGrace: Boolean): SentinelAccessibilityState = when {
+        serviceReady -> SentinelAccessibilityState.CONNECTED
+        // An empty manager list can also mean that Android has yet to bind the service.
+        inRebindGrace || enabledByManager || settingsSecureFound != false -> SentinelAccessibilityState.UNBOUND
+        else -> SentinelAccessibilityState.DISABLED
+    }
+}
+
 /**
  * Evaluates Sentinel prerequisites (Accessibility capture + Vision model) without blocking app startup,
  * gates heartbeat wakes to fall back to ordinary heartbeats when incomplete, and preserves Sentinel
@@ -85,60 +106,59 @@ object SentinelReadiness {
     private val enforceLock = Any()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    internal fun evaluatePrerequisites(
-        accessibilityReady: Boolean,
-        visionReady: Boolean,
-    ): SentinelReadinessCheck = SentinelReadinessCheck(
-        accessibilityReady = accessibilityReady,
-        visionReady = visionReady,
-    )
+    private const val REBIND_GRACE_MILLIS = 4_000L
+    @Volatile private var rebindGraceUntil = 0L
+
+    fun beginRebindGrace() = synchronized(enforceLock) {
+        rebindGraceUntil = SystemClock.elapsedRealtime() + REBIND_GRACE_MILLIS
+    }
 
     internal fun buildAutoDisabledConfig(config: HeartbeatConfig): HeartbeatConfig =
         config.copy(sentinel = config.sentinel.copy(enabled = false)).normalized()
 
-    fun isAccessibilityReady(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
-        if (SentinelCaptureService.ready()) return true
-        return isAccessibilityServiceEnabledInSystem(context)
-    }
-
-    internal fun isAccessibilityServiceEnabledInSystem(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+    private fun readAccessibility(context: Context): SentinelAccessibilitySignals {
         val expectedPackage = context.packageName
         val expectedClass = SentinelCaptureService::class.java.name
-        val am = runCatching { context.getSystemService(AccessibilityManager::class.java) }.getOrNull()
         val enabledByManager = runCatching {
-            am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            context.getSystemService(AccessibilityManager::class.java)
+                ?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
                 ?.any { info ->
-                    val si = info.resolveInfo?.serviceInfo
-                    si?.packageName == expectedPackage && si.name == expectedClass
+                    val service = info.resolveInfo?.serviceInfo
+                    service?.packageName == expectedPackage && service.name == expectedClass
                 } == true
         }.getOrDefault(false)
-        if (enabledByManager) return true
 
-        val accessibilityEnabled = runCatching {
-            AndroidSettings.Secure.getInt(
-                context.contentResolver,
-                AndroidSettings.Secure.ACCESSIBILITY_ENABLED,
-                0,
-            ) == 1
-        }.getOrDefault(false)
-        if (!accessibilityEnabled) return false
-
-        val enabledServices = runCatching {
+        val target = ComponentName(context, SentinelCaptureService::class.java)
+        val settingsSecureFound = runCatching {
             AndroidSettings.Secure.getString(
                 context.contentResolver,
                 AndroidSettings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            ).orEmpty()
-        }.getOrDefault("")
-        if (enabledServices.isBlank()) return false
+            )?.split(':')?.any { ComponentName.unflattenFromString(it) == target }
+        }.getOrNull()
+        return SentinelAccessibilitySignals(SentinelCaptureService.ready(), enabledByManager, settingsSecureFound)
+    }
 
-        val target = ComponentName(context, SentinelCaptureService::class.java)
-        val splitter = TextUtils.SimpleStringSplitter(':').apply { setString(enabledServices) }
-        while (splitter.hasNext()) {
-            if (ComponentName.unflattenFromString(splitter.next()) == target) return true
-        }
-        return false
+    private fun accessibilityState(context: Context): SentinelAccessibilityState {
+        val signals = readAccessibility(context)
+        val state = signals.state(inRebindGrace = SystemClock.elapsedRealtime() < rebindGraceUntil)
+        val secureFound = signals.settingsSecureFound == true
+        val secureReadable = signals.settingsSecureFound != null
+        Log.i(
+            TAG,
+            "accessibility=$state serviceReady=${signals.serviceReady} enabledByManager=${signals.enabledByManager} " +
+                "settingsSecureFound=$secureFound settingsSecureReadable=$secureReadable",
+        )
+        DiagnosticLogStore.record(
+            DiagnosticEventKind.SENTINEL_ACCESSIBILITY,
+            mapOf(
+                DiagnosticField.STATE to DiagnosticValue.EnumValue(state.name.lowercase()),
+                DiagnosticField.SERVICE_READY to DiagnosticValue.BooleanValue(signals.serviceReady),
+                DiagnosticField.ENABLED_BY_MANAGER to DiagnosticValue.BooleanValue(signals.enabledByManager),
+                DiagnosticField.SETTINGS_SECURE_FOUND to DiagnosticValue.BooleanValue(secureFound),
+                DiagnosticField.SETTINGS_SECURE_READABLE to DiagnosticValue.BooleanValue(secureReadable),
+            ),
+        )
+        return state
     }
 
     fun check(
@@ -147,19 +167,19 @@ object SentinelReadiness {
         assistant: Assistant,
         config: HeartbeatConfig,
     ): SentinelReadinessCheck {
-        val accessibilityReady = isAccessibilityReady(context)
+        val accessibility = accessibilityState(context)
         val selection = SentinelVision.configured(settings, assistant)
         val visionReady = SentinelVision.ready(selection, config.sentinel)
-        return evaluatePrerequisites(
-            accessibilityReady = accessibilityReady,
+        return SentinelReadinessCheck(
+            accessibility = accessibility,
             visionReady = visionReady,
         )
     }
 
     /**
      * Runs before a scheduled or manual heartbeat wake creates Sentinel tools/prompts.
-     * If Sentinel is enabled but prerequisites are incomplete, auto-disables Sentinel (preserving
-     * parameters) and lets this run proceed cleanly as an ordinary heartbeat.
+     * Incomplete prerequisites fall back to an ordinary heartbeat for this run. Persist the
+     * disabled switch only when Android confirms that the accessibility service is off.
      */
     fun enforceBeforeWake(
         context: Context,
@@ -172,28 +192,33 @@ object SentinelReadiness {
         if (!config.enabled || !config.sentinel.enabled || result.allReady) {
             return SentinelWakeGateResult(ready = config.enabled && config.sentinel.enabled && result.allReady, config = config, check = result)
         }
-        val disabled = if (mutateStore) {
+        val effective = if (mutateStore && result.shouldAutoDisable) {
             applyAutoDisable(
                 context = context.applicationContext,
                 assistant = assistant,
                 fallbackConfig = config,
                 check = result,
                 rescheduleOnDisable = false,
-            )
+            ).let(::buildAutoDisabledConfig)
         } else {
             buildAutoDisabledConfig(config)
         }
-        return SentinelWakeGateResult(ready = false, config = disabled, check = result)
+        return SentinelWakeGateResult(ready = false, config = effective, check = result)
     }
 
     suspend fun checkAllAssistantsAsync(context: Context) {
         val appContext = context.applicationContext
         val settingsStore = runCatching { GlobalContext.get().get<SettingsStore>() }.getOrNull() ?: return
+        while (true) {
+            val remaining = rebindGraceUntil - SystemClock.elapsedRealtime()
+            if (remaining <= 0) break
+            delay(remaining)
+        }
         val settings = runCatching { settingsStore.settingsFlowRaw.first() }.getOrNull() ?: return
         checkAllAssistants(appContext, settings)
     }
 
-    fun checkAllAssistants(context: Context, settings: Settings) {
+    private fun checkAllAssistants(context: Context, settings: Settings) {
         if (!canRunSentinelReadiness(settings)) return
         val appContext = context.applicationContext
         val rootStore = HeartbeatConfigStore(appContext)
@@ -205,18 +230,18 @@ object SentinelReadiness {
         if (configs.isEmpty()) return
 
         val assistantsById = settings.assistants.associateBy { it.id.toString() }
+        val accessibility = accessibilityState(appContext)
+        if (accessibility != SentinelAccessibilityState.DISABLED) return
         configs.forEach { config ->
             val assistant = assistantsById[config.assistantId] ?: return@forEach
-            val result = check(appContext, settings, assistant, config)
-            if (!result.allReady) {
-                applyAutoDisable(
-                    context = appContext,
-                    assistant = assistant,
-                    fallbackConfig = config,
-                    check = result,
-                    rescheduleOnDisable = true,
-                )
-            }
+            val selection = SentinelVision.configured(settings, assistant)
+            applyAutoDisable(
+                context = appContext,
+                assistant = assistant,
+                fallbackConfig = config,
+                check = SentinelReadinessCheck(accessibility, SentinelVision.ready(selection, config.sentinel)),
+                rescheduleOnDisable = true,
+            )
         }
     }
 
@@ -259,9 +284,9 @@ object SentinelReadiness {
             val latest = store.read().let {
                 if (it.assistantId.isNullOrBlank()) fallbackConfig else it
             }
-            if (!latest.enabled || !latest.sentinel.enabled) {
-                return latest
-            }
+            if (!latest.enabled || !latest.sentinel.enabled) return latest
+            // The system may have rebound while another assistant was being checked.
+            if (accessibilityState(context) != SentinelAccessibilityState.DISABLED) return latest
             val now = System.currentTimeMillis()
             val disabled = buildAutoDisabledConfig(latest)
             store.update(disabled)

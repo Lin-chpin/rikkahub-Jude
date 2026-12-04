@@ -14,6 +14,28 @@ import java.nio.file.Files
 
 class DiagnosticLogStoreTest {
     @Test
+    fun sentinelAccessibilitySignalsRetainTypedBooleans() {
+        val fields = mapOf(
+            DiagnosticField.STATE to DiagnosticValue.EnumValue("unbound"),
+            DiagnosticField.SERVICE_READY to DiagnosticValue.BooleanValue(false),
+            DiagnosticField.ENABLED_BY_MANAGER to DiagnosticValue.BooleanValue(true),
+            DiagnosticField.SETTINGS_SECURE_FOUND to DiagnosticValue.BooleanValue(false),
+            DiagnosticField.SETTINGS_SECURE_READABLE to DiagnosticValue.BooleanValue(false),
+        )
+        val sanitized = sanitizeFields(DiagnosticEventKind.SENTINEL_ACCESSIBILITY, fields)
+        assertEquals(
+            mapOf(
+                DiagnosticField.STATE to JsonPrimitive("unbound"),
+                DiagnosticField.SERVICE_READY to JsonPrimitive(false),
+                DiagnosticField.ENABLED_BY_MANAGER to JsonPrimitive(true),
+                DiagnosticField.SETTINGS_SECURE_FOUND to JsonPrimitive(false),
+                DiagnosticField.SETTINGS_SECURE_READABLE to JsonPrimitive(false),
+            ),
+            sanitized,
+        )
+        assertTrue(sanitizeFields(DiagnosticEventKind.HTTP_REQUEST, fields - DiagnosticField.STATE).isEmpty())
+    }
+    @Test
     fun ringRotatesAcrossTwoBoundedJsonlFilesAndExportsChronologically() {
         val root = Files.createTempDirectory("diagnostic-ring-test").toFile()
         val directory = File(root, "diagnostics")
