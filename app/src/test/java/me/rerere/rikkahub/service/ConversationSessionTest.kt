@@ -14,13 +14,36 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.ai.ui.UIMessage
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
+    @Test fun appendRequiresADurablePrefixAndFailedAppendRestoresOnlyItsOwnSnapshot() {
+        val stored = conversation("stored").copy(messageNodes = listOf(UIMessage.user("old").toMessageNode()))
+        val session = session(stored)
+        assertFalse(session.hasPersistedNodes(stored))
+        session.recordPersistedNodes(stored)
+        assertTrue(session.hasPersistedNodes(stored.copy(title = "metadata edit")))
+
+        val next = UIMessage.user("new").toMessageNode()
+        val appended = session.updateState { it.copy(messageNodes = it.messageNodes + next) }
+        assertFalse(session.hasPersistedNodes(appended))
+        session.rollbackAppend(appended, stored)
+        assertSame(stored, session.state.value)
+
+        val retry = session.updateState { it.copy(messageNodes = it.messageNodes + next) }
+        val newer = session.updateState { it.copy(title = "newer") }
+        session.rollbackAppend(retry, stored)
+        assertSame(newer, session.state.value)
+    }
+
     @Test fun lateCallbacksCannotInitializeOrReviveASessionAndFailedLoadsCanRetry() = runBlocking {
         val session = session(conversation("placeholder"))
         val loaded = conversation("stored")

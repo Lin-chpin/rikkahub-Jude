@@ -55,7 +55,6 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.UIMessageAnnotation
-import me.rerere.ai.ui.canResumeToolExecution
 import me.rerere.ai.ui.finishPendingTools
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.isEmptyInputMessage
@@ -119,6 +118,7 @@ import me.rerere.rikkahub.data.voice.sanitizeVoiceCallTextForTranslation
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.momentPersonaName
 import me.rerere.rikkahub.data.model.momentScopeId
 import me.rerere.rikkahub.data.model.messagesForGeneration
 import me.rerere.rikkahub.data.model.personaScopeId
@@ -146,7 +146,6 @@ import me.rerere.tts.provider.isElevenLabsV4Family
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatService"
-private const val STREAMING_UI_UPDATE_INTERVAL_NANOS = 50_000_000L
 private const val MIN_COMPRESSION_CHUNK_TOKENS = 8000
 private const val COMPRESSION_CHUNK_TOKENS_PER_TARGET_TOKEN = 8
 private const val VOICE_CALL_SYSTEM_PROMPT_COMMON = """
@@ -276,15 +275,9 @@ class ChatService(
         when (event) {
             Lifecycle.Event.ON_START -> {
                 _isForeground.value = true
-                appScope.launch(Dispatchers.Main) {
-                    VoiceCallInviteDeadlines.setHeartbeatForeground(context, true)
-                    VoiceCallInviteDeadlines.pendingReceipts(context).forEach(::recordHeartbeatVoiceCallOutcome)
-                }
             }
             Lifecycle.Event.ON_STOP -> {
                 _isForeground.value = false
-                VoiceCallInviteDeadlines.setHeartbeatForeground(context, false)
-                    ?.let(::recordHeartbeatVoiceCallOutcome)
                 startBackgroundGenerationIfNeeded()
             }
             else -> {}
@@ -425,6 +418,7 @@ class ChatService(
         val initializedConversation = session.initializeState {
             val conversation = conversationRepo.getConversationById(conversationId)
             if (conversation != null) {
+                session.recordPersistedNodes(conversation)
                 settingsStore.updateAssistant(conversation.assistantId)
                 conversation
             } else {
@@ -519,11 +513,10 @@ class ChatService(
                 )
                 timing?.mark("user_message_save_started", userMessage.id.toString())
                 try {
-                    mutateConversation(conversationId) { latest ->
+                    conversationPersistence.appendUserMessage(conversationId, userMessage) { latest ->
                         val consumption = if (answer && requestMode == ChatRequestMode.Normal) latest.consumePendingVoiceCallEndedEvent() else null
                         notifyEndedEvent = consumption?.shouldNotifyModel == true
-                        val base = consumption?.conversation ?: latest
-                        base.copy(messageNodes = base.messageNodes + userMessage.toMessageNode(), updateAt = Instant.now())
+                        consumption?.conversation ?: latest
                     }
                 } catch (error: Exception) {
                     filesManager.deleteChatFiles(voiceCallImageAnnotations.map { it.uri.toUri() })
@@ -1181,7 +1174,11 @@ class ChatService(
                     localToolOptions = localToolOptions,
                     usageLockEnabled = settings.usageReminderConfig.lockEnabled,
                     voiceCallConfigured = voiceCallConfigured,
-                    momentAssistantId = momentScopeId.takeIf { assistant.momentsEnabled },
+                    momentsPostTarget = if (assistant.momentsEnabled) {
+                        MomentsPostTarget(momentScopeId, conversation.id, conversation.momentPersonaName(assistant))
+                    } else {
+                        null
+                    },
                     anonymousQuestionScopeId = anonymousQuestionScopeId.takeIf { assistant.anonymousQuestionBoxEnabled },
                     includeBuildTools = true,
                     buildToolAssistantId = assistant.id,
@@ -1191,9 +1188,7 @@ class ChatService(
                 ),
             )
             var latestPrimaryMessages: List<UIMessage>? = null
-            var streamingMessageId: kotlin.uuid.Uuid? = null
-            var streamingNodeIndex: Int? = null
-            var lastStreamingUiUpdateNanos = 0L
+            val streamProjection = ConversationStreamProjection()
             var voiceCallNotificationSent = false
 
             coroutineScope {
@@ -1208,24 +1203,14 @@ class ChatService(
                     cancelLiveUpdateNotification(conversationId)
 
                     // 可能被取消了，或者意外结束，兜底更新
-                    val finalStreamMessage = latestPrimaryMessages?.lastOrNull()
                     session.updateGenerationState(generationJob, allowCancelled = true) { currentConversation ->
                         if (session.getJob() !== generationJob) return@updateGenerationState currentConversation
-                        val conversationBeforeFinish = if (finalStreamMessage != null) {
-                            val nodeIndex = if (streamingMessageId == finalStreamMessage.id) {
-                                streamingNodeIndex
-                            } else {
-                                currentConversation.visibleMessageNodeIndexAt(
-                                    latestPrimaryMessages!!.lastIndex,
-                                )
-                            }
-                            currentConversation.updateMessageAtNodeIndex(
-                                nodeIndex = nodeIndex,
-                                message = finalStreamMessage,
-                            )
-                        } else {
-                            currentConversation
-                        }
+                        val conversationBeforeFinish = streamProjection.publish(
+                            conversation = currentConversation,
+                            messages = latestPrimaryMessages.orEmpty(),
+                            nowNanos = System.nanoTime(),
+                            force = true,
+                        )
                         val updatedConversation = conversationBeforeFinish.copy(
                             messageNodes = conversationBeforeFinish.messageNodes.map { node ->
                                 node.copy(messages = node.messages.map { it.finishReasoning() })
@@ -1275,28 +1260,15 @@ class ChatService(
                             val projectedMessages = chunkMessages
                             speechReply?.publish(projectedMessages)
                             session.updateGenerationState(generationJob) { currentConversation ->
-                                val streamedMessage = projectedMessages.lastOrNull()
-                                val now = System.nanoTime()
-                                val shouldUpdateUi = streamedMessage != null && (
-                                    streamingMessageId != streamedMessage.id ||
-                                        now - lastStreamingUiUpdateNanos >= STREAMING_UI_UPDATE_INTERVAL_NANOS
-                                    )
-                                if (shouldUpdateUi) {
-                                    val nodeIndex = if (streamingMessageId == streamedMessage.id) {
-                                        streamingNodeIndex
-                                    } else {
-                                        currentConversation.visibleMessageNodeIndexAt(projectedMessages.lastIndex)
-                                    }
-                                    val updatedConversation = currentConversation.updateMessageAtNodeIndex(
-                                        nodeIndex = nodeIndex,
-                                        message = streamedMessage,
-                                    )
-                                    streamingMessageId = streamedMessage.id
-                                    streamingNodeIndex = nodeIndex ?: updatedConversation.messageNodes.lastIndex
-                                    lastStreamingUiUpdateNanos = now
-                                    timing?.firstText("text_state_published", streamedMessage)
-                                    updatedConversation
-                                } else currentConversation
+                                val updatedConversation = streamProjection.publish(
+                                    conversation = currentConversation,
+                                    messages = projectedMessages,
+                                    nowNanos = System.nanoTime(),
+                                )
+                                if (updatedConversation !== currentConversation) {
+                                    timing?.firstText("text_state_published", projectedMessages.last())
+                                }
+                                updatedConversation
                             }
 
                             if (!voiceCallFailureReported && requestMode == ChatRequestMode.Normal && chunkMessages.any { message ->
@@ -1603,52 +1575,7 @@ class ChatService(
     }
 
     private fun checkInvalidMessages(conversationId: Uuid) {
-        updateConversationState(conversationId) { conversation ->
-            var messagesNodes = conversation.messageNodes
-
-            // 移除无效 tool (未执行的 Tool)
-            messagesNodes = messagesNodes.mapIndexed { _, node ->
-                // Check for Tool type with non-executed tools
-                val hasPendingTools = node.currentMessage.getTools().any { !it.isExecuted }
-
-                if (hasPendingTools) {
-                    // Keep messages that are ready to resume, such as approved/denied/answered tools.
-                    val hasResumableTool = node.currentMessage.getTools().any {
-                        !it.isExecuted && it.approvalState.canResumeToolExecution()
-                    }
-                    if (hasResumableTool) {
-                        return@mapIndexed node
-                    }
-
-                    // If all tools are executed, it's valid
-                    val allToolsExecuted = node.currentMessage.getTools().all { it.isExecuted }
-                    if (allToolsExecuted && node.currentMessage.getTools().isNotEmpty()) {
-                        return@mapIndexed node
-                    }
-
-                    // Remove messages that still have unresolved tool approvals.
-                    return@mapIndexed node.copy(
-                        messages = node.messages.filter { it.id != node.currentMessage.id },
-                        selectIndex = node.selectIndex - 1
-                    )
-                }
-                node
-            }
-
-            // 更新index
-            messagesNodes = messagesNodes.map { node ->
-                if (node.messages.isNotEmpty() && node.selectIndex !in node.messages.indices) {
-                    node.copy(selectIndex = 0)
-                } else {
-                    node
-                }
-            }
-
-            // 移除无效消息
-            messagesNodes = messagesNodes.filter { it.messages.isNotEmpty() }
-
-            conversation.copy(messageNodes = messagesNodes)
-        }
+        sessions[conversationId]?.updateInitializedState(Conversation::repairInvalidMessageNodes)
     }
 
     private fun cancelToolByUser(tool: UIMessagePart.Tool): UIMessagePart.Tool {

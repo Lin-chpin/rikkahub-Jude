@@ -25,6 +25,8 @@ class HttpException(
     val violationCount: Long? = null,
     val protocolPath: String? = null,
     val unknownSchemaKey: String? = null,
+    val googleErrorReason: String? = null,
+    val googleErrorDomain: String? = null,
 ) : RuntimeException(message, cause)
 
 class ProviderResponseParseException(
@@ -46,6 +48,8 @@ internal fun Throwable?.withHttpStatus(response: Response?): Throwable? =
             violationCount = parsed?.violationCount,
             protocolPath = parsed?.protocolPath,
             unknownSchemaKey = parsed?.unknownSchemaKey,
+            googleErrorReason = parsed?.googleErrorReason,
+            googleErrorDomain = parsed?.googleErrorDomain,
         )
     } else this
 
@@ -70,6 +74,9 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null): HttpException {
         ?.takeIf { hasGoogleErrorShape && it in 100..599 }
     val statusCode = httpStatusCode?.takeIf { it in 100..599 } ?: googleHttpStatus
     val badRequest = if (statusCode == 400) errorObject?.googleBadRequestDetails() else null
+    val errorInfo = (errorObject?.get("details") as? JsonArray)
+        ?.filterIsInstance<JsonObject>()
+        ?.firstOrNull { it["@type"]?.textOrNull() == "type.googleapis.com/google.rpc.ErrorInfo" }
     return HttpException(
         message = "Provider reported an error",
         statusCode = statusCode,
@@ -80,6 +87,8 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null): HttpException {
         violationCount = badRequest?.violationCount,
         protocolPath = badRequest?.protocolPath,
         unknownSchemaKey = badRequest?.unknownSchemaKey,
+        googleErrorReason = errorInfo?.get("reason")?.textOrNull(),
+        googleErrorDomain = errorInfo?.get("domain")?.textOrNull(),
     )
 }
 
@@ -113,6 +122,8 @@ fun Response.toHttpException(cause: Throwable? = null, readFromPeekBody: Boolean
         violationCount = parsed.violationCount,
         protocolPath = parsed.protocolPath,
         unknownSchemaKey = parsed.unknownSchemaKey,
+        googleErrorReason = parsed.googleErrorReason,
+        googleErrorDomain = parsed.googleErrorDomain,
     ).also { wrapped ->
         if (parsed.cause != null && cause != null && parsed.cause !== cause) {
             wrapped.addSuppressed(cause)
@@ -216,6 +227,14 @@ internal fun Throwable.providerFailureDiagnosticFields(
             put(DiagnosticField.PROVIDER_STATUS, DiagnosticValue.EnumValue(it))
         } ?: privateStatus?.let {
             put(DiagnosticField.PROVIDER_STATUS, DiagnosticValue.EnumValue(it))
+        }
+        if (provider == "google" || provider == "gemini_oauth") {
+            httpException?.googleErrorReason?.let {
+                put(DiagnosticField.GOOGLE_ERROR_REASON, DiagnosticValue.EnumValue(it))
+            }
+            httpException?.googleErrorDomain?.let {
+                put(DiagnosticField.GOOGLE_ERROR_DOMAIN, DiagnosticValue.EnumValue(it))
+            }
         }
         httpException?.takeIf { it.statusCode == 400 }?.let { badRequest ->
             badRequest.violationCount?.let {

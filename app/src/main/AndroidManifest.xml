@@ -6,6 +6,8 @@
   <uses-permission android:name="android.permission.CAMERA" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.VIBRATE" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -54,6 +56,15 @@
       android:exported="false"
       android:label="@string/title_activity_safe_mode"
       android:theme="@style/Theme.Rikkahub" />
+    <activity
+      android:name=".ui.activity.HeartbeatLockScreenCallActivity"
+      android:excludeFromRecents="true"
+      android:exported="false"
+      android:launchMode="singleTask"
+      android:showWhenLocked="true"
+      android:taskAffinity="${applicationId}.heartbeatLockCall"
+      android:theme="@style/Theme.Rikkahub.LockScreenCall"
+      android:turnScreenOn="true" />
     <activity
       android:name=".RouteActivity"
       android:configChanges="keyboardHidden|orientation|screenSize"
@@ -113,6 +124,14 @@
     </service>
     <receiver android:name=".service.VoiceCallInviteTimeoutReceiver" android:exported="false" />
     <receiver android:name=".service.HeartbeatVoiceCallDeclineReceiver" android:exported="false" />
+    <service
+      android:name=".service.HeartbeatCallRingingService"
+      android:exported="false"
+      android:foregroundServiceType="specialUse">
+      <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="brief user-visible ringing and lock-screen controls for an incoming assistant voice call" />
+    </service>
 
     <service
       android:name=".service.MomentsReplyService"

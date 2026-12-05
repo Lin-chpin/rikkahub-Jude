@@ -1,8 +1,6 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import android.app.AlarmManager
-import android.app.NotificationManager
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -13,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +35,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,14 +52,22 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.EXTRA_ANSWER_HEARTBEAT_CALL
+import me.rerere.rikkahub.service.EXTRA_ANSWER_HEARTBEAT_TOKEN
+import me.rerere.rikkahub.service.VoiceCallInviteDeadlines
+import me.rerere.rikkahub.service.VoiceCallNotifications
 import me.rerere.rikkahub.ui.components.ui.permission.PermissionManager
 import me.rerere.rikkahub.ui.components.ui.permission.PermissionNotification
 import me.rerere.rikkahub.ui.components.ui.permission.rememberPermissionState
+import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.pages.chat.HeartbeatIncomingCallBanner
 import org.koin.android.ext.android.inject
 import java.text.DateFormat
 import java.util.Date
@@ -77,11 +85,13 @@ class HeartbeatSettingsActivity : ComponentActivity() {
     }
 
     private val settingsStore: SettingsStore by inject()
+    private val chatService: ChatService by inject()
     private var activeAssistantStore: HeartbeatConfigStore? = null
     private var requestedAssistantId by mutableStateOf<String?>(null)
     private var noticeAssistantIdToClear: String? = null
     private var exactAlarmAllowed by mutableStateOf(true)
-    private var fullScreenCallAllowed by mutableStateOf<Boolean?>(null)
+    private var callOverlayAllowed by mutableStateOf(false)
+    private var fullScreenCallAllowed by mutableStateOf(false)
     private var batteryOptimizationIgnored by mutableStateOf<Boolean?>(null)
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -139,31 +149,36 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                     containerColor = MaterialTheme.colorScheme.background,
                     contentColor = MaterialTheme.colorScheme.onBackground,
                     topBar = {
-                        TopAppBar(
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background,
-                                titleContentColor = MaterialTheme.colorScheme.onBackground,
-                            ),
-                            title = {
-                                Text(
-                                    text = stringResource(R.string.heartbeat_settings_title),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                )
-                            },
-                            actions = {
-                                Switch(
-                                    checked = draft.enabled,
-                                    onCheckedChange = {
-                                        val updated = draft.copy(enabled = it, sentinel = draft.sentinel.copy(enabled = it && draft.sentinel.enabled), assistantId = currentAssistantId)
-                                        val normalized = updated.normalized()
-                                        draft = normalized
-                                        assistantStore.update(normalized)
-                                        HeartbeatScheduler.scheduleNext(this@HeartbeatSettingsActivity, normalized)
-                                        if (updated.sentinelIntervalsExceedHeartbeat()) showSentinelIntervalMismatch = true
-                                    },
-                                )
-                            },
-                        )
+                        Box {
+                            TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                                ),
+                                title = {
+                                    Text(
+                                        text = stringResource(R.string.heartbeat_settings_title),
+                                        style = MaterialTheme.typography.headlineMedium,
+                                    )
+                                },
+                                actions = {
+                                    Switch(
+                                        checked = draft.enabled,
+                                        onCheckedChange = {
+                                            val updated = draft.copy(enabled = it, sentinel = draft.sentinel.copy(enabled = it && draft.sentinel.enabled), assistantId = currentAssistantId)
+                                            val normalized = updated.normalized()
+                                            draft = normalized
+                                            assistantStore.update(normalized)
+                                            HeartbeatScheduler.scheduleNext(this@HeartbeatSettingsActivity, normalized)
+                                            if (updated.sentinelIntervalsExceedHeartbeat()) showSentinelIntervalMismatch = true
+                                        },
+                                    )
+                                },
+                            )
+                            CompositionLocalProvider(LocalSettings provides settings) {
+                                SettingsIncomingCall(Modifier.align(Alignment.TopCenter))
+                            }
+                        }
                     },
                 ) { innerPadding ->
                     Column(
@@ -193,8 +208,10 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                         HeartbeatSetupChecklist(
                             model = currentModel,
                             notificationReady = notificationPermissionState.allPermissionsGranted,
+                            callOverlayReady = callOverlayAllowed.takeIf { LocalToolOption.VoiceCall in currentAssistant.localTools },
                             fullScreenCallReady = fullScreenCallAllowed.takeIf {
-                                LocalToolOption.VoiceCall in currentAssistant.localTools
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                                    LocalToolOption.VoiceCall in currentAssistant.localTools
                             },
                             accessibilityReady = sentinelAccessibilityReady.takeIf {
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -202,7 +219,19 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                             exactAlarmReady = exactAlarmAllowed,
                             batteryOptimizationIgnored = batteryOptimizationIgnored,
                             onRequestNotifications = notificationPermissionState::requestPermissions,
-                            onOpenFullScreenCallSettings = ::openFullScreenCallSettings,
+                            onOpenCallOverlaySettings = {
+                                openCallPermissionSettings(
+                                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+                                )
+                            },
+                            onOpenFullScreenCallSettings = {
+                                openCallPermissionSettings(
+                                    VoiceCallNotifications.buildFullScreenIntentSettingsIntent(this@HeartbeatSettingsActivity),
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                                )
+                            },
                             onOpenAccessibilitySettings = {
                                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                             },
@@ -412,6 +441,26 @@ class HeartbeatSettingsActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun SettingsIncomingCall(modifier: Modifier) {
+        val activeInvitation by VoiceCallInviteDeadlines.heartbeatInvitation.collectAsStateWithLifecycle()
+        val invitation = activeInvitation ?: return
+        val token = invitation.notificationAnswerToken ?: return
+        if (VoiceCallInviteDeadlines.ownsHeartbeatAnswer(invitation.id)) return
+        HeartbeatIncomingCallBanner(
+            invitation = invitation,
+            onAnswer = {
+                startActivity(Intent(this, RouteActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(EXTRA_ANSWER_HEARTBEAT_CALL, invitation.id)
+                    putExtra(EXTRA_ANSWER_HEARTBEAT_TOKEN, token)
+                })
+            },
+            onDecline = { chatService.declineHeartbeatVoiceCall(invitation.id) },
+            modifier = modifier,
+        )
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -425,10 +474,15 @@ class HeartbeatSettingsActivity : ComponentActivity() {
 
     private fun refreshSetupChecks() {
         exactAlarmAllowed = canScheduleExactAlarms()
-        fullScreenCallAllowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
-        } else null
         batteryOptimizationIgnored = isIgnoringBatteryOptimizations()
+        callOverlayAllowed = Settings.canDrawOverlays(this)
+        fullScreenCallAllowed = VoiceCallNotifications.canUseFullScreenIntent(this)
+    }
+
+    private fun openCallPermissionSettings(intent: Intent, fallback: Intent) {
+        if (runCatching { startActivity(intent) }.isSuccess) return
+        if (runCatching { startActivity(fallback) }.isSuccess) return
+        runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
     }
 
     private fun canScheduleExactAlarms(): Boolean {
@@ -457,17 +511,6 @@ class HeartbeatSettingsActivity : ComponentActivity() {
 
     private fun openBatteryOptimizationSettings() {
         startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-    }
-
-    private fun openFullScreenCallSettings() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
-        try {
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")),
-            )
-        } catch (_: ActivityNotFoundException) {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
-        }
     }
 
     override fun onDestroy() {

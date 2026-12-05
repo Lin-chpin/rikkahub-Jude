@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai.gemini
 
 import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +46,7 @@ class GeminiOAuthAccountRepository(
 ) : GeminiOAuthTokenProvider {
     private val store = GeminiOAuthCredentialStore(context, json)
     private val mutex = Mutex()
+    @Volatile
     private var storedAccount = store.read()
     private val _account = MutableStateFlow(storedAccount?.toSummary())
     val account: StateFlow<GeminiOAuthAccountSummary?> = _account.asStateFlow()
@@ -134,17 +137,36 @@ class GeminiOAuthAccountRepository(
         parseGeminiOAuthQuota(summary, modelCatalog)
     }
 
-    override suspend fun getCredentials(): GeminiOAuthCredentials = mutex.withLock {
-        val account = storedAccount ?: error("Sign in with Google to use the Gemini subscription")
-        if (account.tokenStatus == GeminiOAuthTokenStatus.INVALID) {
-            error("Google sign-in has expired; sign in again")
+    override suspend fun getCredentials(): GeminiOAuthCredentials {
+        // A proactive refresh must not stall a request that can still use the current token.
+        storedAccount?.takeIf { it.tokenStatus == GeminiOAuthTokenStatus.AVAILABLE && it.hasFreshToken() }?.let {
+            return GeminiOAuthCredentials(accessToken = it.accessToken, projectId = it.projectId)
         }
-        val fresh = if (account.expiresAt > System.currentTimeMillis() + REFRESH_MARGIN_MS) {
-            account
-        } else {
+        return mutex.withLock {
+            val account = storedAccount ?: error("Sign in with Google to use the Gemini subscription")
+            if (account.tokenStatus == GeminiOAuthTokenStatus.INVALID) {
+                error("Google sign-in has expired; sign in again")
+            }
+            val fresh = if (account.hasFreshToken()) account else refresh(account)
+            GeminiOAuthCredentials(accessToken = fresh.accessToken, projectId = fresh.projectId)
+        }
+    }
+
+    private fun GeminiStoredAccount.hasFreshToken() =
+        expiresAt > System.currentTimeMillis() + REFRESH_MARGIN_MS
+
+    internal suspend fun warmCredentialsIfNeeded() = mutex.withLock {
+        val account = storedAccount ?: return@withLock
+        if (account.tokenStatus != GeminiOAuthTokenStatus.AVAILABLE ||
+            account.expiresAt > System.currentTimeMillis() + PRE_REFRESH_MARGIN_MS
+        ) return@withLock
+        try {
             refresh(account)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("GeminiOAuth", "background_refresh_failed=${error::class.simpleName}")
         }
-        GeminiOAuthCredentials(accessToken = fresh.accessToken, projectId = fresh.projectId)
     }
 
     override suspend fun markUnauthorized(accessToken: String) {
@@ -294,6 +316,7 @@ class GeminiOAuthAccountRepository(
     private companion object {
         const val USERINFO_URL = "https://www.googleapis.com/oauth2/v1/userinfo?alt=json"
         const val REFRESH_MARGIN_MS = 30_000L
+        const val PRE_REFRESH_MARGIN_MS = 10 * 60_000L
         const val LEGACY_TIER_ID = "legacy-tier"
         const val ONBOARD_MAX_ATTEMPTS = 5
         const val ONBOARD_RETRY_DELAY_MS = 2_000L

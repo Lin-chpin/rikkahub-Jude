@@ -201,6 +201,27 @@ class DiagnosticLogStoreTest {
     }
 
     @Test
+    fun googleErrorInfoOnlyKeepsAllowlistedValuesOnProviderFailures() {
+        val safe = mapOf(
+            DiagnosticField.GOOGLE_ERROR_REASON to DiagnosticValue.EnumValue("SERVICE_DISABLED"),
+            DiagnosticField.GOOGLE_ERROR_DOMAIN to DiagnosticValue.EnumValue("googleapis.com"),
+        )
+        val fields = sanitizeFields(DiagnosticEventKind.PROVIDER_FAILURE, safe)
+        assertEquals("SERVICE_DISABLED", fields[DiagnosticField.GOOGLE_ERROR_REASON]?.content)
+        assertEquals("googleapis.com", fields[DiagnosticField.GOOGLE_ERROR_DOMAIN]?.content)
+        assertTrue(sanitizeFields(DiagnosticEventKind.TEXT_LOG, safe).isEmpty())
+
+        val unknown = sanitizeFields(
+            DiagnosticEventKind.PROVIDER_FAILURE,
+            mapOf(
+                DiagnosticField.GOOGLE_ERROR_REASON to DiagnosticValue.EnumValue("PRIVATE_ACCOUNT_IDENTIFIER"),
+                DiagnosticField.GOOGLE_ERROR_DOMAIN to DiagnosticValue.EnumValue("private.googleapis.com"),
+            ),
+        )
+        assertTrue(unknown.isEmpty())
+    }
+
+    @Test
     fun knownGenerationTimingStagesKeepTheirLabels() {
         val stages = listOf(
             "output_transforms_finished",

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
 
@@ -28,6 +29,19 @@ class ConversationSession(
     private val initializationMutex = Mutex()
     private val persistenceMutex = Mutex()
     private val stateLock = Any()
+    @Volatile
+    private var persistedMessageNodes: List<MessageNode>? = null
+
+    internal fun recordPersistedNodes(conversation: Conversation) {
+        persistedMessageNodes = conversation.messageNodes
+    }
+
+    internal fun hasPersistedNodes(conversation: Conversation): Boolean =
+        persistedMessageNodes === conversation.messageNodes
+
+    internal fun rollbackAppend(expected: Conversation, previous: Conversation) = synchronized(stateLock) {
+        if (state.value === expected) state.value = previous
+    }
 
     @Volatile
     var deleted: Boolean = false
@@ -37,6 +51,7 @@ class ConversationSession(
 
     internal fun restoreState(conversation: Conversation) = synchronized(stateLock) {
         deleted = false
+        recordPersistedNodes(conversation)
         state.value = conversation
         stateInitialized = true
     }

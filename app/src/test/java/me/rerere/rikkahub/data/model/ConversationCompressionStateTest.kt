@@ -6,11 +6,39 @@ import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationCompressionStateTest {
     private val assistantId = Uuid.random()
+
+    @Test
+    fun visibleIndexUsesTheUncompressedTailOfALongConversation() {
+        val nodes = (0..1_000).map { messageNode("message $it") }
+        val conversation = conversationOf(*nodes.toTypedArray()).copy(
+            compressedMessageNodeIds = nodes.dropLast(2).mapTo(mutableSetOf()) { it.id },
+        )
+
+        assertNull(conversation.visibleMessageNodeIndexAt(-1))
+        assertEquals(999, conversation.visibleMessageNodeIndexAt(0))
+        assertEquals(1_000, conversation.visibleMessageNodeIndexAt(1))
+        assertNull(conversation.visibleMessageNodeIndexAt(2))
+    }
+
+    @Test
+    fun unchangedGenerationHistoryKeepsItsSnapshotAndRepairsInvalidSelectionsWhenNecessary() {
+        val valid = messageNode("valid")
+        val original = conversationOf(valid)
+        assertSame(original, original.repairInvalidMessageNodes())
+
+        val invalid = messageNode("fallback").copy(selectIndex = 7)
+        val empty = MessageNode(messages = emptyList())
+        val repaired = conversationOf(valid, empty, invalid).repairInvalidMessageNodes()
+        assertEquals(listOf(valid.id, invalid.id), repaired.messageNodes.map { it.id })
+        assertSame(valid, repaired.messageNodes.first())
+        assertEquals(0, repaired.messageNodes.last().selectIndex)
+    }
 
     @Test
     fun compressionKeepsOriginalNodesAndLeavesAppendedMessagesVisible() {

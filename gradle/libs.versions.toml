@@ -1,6 +1,7 @@
 [versions]
 agp = "9.2.1"
 barcodeScanning = "17.3.0"
+mlkitOcrChinese = "16.0.1"
 cameraCore = "1.6.1"
 dom4j = "2.2.0"
 apache-poi = "5.5.1"
@@ -71,6 +72,7 @@ androidx-media3-common = { module = "androidx.media3:media3-common", version.ref
 androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
 androidx-media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 barcode-scanning = { module = "com.google.mlkit:barcode-scanning", version.ref = "barcodeScanning" }
+mlkit-ocr-chinese = { module = "com.google.mlkit:text-recognition-chinese", version.ref = "mlkitOcrChinese" }
 dom4j = { module = "org.dom4j:dom4j", version.ref = "dom4j" }
 poi-scratchpad = { module = "org.apache.poi:poi-scratchpad", version.ref = "apache-poi" }
 jlatexmath = { module = "com.github.rikkahub.jlatexmath-android:jlatexmath", version.ref = "jlatexmath" }

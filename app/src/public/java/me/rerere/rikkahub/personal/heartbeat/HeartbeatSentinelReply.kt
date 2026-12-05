@@ -130,6 +130,7 @@ internal fun sentinelFailureReply(
             appendLine("识图：${if (recognized) "成功" else "未完成（$status）"}。")
             append("后续回复：续轮失败。$reason。未取得完整的 AI 回复。实际工具结果见随附卡片。")
         })) + evidence,
+        annotations = listOfNotNull(heartbeatToolCalls(messages)),
     )
     return receipt.copy(finishedAt = receipt.createdAt)
 }

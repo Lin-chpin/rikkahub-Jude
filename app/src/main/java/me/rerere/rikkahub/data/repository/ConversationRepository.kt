@@ -255,6 +255,15 @@ class ConversationRepository(
         )
     }
 
+    internal suspend fun appendMessageNode(conversation: Conversation, node: MessageNode) {
+        require(node.messages.none { it.hasBase64Part() })
+        database.withTransaction {
+            conversationDAO.update(conversationMetadataEntity(conversation))
+            messageNodeDAO.insertNewAll(listOf(messageNodeToEntity(conversation.id.toString(), conversation.messageNodes.lastIndex, node)))
+            messageFtsManager.indexAppendedNode(conversation, node)
+        }
+    }
+
     suspend fun deleteConversation(conversation: Conversation, deleteFiles: Boolean = true) {
         // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
         val fullConversation = if (conversation.messageNodes.isEmpty()) {
@@ -295,7 +304,11 @@ class ConversationRepository(
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
         require(conversation.messageNodes.none { it.messages.any { message -> message.hasBase64Part() } })
-        return ConversationEntity(
+        return conversationMetadataEntity(conversation)
+    }
+
+    private fun conversationMetadataEntity(conversation: Conversation): ConversationEntity =
+        ConversationEntity(
             id = conversation.id.toString(),
             title = conversation.title,
             nodes = "[]",  // nodes 现在存储在单独的表中
@@ -311,7 +324,6 @@ class ConversationRepository(
             compressedMessageNodeIds = JsonInstant.encodeToString(conversation.compressedMessageNodeIds),
             autoCompressConfig = conversation.autoCompressConfig?.let(JsonInstant::encodeToString) ?: "",
         )
-    }
 
     fun conversationEntityToConversation(
         conversationEntity: ConversationEntity,
@@ -403,15 +415,16 @@ class ConversationRepository(
     }
 
     private fun messageNodesToEntities(conversationId: String, nodes: List<MessageNode>): List<MessageNodeEntity> =
-        nodes.mapIndexed { index, node ->
-            MessageNodeEntity(
-                id = node.id.toString(),
-                conversationId = conversationId,
-                nodeIndex = index,
-                messages = JsonInstant.encodeToString(node.messages),
-                selectIndex = node.selectIndex
-            )
-        }
+        nodes.mapIndexed { index, node -> messageNodeToEntity(conversationId, index, node) }
+
+    private fun messageNodeToEntity(conversationId: String, index: Int, node: MessageNode): MessageNodeEntity =
+        MessageNodeEntity(
+            id = node.id.toString(),
+            conversationId = conversationId,
+            nodeIndex = index,
+            messages = JsonInstant.encodeToString(node.messages),
+            selectIndex = node.selectIndex,
+        )
 }
 
 /**

@@ -51,14 +51,17 @@ import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.safeProviderIdentifier
 import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.toHeaders
+import me.rerere.common.android.DiagnosticField
 import me.rerere.common.http.await
 import me.rerere.common.http.privateRequestFailure
 import me.rerere.common.http.suppressContentLogs
 import me.rerere.common.http.withoutAutomaticReplay
+import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
@@ -66,6 +69,7 @@ import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
@@ -74,6 +78,14 @@ internal class GeminiOAuthProvider(
     private val tokenProvider: GeminiOAuthTokenProvider,
     private val googleWire: GoogleProvider,
 ) {
+    private val geminiClient = client.newBuilder()
+        .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+        .eventListenerFactory { call ->
+            val existing = client.eventListenerFactory.create(call)
+            call.request().tag(GeminiRequestSendTiming::class.java)?.let { existing + it } ?: existing
+        }
+        .build()
+
     suspend fun listModels(): List<Model> = withContext(Dispatchers.IO) {
         val credentials = tokenProvider.getCredentials()
         val response = postWithEndpointFallback(
@@ -166,21 +178,32 @@ internal class GeminiOAuthProvider(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): Flow<MessageChunk> = callbackFlow {
-        val credentials = tokenProvider.getCredentials()
-        val request = buildRequestContents(messages, params, credentials.projectId)
-        val requestBody = buildJsonObject {
-            put("project", credentials.projectId)
-            put("model", params.model.modelId)
-            put("request", request)
+        val timing = GeminiRequestSendTiming(params.model.modelId, params.diagnosticContext?.source)
+        val outcome = try {
+            val credentials = timing.measure(DiagnosticField.AUTH_MS) { tokenProvider.getCredentials() }
+            val requestBody = timing.measure(DiagnosticField.PAYLOAD_BUILD_MS) {
+                val request = buildRequestContents(messages, params, credentials.projectId)
+                buildJsonObject {
+                    put("project", credentials.projectId)
+                    put("model", params.model.modelId)
+                    put("request", request)
+                }
+            }
+            val body = timing.measure(DiagnosticField.SERIALIZE_MS) {
+                json.encodeToString(requestBody).toRequestBody(JSON_MEDIA_TYPE).withoutAutomaticReplay()
+            }
+            runStreamAttempt(
+                endpoint = GEMINI_DAILY_CODE_ASSIST_ENDPOINT,
+                accessToken = credentials.accessToken,
+                body = body,
+                params = params,
+                flowScope = this,
+                timing = timing,
+            )
+        } catch (failure: Exception) {
+            timing.finish(failure = failure)
+            throw failure
         }
-        val body = json.encodeToString(requestBody)
-        val outcome = runStreamAttempt(
-            endpoint = GEMINI_DAILY_CODE_ASSIST_ENDPOINT,
-            accessToken = credentials.accessToken,
-            body = body,
-            params = params,
-            flowScope = this,
-        )
         if (outcome.success) close() else close(outcome.failure ?: IOException("Gemini subscription request failed"))
         awaitClose { }
     }
@@ -298,9 +321,10 @@ internal class GeminiOAuthProvider(
     private suspend fun runStreamAttempt(
         endpoint: String,
         accessToken: String,
-        body: String,
+        body: RequestBody,
         params: TextGenerationParams,
         flowScope: ProducerScope<MessageChunk>,
+        timing: GeminiRequestSendTiming,
     ): StreamAttempt = suspendCancellableCoroutine { continuation ->
         val terminal = AtomicBoolean(false)
         fun resumeOnce(result: StreamAttempt): Boolean {
@@ -314,7 +338,8 @@ internal class GeminiOAuthProvider(
             .headers(params.customHeaders.toHeaders())
             .withGeminiAntigravityHeaders(accessToken)
             .header("Accept", "text/event-stream")
-            .post(body.toRequestBody(JSON_MEDIA_TYPE).withoutAutomaticReplay())
+            .post(body)
+            .tag(GeminiRequestSendTiming::class.java, timing)
             .suppressContentLogs(params.suppressContentLogs)
             .build()
         val listener = object : EventSourceListener() {
@@ -338,6 +363,8 @@ internal class GeminiOAuthProvider(
                             violationCount = parsed.violationCount,
                             protocolPath = parsed.protocolPath,
                             unknownSchemaKey = parsed.unknownSchemaKey,
+                            googleErrorReason = parsed.googleErrorReason,
+                            googleErrorDomain = parsed.googleErrorDomain,
                         )
                         if (resumeOnce(
                             StreamAttempt(
@@ -409,7 +436,7 @@ internal class GeminiOAuthProvider(
                 resumeOnce(StreamAttempt(success = true, failure = null))
             }
         }
-        val source = EventSources.createFactory(client).newEventSource(request, listener)
+        val source = EventSources.createFactory(geminiClient).newEventSource(request, listener)
         continuation.invokeOnCancellation { source.cancel() }
     }
 
@@ -429,7 +456,7 @@ internal class GeminiOAuthProvider(
                 .post(body.toRequestBody(JSON_MEDIA_TYPE).withoutAutomaticReplay())
                 .suppressContentLogs(suppressLogs)
                 .build()
-            val response = withContext(Dispatchers.IO) { client.newCall(request).await() }
+            val response = withContext(Dispatchers.IO) { geminiClient.newCall(request).await() }
             if (
                 response.isSuccessful ||
                 !allowEndpointFallback ||

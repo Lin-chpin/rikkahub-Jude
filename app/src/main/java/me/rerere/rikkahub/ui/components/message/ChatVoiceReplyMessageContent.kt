@@ -33,7 +33,7 @@ internal fun ChatVoiceReplyMessageContent(
                     part.toolName == CHAT_VOICE_REPLY_TOOL_NAME &&
                     part.chatVoiceReplyError() == null)
         }
-        if (supportingParts.isNotEmpty()) {
+        if (supportingParts.isNotEmpty() || message.annotations.any { it is UIMessageAnnotation.HeartbeatToolCalls }) {
             MessagePartsBlock(
                 assistant = assistant,
                 role = message.role,

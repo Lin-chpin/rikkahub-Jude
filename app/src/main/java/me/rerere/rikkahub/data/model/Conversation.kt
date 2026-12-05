@@ -8,6 +8,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.canResumeToolExecution
 import me.rerere.ai.util.InstantSerializer
 import me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANT_ID
 import java.time.Instant
@@ -109,6 +110,20 @@ data class Conversation(
         } else {
             copy(compressedMessageNodeIds = activeIds)
         }
+    }
+
+    internal fun repairInvalidMessageNodes(): Conversation {
+        var repaired: MutableList<MessageNode>? = null
+        for ((index, node) in messageNodes.withIndex()) {
+            val valid = node.repairSelectionAndTools()
+            if (valid !== node && repaired == null) {
+                repaired = ArrayList<MessageNode>(messageNodes.size).apply {
+                    addAll(messageNodes.subList(0, index))
+                }
+            }
+            if (valid != null) repaired?.add(valid)
+        }
+        return repaired?.let { copy(messageNodes = it).normalizeCompressionState() } ?: this
     }
 
     fun compressionCandidates(
@@ -288,9 +303,10 @@ data class Conversation(
      */
     fun visibleMessageNodeIndexAt(index: Int): Int? {
         if (index < 0) return null
+        val compressedIds = activeCompressedMessageNodeIds
         var visibleIndex = 0
         return messageNodes.indexOfFirst { node ->
-            if (node.id in activeCompressedMessageNodeIds ||
+            if (node.id in compressedIds ||
                 node.currentMessage.isStandaloneVoiceCallRecord()
             ) {
                 false
@@ -401,6 +417,27 @@ data class MessageNode(
             selectIndex = 0
         )
     }
+}
+
+private fun MessageNode.repairSelectionAndTools(): MessageNode? {
+    if (messages.isEmpty()) return null
+    val selectedIndex = selectIndex.takeIf { it in messages.indices } ?: 0
+    val selected = messages[selectedIndex]
+    var hasUnresolvedTool = false
+    for (part in selected.parts) {
+        if (part is UIMessagePart.Tool && !part.isExecuted) {
+            if (part.approvalState.canResumeToolExecution()) {
+                return if (selectedIndex == selectIndex) this else copy(selectIndex = selectedIndex)
+            }
+            hasUnresolvedTool = true
+        }
+    }
+    if (!hasUnresolvedTool) return if (selectedIndex == selectIndex) this else copy(selectIndex = selectedIndex)
+
+    val remaining = messages.filterNot { it.id == selected.id }
+    if (remaining.isEmpty()) return null
+    val previousIndex = (selectedIndex - 1).takeIf { it in remaining.indices } ?: 0
+    return copy(messages = remaining, selectIndex = previousIndex)
 }
 
 fun UIMessage.toMessageNode(): MessageNode {

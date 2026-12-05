@@ -55,6 +55,7 @@ import me.rerere.ai.util.safeProviderIdentifier
 import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.configureReferHeaders
+import me.rerere.ai.util.EncodedImage
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
@@ -841,7 +842,9 @@ class GoogleProvider(
         }
 
         is UIMessagePart.Image -> {
-            encodeBase64(false).getOrNull()?.let { encoded ->
+            val encoded = geminiThumbnailBase64?.let { EncodedImage(it, "image/jpeg") }
+                ?: encodeBase64(false).getOrNull()
+            encoded?.let {
                 buildJsonObject {
                     put("inlineData", buildJsonObject {
                         put("mimeType", encoded.mimeType)

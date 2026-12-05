@@ -18,13 +18,20 @@ import me.rerere.rikkahub.EXTRA_MOMENTS_SCOPE_ID
 import me.rerere.rikkahub.EXTRA_OPEN_MOMENTS
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
+import kotlin.uuid.Uuid
+
+data class MomentsPostTarget(
+    val scopeId: Uuid,
+    val conversationId: Uuid?,
+    val assistantName: String,
+)
 
 class MomentsNotifications(private val context: Context) {
     private val manager = NotificationManagerCompat.from(context)
 
     fun createChannels() {
         manager.createNotificationChannel(
-            NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+            NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_HIGH)
                 .setName(context.getString(R.string.notification_channel_moments_replies))
                 .build(),
         )
@@ -45,29 +52,57 @@ class MomentsNotifications(private val context: Context) {
             .setOnlyAlertOnce(true)
             .build()
 
-    @SuppressLint("MissingPermission")
-    internal fun publish(interactions: List<MomentsInteraction>, shouldNotify: (MomentsInteraction) -> Boolean) {
-        if (interactions.isEmpty() || !manager.areNotificationsEnabled()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return
+    internal fun publishPost(target: MomentsPostTarget) {
+        publishNotification(
+            scopeId = target.scopeId,
+            conversationId = target.conversationId,
+            assistantName = target.assistantName,
+            tag = "post:${target.scopeId}",
+            content = { context.getString(R.string.notification_moments_posted) },
+        )
+    }
 
+    internal fun publish(interactions: List<MomentsInteraction>, shouldNotify: (MomentsInteraction) -> Boolean) {
         for ((scopeId, events) in interactions.filter(shouldNotify).groupBy { it.scopeId }) {
             val event = events.last()
+            publishNotification(
+                scopeId = scopeId,
+                conversationId = event.conversationId,
+                assistantName = event.assistantName,
+                tag = scopeId.toString(),
+                content = { interactionText(event.type, events.size) },
+            )
+        }
+    }
+
+    private fun notificationsAllowed(): Boolean =
+        manager.areNotificationsEnabled() && (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            )
+
+    @SuppressLint("MissingPermission")
+    private fun publishNotification(
+        scopeId: Uuid,
+        conversationId: Uuid?,
+        assistantName: String,
+        tag: String,
+        content: () -> String,
+    ) {
+        runCatching {
+            if (!notificationsAllowed()) return
             val notificationId = NOTIFICATION_ID_BASE + scopeId.hashCode()
-            runCatching {
-                val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                    .setSmallIcon(R.drawable.small_icon)
-                    .setContentTitle(event.assistantName)
-                    .setContentText(interactionText(event.type, events.size))
-                    .setContentIntent(openMomentsIntent(event, notificationId))
-                    .setAutoCancel(true)
-                    .build()
-                manager.notify(scopeId.toString(), notificationId, notification)
-            }.onFailure {
-                Log.w(TAG, "Could not notify for Moments replies (${it.javaClass.simpleName})")
-            }
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.small_icon)
+                .setContentTitle(assistantName.ifBlank { context.getString(R.string.app_name) })
+                .setContentText(content())
+                .setContentIntent(openMomentsIntent(scopeId, conversationId, tag, notificationId))
+                .setAutoCancel(true)
+                .build()
+            manager.notify(tag, notificationId, notification)
+        }.onFailure {
+            Log.w(TAG, "Could not send Moments notification (${it.javaClass.simpleName})")
         }
     }
 
@@ -85,14 +120,19 @@ class MomentsNotifications(private val context: Context) {
         )
     }
 
-    private fun openMomentsIntent(interaction: MomentsInteraction, notificationId: Int): PendingIntent {
+    private fun openMomentsIntent(
+        scopeId: Uuid,
+        conversationId: Uuid?,
+        tag: String,
+        notificationId: Int,
+    ): PendingIntent {
         val intent = Intent(context, RouteActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             data = Uri.Builder().scheme("rikkahub").authority("moments")
-                .appendPath(interaction.scopeId.toString()).build()
-            interaction.conversationId?.let { putExtra("conversationId", it.toString()) }
+                .appendPath(tag).build()
+            conversationId?.let { putExtra("conversationId", it.toString()) }
             putExtra(EXTRA_OPEN_MOMENTS, true)
-            putExtra(EXTRA_MOMENTS_SCOPE_ID, interaction.scopeId.toString())
+            putExtra(EXTRA_MOMENTS_SCOPE_ID, scopeId.toString())
         }
         return PendingIntent.getActivity(
             context, notificationId, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -101,7 +141,8 @@ class MomentsNotifications(private val context: Context) {
 
     private companion object {
         const val TAG = "MomentsNotifications"
-        const val CHANNEL_ID = "moments_replies"
+        // Android keeps the importance of the original channel on existing installs.
+        const val CHANNEL_ID = "moments_replies_v2"
         const val PROCESSING_CHANNEL_ID = "moments_processing"
         const val NOTIFICATION_ID_BASE = 47200
     }

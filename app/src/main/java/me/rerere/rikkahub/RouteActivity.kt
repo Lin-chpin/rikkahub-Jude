@@ -195,10 +195,7 @@ class RouteActivity : ComponentActivity() {
         disableNavigationBarContrast()
         super.onCreate(savedInstanceState)
         if (CrashHandler.hasCrashed(this)) {
-            intent?.takeIf { incoming ->
-                incoming.getStringExtra(EXTRA_ANSWER_HEARTBEAT_CALL)
-                    ?.let(VoiceCallInviteDeadlines::ownsHeartbeatUnlockAnswer) == true
-            }?.let(::requestHeartbeatNotificationAnswer)
+            intent?.let(::requestHeartbeatNotificationAnswer)
             heartbeatAnswerId?.let(chatService::abandonHeartbeatVoiceCallAnswer)
             startActivity(Intent(this, SafeModeActivity::class.java))
             finish()

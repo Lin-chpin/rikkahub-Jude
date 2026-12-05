@@ -1316,6 +1316,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="liquid_glass_dialog">对话框</string>
   <string name="liquid_glass_opacity_title">玻璃底色不透明度</string>
   <string name="message_token_usage_unavailable">接口未提供 token 用量</string>
+  <string name="message_cached_tokens_unreported">缓存用量未上报</string>
   <string name="message_duration_unavailable">耗时未提供</string>
   <string name="liquid_glass_title">液态玻璃</string>
   <string name="liquid_glass_settings_desc">透明度、背景模糊</string>

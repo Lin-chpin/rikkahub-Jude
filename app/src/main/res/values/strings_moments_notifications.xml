@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="notification_channel_moments_replies">Moments replies</string>
+    <string name="notification_channel_moments_replies">Moments</string>
+    <string name="notification_moments_posted">Published a new Moment</string>
     <string name="notification_channel_moments_processing">Moments background processing</string>
     <string name="notification_moments_processing">Checking for Moments replies</string>
     <string name="notification_moments_liked_and_commented">Liked and commented on your Moment</string>

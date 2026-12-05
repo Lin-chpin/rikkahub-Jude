@@ -112,6 +112,16 @@ fun Conversation.voiceCallRecordNodeIdsFullyCoveredBy(
 }
 
 fun Conversation.consumePendingVoiceCallEndedEvent(): VoiceCallEndedEventConsumption {
+    if (messageNodes.none { node ->
+            node.messages.any { message ->
+                message.annotations.any { annotation ->
+                    annotation is UIMessageAnnotation.VoiceCallRecord &&
+                        annotation.standalone && annotation.pendingEndedEvent
+                }
+            }
+        }
+    ) return VoiceCallEndedEventConsumption(conversation = this, shouldNotifyModel = false)
+
     var shouldNotifyModel = false
     val updatedNodes = messageNodes.map { node ->
         node.copy(

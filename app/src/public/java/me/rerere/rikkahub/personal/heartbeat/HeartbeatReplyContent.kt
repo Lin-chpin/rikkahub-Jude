@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.personal.heartbeat
 
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.REQUEST_VOICE_CALL_TOOL_NAME
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializationTarget
 import me.rerere.rikkahub.data.voice.chatVoiceReply
@@ -38,8 +42,28 @@ internal fun UIMessage.heartbeatDeliveryMessage(
     text: String,
     voiceReply: UIMessage?,
     sentinelEvidence: List<UIMessagePart>,
+    toolCalls: UIMessageAnnotation.HeartbeatToolCalls? = null,
 ): UIMessage = copy(
     parts = listOf(UIMessagePart.Text(text)) + sentinelEvidence,
-    // The heartbeat's synthetic user turn is transient, so only persist the playable result.
-    annotations = listOfNotNull(voiceReply?.chatVoiceReply()),
+    // Keep ordinary tool records out of message parts so providers do not replay the synthetic turn.
+    annotations = listOfNotNull(voiceReply?.chatVoiceReply(), toolCalls),
+)
+
+internal fun heartbeatToolCalls(messages: List<UIMessage>): UIMessageAnnotation.HeartbeatToolCalls? {
+    val calls = messages.asSequence()
+        .filter { it.role == MessageRole.ASSISTANT }
+        .flatMap { it.getTools().asSequence() }
+        .filter { it.isExecuted && it.toolName !in dedicatedHeartbeatTools }
+        .mapNotNull { tool ->
+            val output = tool.output.filterIsInstance<UIMessagePart.Text>().map { UIMessagePart.Text(it.text) }
+            tool.copy(output = output, metadata = null).takeIf { it.isExecuted }
+        }
+        .toList()
+    return calls.takeIf { it.isNotEmpty() }?.let { UIMessageAnnotation.HeartbeatToolCalls(it) }
+}
+
+private val dedicatedHeartbeatTools = setOf(
+    SentinelRun.NAME,
+    REQUEST_VOICE_CALL_TOOL_NAME,
+    CHAT_VOICE_REPLY_TOOL_NAME,
 )

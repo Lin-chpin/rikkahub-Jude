@@ -158,7 +158,7 @@ private fun File.compressAndEncode(
     }
 }
 
-private fun File.normalizeByExif(bitmap: Bitmap): Bitmap {
+internal fun File.normalizeByExif(bitmap: Bitmap): Bitmap {
     val orientation = runCatching {
         ExifInterface(absolutePath).getAttributeInt(
             ExifInterface.TAG_ORIENTATION,

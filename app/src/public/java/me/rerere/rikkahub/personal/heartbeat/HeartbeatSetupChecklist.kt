@@ -22,29 +22,28 @@ import me.rerere.rikkahub.R
 internal fun HeartbeatSetupChecklist(
     model: Model?,
     notificationReady: Boolean,
+    callOverlayReady: Boolean?,
     fullScreenCallReady: Boolean?,
     accessibilityReady: Boolean?,
     exactAlarmReady: Boolean,
     batteryOptimizationIgnored: Boolean?,
     onRequestNotifications: () -> Unit,
+    onOpenCallOverlaySettings: () -> Unit,
     onOpenFullScreenCallSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestExactAlarm: () -> Unit,
     onOpenBatterySettings: () -> Unit,
 ) {
-    var selectedPermission by rememberSaveable { mutableStateOf<HeartbeatSetupPermission?>(null) }
-    selectedPermission?.let { permission ->
-        val (ready, openSettings) = when (permission) {
-            HeartbeatSetupPermission.FULL_SCREEN_CALL -> fullScreenCallReady to onOpenFullScreenCallSettings
-            HeartbeatSetupPermission.ACCESSIBILITY -> accessibilityReady to onOpenAccessibilitySettings
-        }
-        if (ready != null) {
-            HeartbeatPermissionGuide(permission, ready, openSettings) { selectedPermission = null }
+    var showAccessibilityGuide by rememberSaveable { mutableStateOf(false) }
+    if (showAccessibilityGuide && accessibilityReady != null) {
+        HeartbeatAccessibilityGuide(accessibilityReady, onOpenAccessibilitySettings) {
+            showAccessibilityGuide = false
         }
     }
 
     if (model != null &&
         notificationReady &&
+        callOverlayReady != false &&
         fullScreenCallReady != false &&
         accessibilityReady != false &&
         exactAlarmReady &&
@@ -93,16 +92,20 @@ internal fun HeartbeatSetupChecklist(
             actionLabel = if (notificationReady) null else stringResource(R.string.heartbeat_setup_open_settings),
             onAction = if (notificationReady) null else onRequestNotifications,
         )
+        if (callOverlayReady != null) {
+            HeartbeatCallPermissionRow(
+                title = R.string.heartbeat_setup_call_overlay_title,
+                missing = R.string.heartbeat_setup_call_overlay_missing,
+                ready = callOverlayReady,
+                onOpenSettings = onOpenCallOverlaySettings,
+            )
+        }
         if (fullScreenCallReady != null) {
-            HeartbeatSetupRow(
-                title = stringResource(R.string.heartbeat_setup_full_screen_call_title),
-                detail = stringResource(
-                    if (fullScreenCallReady) R.string.heartbeat_setup_permission_ready
-                    else R.string.heartbeat_setup_full_screen_call_missing,
-                ),
-                status = if (fullScreenCallReady) HeartbeatSetupStatus.READY else HeartbeatSetupStatus.ACTION_REQUIRED,
-                actionLabel = stringResource(R.string.heartbeat_setup_permission_check),
-                onAction = { selectedPermission = HeartbeatSetupPermission.FULL_SCREEN_CALL },
+            HeartbeatCallPermissionRow(
+                title = R.string.heartbeat_setup_full_screen_call_title,
+                missing = R.string.heartbeat_setup_full_screen_call_missing,
+                ready = fullScreenCallReady,
+                onOpenSettings = onOpenFullScreenCallSettings,
             )
         }
         if (accessibilityReady != null) {
@@ -114,7 +117,7 @@ internal fun HeartbeatSetupChecklist(
                 ),
                 status = if (accessibilityReady) HeartbeatSetupStatus.READY else HeartbeatSetupStatus.ACTION_REQUIRED,
                 actionLabel = stringResource(R.string.heartbeat_setup_permission_check),
-                onAction = { selectedPermission = HeartbeatSetupPermission.ACCESSIBILITY },
+                onAction = { showAccessibilityGuide = true },
             )
         }
         HeartbeatSetupRow(
@@ -154,10 +157,22 @@ internal fun HeartbeatSetupChecklist(
     }
 }
 
+@Composable
+private fun HeartbeatCallPermissionRow(title: Int, missing: Int, ready: Boolean, onOpenSettings: () -> Unit) {
+    HeartbeatSetupRow(
+        title = stringResource(title),
+        detail = stringResource(if (ready) R.string.heartbeat_setup_permission_ready else missing),
+        status = if (ready) HeartbeatSetupStatus.READY else HeartbeatSetupStatus.OPTIONAL,
+        actionLabel = if (ready) null else stringResource(R.string.heartbeat_setup_open_settings),
+        onAction = if (ready) null else onOpenSettings,
+    )
+}
+
 private enum class HeartbeatSetupStatus {
     READY,
     ACTION_REQUIRED,
     CHECK_MANUALLY,
+    OPTIONAL,
 }
 
 @Composable
@@ -190,13 +205,15 @@ private fun HeartbeatSetupRow(
                         HeartbeatSetupStatus.READY -> R.string.heartbeat_setup_status_ready
                         HeartbeatSetupStatus.ACTION_REQUIRED -> R.string.heartbeat_setup_status_action
                         HeartbeatSetupStatus.CHECK_MANUALLY -> R.string.heartbeat_setup_status_check
+                        HeartbeatSetupStatus.OPTIONAL -> R.string.heartbeat_setup_status_optional
                     },
                 ),
                 style = MaterialTheme.typography.labelMedium,
                 color = when (status) {
                     HeartbeatSetupStatus.READY -> MaterialTheme.colorScheme.primary
                     HeartbeatSetupStatus.ACTION_REQUIRED -> MaterialTheme.colorScheme.error
-                    HeartbeatSetupStatus.CHECK_MANUALLY -> MaterialTheme.colorScheme.onSurfaceVariant
+                    HeartbeatSetupStatus.CHECK_MANUALLY,
+                    HeartbeatSetupStatus.OPTIONAL -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
             if (actionLabel != null && onAction != null) {

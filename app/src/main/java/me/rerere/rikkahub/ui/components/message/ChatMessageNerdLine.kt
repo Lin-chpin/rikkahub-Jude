@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.datetime.toJavaLocalDateTime
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.TokenUsage
 import me.rerere.rikkahub.R
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Clock02
@@ -65,7 +66,11 @@ fun ChatMessageNerdLine(
                         },
                         content = {
                             Text(text = "${usage.promptTokens.formatNumber()} tokens")
-                            Text(text = "(${usage.cachedTokens.formatNumber()} cached)")
+                            val cachedTokens = usage.reportedCachedTokens
+                            Text(
+                                if (cachedTokens != null) "(${cachedTokens.formatNumber()} cached)"
+                                else stringResource(R.string.message_cached_tokens_unreported),
+                            )
                         }
                     )
                     // Output tokens
@@ -117,6 +122,9 @@ fun ChatMessageNerdLine(
         }
     }
 }
+
+internal val TokenUsage.reportedCachedTokens: Int?
+    get() = cachedTokens.takeIf { cachedTokensReported }
 
 @Composable
 fun StatsItem(

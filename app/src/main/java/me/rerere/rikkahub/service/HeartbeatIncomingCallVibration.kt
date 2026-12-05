@@ -12,12 +12,18 @@ import android.os.VibratorManager
 import android.util.Log
 import me.rerere.rikkahub.utils.NotificationUtil
 
-/** Operates under the invitation lock so switching presenters never restarts the ring. */
+/** Runs under the invitation lock. Every waveform uses the original invite deadline. */
 internal object HeartbeatIncomingCallVibration {
     private var activeInviteId: String? = null
     private var activeVibrator: Vibrator? = null
+    private var activeForeground: Boolean? = null
 
-    fun update(context: Context, invitation: VoiceCallInviteDeadline, foreground: Boolean) {
+    fun update(
+        context: Context,
+        invitation: VoiceCallInviteDeadline,
+        foreground: Boolean,
+        restart: Boolean = false,
+    ) {
         val channel = context.getSystemService(NotificationManager::class.java)
             ?.getNotificationChannel(HEARTBEAT_CALL_CHANNEL_ID)
         if ((!foreground && !NotificationUtil.hasNotificationPermission(context)) ||
@@ -27,13 +33,20 @@ internal object HeartbeatIncomingCallVibration {
             stop(invitation.id)
             return
         }
-        if (activeInviteId == invitation.id) return
-        stop()
-
         val pattern = heartbeatRingWaveform(invitation.remainingMillis(System.currentTimeMillis()))
-        if (pattern.isEmpty()) return
+        if (pattern.isEmpty()) {
+            stop(invitation.id)
+            return
+        }
+        if (activeInviteId != invitation.id) {
+            stop()
+        } else if (activeForeground == foreground && !restart) {
+            return
+        }
+
         val vibrator = context.incomingHeartbeatVibrator()?.takeIf { it.hasVibrator() } ?: return
         try {
+            // A screen-off transition can interrupt the old effect. Replace it when the presenter takes over.
             val effect = VibrationEffect.createWaveform(pattern, -1)
             if (Build.VERSION.SDK_INT >= 33) {
                 vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_RINGTONE))
@@ -44,6 +57,7 @@ internal object HeartbeatIncomingCallVibration {
             }
             activeInviteId = invitation.id
             activeVibrator = vibrator
+            activeForeground = foreground
         } catch (error: SecurityException) {
             Log.w("VoiceCallFlow", "heartbeat vibration rejected error=${error::class.simpleName}")
         }
@@ -54,6 +68,7 @@ internal object HeartbeatIncomingCallVibration {
         activeVibrator?.cancel()
         activeVibrator = null
         activeInviteId = null
+        activeForeground = null
     }
 }
 

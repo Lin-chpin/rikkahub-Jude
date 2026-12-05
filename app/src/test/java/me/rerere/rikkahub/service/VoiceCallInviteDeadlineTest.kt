@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceCallInviteDeadlineTest {
@@ -30,5 +32,23 @@ class VoiceCallInviteDeadlineTest {
         assertEquals("missed", invite.effectiveStatus(61_000))
         assertEquals("answered", invite.copy(status = "answered").effectiveStatus(61_000))
         assertEquals("declined", invite.copy(status = "declined").effectiveStatus(61_000))
+    }
+
+    @Test fun delayedServiceStartRequiresAnActiveUnclaimedBackgroundInvitation() {
+        val invite = VoiceCallInviteDeadline(
+            id = "call",
+            conversationId = "conversation",
+            initiatedAtMillis = 1_000,
+            heartbeatCaller = HeartbeatVoiceCallCaller("assistant", "Assistant", "Hello"),
+            notificationAnswerToken = "token",
+        )
+
+        assertTrue(invite.canPresentHeartbeatInBackground("call", null, foreground = false, now = 60_999))
+        assertFalse(invite.canPresentHeartbeatInBackground("call", null, foreground = false, now = 61_000))
+        assertFalse(invite.canPresentHeartbeatInBackground("call", null, foreground = true, now = 2_000))
+        assertFalse(invite.canPresentHeartbeatInBackground("call", "call", foreground = false, now = 2_000))
+        assertFalse(invite.canPresentHeartbeatInBackground("new-call", null, foreground = false, now = 2_000))
+        assertFalse(invite.copy(status = "declined").canPresentHeartbeatInBackground("call", null, foreground = false, now = 2_000))
+        assertFalse(invite.copy(notificationAnswerToken = null).canPresentHeartbeatInBackground("call", null, foreground = false, now = 2_000))
     }
 }

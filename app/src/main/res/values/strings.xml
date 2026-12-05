@@ -1352,6 +1352,7 @@
   <string name="liquid_glass_dialog">Dialog</string>
   <string name="liquid_glass_opacity_title">Glass tint opacity</string>
   <string name="message_token_usage_unavailable">API did not provide token usage</string>
+  <string name="message_cached_tokens_unreported">Cached tokens not reported</string>
   <string name="message_duration_unavailable">Duration unavailable</string>
   <string name="liquid_glass_title">Liquid Glass</string>
   <string name="liquid_glass_settings_desc">Opacity, background blur</string>

@@ -22,6 +22,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.GenerationChunk
@@ -53,6 +54,8 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
 import me.rerere.rikkahub.data.voice.chatVoiceReply
+import me.rerere.rikkahub.data.model.momentScopeId
+import me.rerere.rikkahub.service.MomentsPostTarget
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.VoiceCallInviteDeadlines
 import me.rerere.rikkahub.service.HEARTBEAT_VOICE_CALL_METADATA
@@ -176,7 +179,16 @@ class HeartbeatGenerationWorkflow(
         var modelCompleted = false
         try {
             val sentinelTool = sentinelRun?.tool()
-            val allAvailableTools = buildAvailableTools(settings, assistant, conversationId, effectiveConfig.sentinel.enabled) +
+            val momentsPostTarget = MomentsPostTarget(
+                scopeId = assistant.id,
+                conversationId = conversationId.takeIf {
+                    storedConversation == null || storedConversation.momentScopeId(assistant) == assistant.id
+                },
+                assistantName = assistant.name,
+            )
+            val allAvailableTools = buildAvailableTools(
+                settings, assistant, conversationId, effectiveConfig.sentinel.enabled, momentsPostTarget,
+            ) +
                 listOfNotNull(sentinelTool)
             val invitation = VoiceCallInviteDeadlines.latest(context, conversationId.toString())
             val prompt = UIMessage.user(
@@ -293,6 +305,8 @@ class HeartbeatGenerationWorkflow(
                 return block.toGenerationResult()
             }
 
+            val responseMessages = generatedMessages.drop(requestMessages.size)
+            val toolCalls = heartbeatToolCalls(responseMessages)
             if (isLiveRun && generatedReply != null) {
                 val callTool = generatedReply.parts.filterIsInstance<UIMessagePart.Tool>().firstOrNull {
                     it.toolName == REQUEST_VOICE_CALL_TOOL_NAME && it.isPending
@@ -304,6 +318,7 @@ class HeartbeatGenerationWorkflow(
                         sentinelEvidence = sentinelReplyEvidence(
                             generatedMessages.drop(requestMessages.size), sentinelRun?.replyScreenshotPart(),
                         ),
+                        toolCalls = toolCalls,
                         onSaved = { sentinelRun?.markReplyScreenshotDelivered() },
                     )
                 }
@@ -313,7 +328,6 @@ class HeartbeatGenerationWorkflow(
                 updateGoodNightNoUsageCounter(generatedMessages.drop(requestMessages.size), config.assistantId)
             }
 
-            val responseMessages = generatedMessages.drop(requestMessages.size)
             val replyContent = resolveHeartbeatReplyContent(generatedReply, responseMessages, allowVoice = isLiveRun)
             val sentinelUsed = sentinelRun?.wasUsed() == true
             val finalResponseRequestedTool = generatedReply?.parts
@@ -381,6 +395,7 @@ class HeartbeatGenerationWorkflow(
                 text = generatedText,
                 voiceReply = voiceReply,
                 sentinelEvidence = sentinelReplyEvidence(responseMessages, sentinelRun?.replyScreenshotPart()),
+                toolCalls = toolCalls,
             )
             val savedConversationId = appendReply(
                 conversationId = conversationId,
@@ -528,6 +543,7 @@ class HeartbeatGenerationWorkflow(
         assistant: Assistant,
         conversationId: Uuid,
         suppressContentLogs: Boolean,
+        momentsPostTarget: MomentsPostTarget,
     ): List<Tool> = buildList {
         val conversationMemoryScope = MemoryScope.conversation(conversationId)
         val voiceCallConfigured = settings.getSelectedTTSProvider() != null
@@ -536,7 +552,7 @@ class HeartbeatGenerationWorkflow(
                 options = assistant.localTools,
                 usageLockEnabled = settings.usageReminderConfig.lockEnabled,
                 voiceCallConfigured = voiceCallConfigured,
-                momentAssistantId = assistant.id,
+                momentsPostTarget = momentsPostTarget,
                 anonymousQuestionScopeId = assistant.id,
                 includeBuildTools = false,
             ).map { tool ->
@@ -632,6 +648,7 @@ class HeartbeatGenerationWorkflow(
         startedAtMillis: Long,
         createIfMissing: Boolean,
         sentinelEvidence: List<UIMessagePart>,
+        toolCalls: UIMessageAnnotation.HeartbeatToolCalls?,
         onSaved: () -> Unit,
     ): HeartbeatGenerationResult {
         val pending = tool.copy(metadata = buildJsonObject {
@@ -640,7 +657,7 @@ class HeartbeatGenerationWorkflow(
         })
         val message = reply.copy(
             parts = reply.parts.filterNot { it is UIMessagePart.Tool } + pending + sentinelEvidence,
-            annotations = emptyList(),
+            annotations = listOfNotNull(toolCalls),
         )
         val saved = appendMessage(conversationId, assistant, message, startedAtMillis, createIfMissing)
         val incoming = saved?.let {

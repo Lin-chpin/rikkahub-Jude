@@ -1,4 +1,9 @@
 <resources>
+  <string name="heartbeat_setup_call_overlay_title">Call banners over other apps</string>
+  <string name="heartbeat_setup_call_overlay_missing">Show a call banner over other apps. When disabled, calls use system notifications.</string>
+  <string name="heartbeat_setup_full_screen_call_title">Lock-screen calls</string>
+  <string name="heartbeat_setup_full_screen_call_missing">Let incoming calls wake the screen and show call controls while locked. If the call screen does not appear, check your phone’s app permissions for lock-screen display or background pop-ups.</string>
+  <string name="heartbeat_setup_status_optional">Optional</string>
   <string name="heartbeat_setup_title">启用前检查</string>
   <string name="heartbeat_setup_description">心跳需要模型、通知和系统后台调度配合；先完成检查，主动消息才更可靠地送达。</string>
   <string name="heartbeat_setup_model_title">当前助手模型</string>
@@ -17,12 +22,10 @@
   <string name="heartbeat_setup_status_action">需要处理</string>
   <string name="heartbeat_setup_status_check">请检查</string>
   <string name="heartbeat_setup_open_settings">去设置</string>
-  <string name="heartbeat_setup_full_screen_call_title">Lock-screen calls</string>
   <string name="heartbeat_setup_permission_check">授权检查</string>
   <string name="heartbeat_setup_permission_close">完成</string>
   <string name="heartbeat_setup_accessibility_title">哨兵无障碍</string>
   <string name="heartbeat_setup_accessibility_missing">截图观察需要开启系统里的「哨兵」无障碍服务。</string>
-  <string name="heartbeat_setup_full_screen_call_missing">Allow full-screen notifications in Android settings to show the incoming call screen when your device is locked.</string>
   <string name="heartbeat_settings_title">&#x81EA;&#x4E3B;&#x5524;&#x9192;</string>
   <string name="heartbeat_settings_description">&#x5B9A;&#x65F6;&#x751F;&#x6210;&#x4E3B;&#x52A8;&#x6D88;&#x606F;&#x4E0E;&#x540E;&#x53F0;&#x5B89;&#x5168;&#x5DE5;&#x5177;</string>
   <string name="heartbeat_current_assistant_label">当前助手</string>

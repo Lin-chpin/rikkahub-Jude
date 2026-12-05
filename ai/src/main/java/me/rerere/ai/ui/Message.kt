@@ -5,6 +5,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -562,7 +563,8 @@ sealed class UIMessagePart {
     @SerialName("image")
     data class Image(
         val url: String,
-        override var metadata: JsonObject? = null
+        override var metadata: JsonObject? = null,
+        @Transient val geminiThumbnailBase64: String? = null,
     ) : UIMessagePart()
 
     @Serializable
@@ -967,6 +969,9 @@ fun <T> List<T>.migrateToolNodes(
 
 @Serializable
 sealed class UIMessageAnnotation {
+    @Serializable
+    @SerialName("heartbeat_tool_calls")
+    data class HeartbeatToolCalls(val calls: List<UIMessagePart.Tool>) : UIMessageAnnotation()
     @Serializable
     @SerialName("url_citation")
     data class UrlCitation(

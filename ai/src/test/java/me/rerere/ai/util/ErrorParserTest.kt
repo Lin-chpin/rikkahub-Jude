@@ -218,6 +218,49 @@ class ErrorParserTest {
     }
 
     @Test
+    fun `Google ErrorInfo reaches provider failure fields through HTTP and stream error wrappers`() {
+        val body = """{"error":{"code":403,"status":"PERMISSION_DENIED","message":"private response", "details":[
+          {"@type":"other/ErrorInfo","reason":"WRONG_REASON","domain":"wrong.example"},
+          {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+            "domain":"googleapis.com","metadata":{"consumer":"private-project"}}
+        ]}}"""
+        val response = Response.Builder()
+            .request(Request.Builder().url("https://example.invalid").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(403)
+            .message("Forbidden")
+            .body(body.toResponseBody())
+            .build()
+        val fromHttp = response.toHttpException(readFromPeekBody = true)
+        val fromStream = Json.parseToJsonElement(body).parseErrorDetail().withHttpStatus(response) as HttpException
+
+        for (error in listOf(fromHttp, fromStream)) {
+            val fields = error.providerFailureDiagnosticFields("gemini_oauth")
+            assertEquals(DiagnosticValue.EnumValue("PERMISSION_DENIED"), fields[DiagnosticField.PROVIDER_STATUS])
+            assertEquals(DiagnosticValue.EnumValue("ACCESS_TOKEN_SCOPE_INSUFFICIENT"), fields[DiagnosticField.GOOGLE_ERROR_REASON])
+            assertEquals(DiagnosticValue.EnumValue("googleapis.com"), fields[DiagnosticField.GOOGLE_ERROR_DOMAIN])
+            assertFalse(fields.toString().contains("private"))
+        }
+        assertEquals(body, response.body?.string())
+    }
+
+    @Test
+    fun `Google ErrorInfo fields are optional and require the matching detail type`() {
+        val fields = Json.parseToJsonElement("""{"error":{"code":403,"details":[
+          null, {"@type":"type.googleapis.com/google.rpc.BadRequest","reason":"SERVICE_DISABLED"},
+          {"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"googleapis.com"}
+        ]}}""").parseErrorDetail().providerFailureDiagnosticFields("google")
+        assertFalse(DiagnosticField.GOOGLE_ERROR_REASON in fields)
+        assertEquals(DiagnosticValue.EnumValue("googleapis.com"), fields[DiagnosticField.GOOGLE_ERROR_DOMAIN])
+
+        val withoutErrorInfo = Json.parseToJsonElement("""{"error":{"code":403,"details":[
+          {"@type":"other/ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com"}
+        ]}}""").parseErrorDetail().providerFailureDiagnosticFields("google")
+        assertFalse(DiagnosticField.GOOGLE_ERROR_REASON in withoutErrorInfo)
+        assertFalse(DiagnosticField.GOOGLE_ERROR_DOMAIN in withoutErrorInfo)
+    }
+
+    @Test
     fun `manually supplied provider status is filtered before diagnostic rendering`() {
         val error = HttpException("private", providerStatus = "customer secret")
 

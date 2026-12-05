@@ -1,17 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
-
   <application>
-    <activity
-      android:name=".ui.activity.HeartbeatIncomingCallActivity"
-      android:excludeFromRecents="true"
-      android:exported="false"
-      android:launchMode="singleTop"
-      android:taskAffinity="${applicationId}.incomingCall"
-      android:theme="@style/Theme.Rikkahub" />
-
     <service
       android:name=".personal.heartbeat.SentinelCaptureService"
       android:label="@string/sentinel_title"

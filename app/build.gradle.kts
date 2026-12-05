@@ -247,6 +247,7 @@ dependencies {
     // quickie (qrcode scanner)
     implementation(libs.quickie.bundled)
     implementation(libs.barcode.scanning)
+    implementation(libs.mlkit.ocr.chinese)
     implementation(libs.androidx.camera.core)
 
     // Room

@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.util.Log
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +45,14 @@ data class VoiceCallInviteDeadline(
     val expiresAtMillis get() = initiatedAtMillis + timeoutMillis
     fun remainingMillis(now: Long) = (expiresAtMillis - now).coerceIn(0, timeoutMillis)
     fun effectiveStatus(now: Long) = if (status == "pending" && now >= expiresAtMillis) "missed" else status
+
+    internal fun canPresentHeartbeatInBackground(
+        activeId: String?,
+        answerClaim: String?,
+        foreground: Boolean,
+        now: Long,
+    ): Boolean = !foreground && id == activeId && id != answerClaim &&
+        heartbeatCaller != null && !notificationAnswerToken.isNullOrBlank() && effectiveStatus(now) == "pending"
 }
 
 @Serializable
@@ -61,7 +68,6 @@ object VoiceCallInviteDeadlines {
     private var heartbeatTimeout: Runnable? = null
     private var heartbeatForeground = false
     private var heartbeatAnswerClaim: String? = null
-    private var heartbeatAnswerAwaitingUnlock = false
     private val mutableHeartbeatInvitation = MutableStateFlow<VoiceCallInviteDeadline?>(null)
     val heartbeatInvitation = mutableHeartbeatInvitation.asStateFlow()
     private fun preferences(context: Context) = context.getSharedPreferences("voice_call_invitations", Context.MODE_PRIVATE)
@@ -106,26 +112,29 @@ object VoiceCallInviteDeadlines {
         mutableHeartbeatInvitation.value = invite
         scheduleTimeout(context, invite)
         scheduleHeartbeatTimeout(context, invite)
-        if (!heartbeatForeground) VoiceCallNotifications.showHeartbeat(context, invite)
-        HeartbeatIncomingCallVibration.update(context, invite, heartbeatForeground)
+        if (heartbeatForeground) {
+            HeartbeatIncomingCallVibration.update(context, invite, foreground = true)
+        } else {
+            VoiceCallNotifications.showHeartbeat(context, invite)
+        }
         invite
     }
 
     fun setHeartbeatForeground(context: Context, foreground: Boolean): VoiceCallInviteDeadline? = synchronized(lock) {
-        if (heartbeatForeground && !foreground &&
-            context.getSystemService(PowerManager::class.java)?.isInteractive == false
-        ) {
-            // Power-button screen-off may cancel a running vibration. Restore only the remaining ring.
-            HeartbeatIncomingCallVibration.stop()
-        }
         heartbeatForeground = foreground
-        val abandoned = if (foreground || heartbeatAnswerAwaitingUnlock) null else heartbeatAnswerClaim?.let {
+        val abandoned = if (foreground) null else heartbeatAnswerClaim?.let {
             finishHeartbeatAnswer(context, it, accepted = false)
         }
         restoreHeartbeat(context)
         mutableHeartbeatInvitation.value?.let { invite ->
-            if (foreground || heartbeatAnswerClaim == invite.id) VoiceCallNotifications.cancelHeartbeat(context, invite.id)
-            else VoiceCallNotifications.showHeartbeat(context, invite)
+            if (heartbeatAnswerClaim == invite.id) {
+                VoiceCallNotifications.cancelHeartbeat(context, invite.id)
+            } else if (foreground) {
+                VoiceCallNotifications.cancelHeartbeat(context, invite.id)
+                HeartbeatIncomingCallVibration.update(context, invite, foreground = true)
+            } else {
+                VoiceCallNotifications.showHeartbeat(context, invite)
+            }
         }
         abandoned
     }
@@ -137,15 +146,35 @@ object VoiceCallInviteDeadlines {
             invite == null || invite.status != "pending" -> {
                 mutableHeartbeatInvitation.value = null
                 HeartbeatIncomingCallVibration.stop()
+                id?.let { VoiceCallNotifications.cancelHeartbeat(context, it) }
             }
             invite.id == heartbeatAnswerClaim -> mutableHeartbeatInvitation.value = invite
             invite.effectiveStatus(System.currentTimeMillis()) == "missed" -> expire(context, invite.id)
             else -> {
                 mutableHeartbeatInvitation.value = invite
                 scheduleHeartbeatTimeout(context, invite)
-                HeartbeatIncomingCallVibration.update(context, invite, heartbeatForeground)
             }
         }
+    }
+
+    internal fun <T> withBackgroundHeartbeatInvitation(
+        context: Context,
+        id: String,
+        action: (VoiceCallInviteDeadline) -> T,
+    ): T? = synchronized(lock) {
+        val invite = read(context, id) ?: return null
+        val activeId = preferences(context).getString(HEARTBEAT_INVITE_KEY, null)
+        if (!invite.canPresentHeartbeatInBackground(activeId, heartbeatAnswerClaim, heartbeatForeground, System.currentTimeMillis())) {
+            return null
+        }
+        action(invite)
+    }
+
+    // Persist the claim before posting so process recovery cannot launch the same lock-screen UI again.
+    internal fun claimHeartbeatFullScreen(context: Context, id: String): Boolean = synchronized(lock) {
+        val prefs = preferences(context)
+        val key = "lastHeartbeatFullScreenInvite"
+        prefs.getString(key, null) != id && prefs.edit().putString(key, id).commit()
     }
 
     // The platform alarm can be deferred. While this process is alive, hide the banner on time too.
@@ -197,7 +226,7 @@ object VoiceCallInviteDeadlines {
         finishHeartbeat(context, invite, status)
     }
 
-    fun claimHeartbeatAnswer(context: Context, id: String, awaitingUnlock: Boolean = false): Boolean = synchronized(lock) {
+    fun claimHeartbeatAnswer(context: Context, id: String): Boolean = synchronized(lock) {
         val invite = read(context, id) ?: return false
         if (heartbeatAnswerClaim != null || invite.heartbeatCaller == null || invite.status != "pending") return false
         if (invite.effectiveStatus(System.currentTimeMillis()) == "missed") {
@@ -206,7 +235,6 @@ object VoiceCallInviteDeadlines {
         }
         // Count a timely tap before navigation or TTS initialization. Process death restores the original deadline.
         heartbeatAnswerClaim = id
-        heartbeatAnswerAwaitingUnlock = awaitingUnlock
         mutableHeartbeatInvitation.value = invite
         HeartbeatIncomingCallVibration.stop(id)
         VoiceCallNotifications.cancelHeartbeat(context, id)
@@ -217,27 +245,17 @@ object VoiceCallInviteDeadlines {
         context: Context,
         id: String,
         token: String,
-        awaitingUnlock: Boolean = false,
     ): Boolean = synchronized(lock) {
         val invitation = read(context, id) ?: return false
         // The launcher Activity is exported. Only the notification's immutable PendingIntent has this token.
         if (invitation.notificationAnswerToken != token) return false
-        if (!awaitingUnlock && heartbeatAnswerClaim == id && heartbeatAnswerAwaitingUnlock) {
-            // RouteActivity consumes the lock screen's already timely answer after keyguard dismissal.
-            heartbeatAnswerAwaitingUnlock = false
-            return true
-        }
-        claimHeartbeatAnswer(context, id, awaitingUnlock)
+        claimHeartbeatAnswer(context, id)
     }
 
     fun ownsHeartbeatAnswer(id: String): Boolean = synchronized(lock) { heartbeatAnswerClaim == id }
 
-    fun ownsHeartbeatUnlockAnswer(id: String): Boolean = synchronized(lock) {
-        heartbeatAnswerClaim == id && heartbeatAnswerAwaitingUnlock
-    }
-
     fun finishHeartbeatAnswer(context: Context, id: String, accepted: Boolean): VoiceCallInviteDeadline? = synchronized(lock) {
-        if (heartbeatAnswerClaim != id || (accepted && heartbeatAnswerAwaitingUnlock)) return null
+        if (heartbeatAnswerClaim != id) return null
         val invite = read(context, id) ?: return null
         finishHeartbeat(context, invite, if (accepted) "answered" else "unavailable")
     }
@@ -246,6 +264,7 @@ object VoiceCallInviteDeadlines {
         val resolved = invite.copy(status = status)
         val prefs = preferences(context)
         val editor = prefs.edit().putString("invite:${invite.id}", json.encodeToString(VoiceCallInviteDeadline.serializer(), resolved))
+        if (prefs.getString(HEARTBEAT_INVITE_KEY, null) == invite.id) editor.remove(HEARTBEAT_INVITE_KEY)
         if (status != "answered") {
             editor.putStringSet(HEARTBEAT_RECEIPTS_KEY, prefs.getStringSet(HEARTBEAT_RECEIPTS_KEY, emptySet()).orEmpty() + invite.id)
         }
@@ -253,7 +272,6 @@ object VoiceCallInviteDeadlines {
         HeartbeatIncomingCallVibration.stop(invite.id)
         if (heartbeatAnswerClaim == invite.id) {
             heartbeatAnswerClaim = null
-            heartbeatAnswerAwaitingUnlock = false
         }
         if (mutableHeartbeatInvitation.value?.id == invite.id) {
             mutableHeartbeatInvitation.value = null

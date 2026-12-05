@@ -31,6 +31,10 @@ class MessageFtsManager(private val database: AppDatabase) {
         conversation.messageNodes.forEach { node -> indexNode(conversation, node) }
     }
 
+    // The caller uses the same SQLite transaction for the new node and its search entry.
+    internal fun indexAppendedNode(conversation: Conversation, node: MessageNode) =
+        indexNode(conversation, node)
+
     suspend fun updateConversation(
         conversation: Conversation,
         changedNodeIds: Set<String>,

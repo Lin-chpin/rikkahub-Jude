@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit
 enum class DiagnosticEventKind {
     TEXT_LOG,
     HTTP_REQUEST,
+    REQUEST_SEND_TIMING,
     APP_START,
     GENERATION_STAGE,
     AI_REQUEST,
@@ -41,12 +42,25 @@ enum class DiagnosticField {
     METHOD,
     STATUS_CODE,
     DURATION_MS,
+    AUTH_MS,
+    PAYLOAD_BUILD_MS,
+    SERIALIZE_MS,
+    DISPATCH_QUEUE_MS,
+    DNS_MS,
+    CONNECT_MS,
+    TLS_MS,
+    BEFORE_REQUEST_HEADERS_MS,
+    REQUEST_BODY_WRITE_MS,
+    CLIENT_REQUEST_BODY_END_MS,
+    RESPONSE_HEADERS_WAIT_MS,
     COUNT,
     SIZE_BYTES,
     MESSAGE_LENGTH,
     MODEL_ID,
     PROVIDER,
     PROVIDER_STATUS,
+    GOOGLE_ERROR_REASON,
+    GOOGLE_ERROR_DOMAIN,
     PROTOCOL_PATH,
     UNKNOWN_SCHEMA_KEY,
     VIOLATION_COUNT,
@@ -234,6 +248,26 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.MODEL_ID,
     )
     DiagnosticEventKind.APP_START -> setOf(DiagnosticField.SOURCE, DiagnosticField.DURATION_MS, DiagnosticField.COUNT)
+    DiagnosticEventKind.REQUEST_SEND_TIMING -> setOf(
+        DiagnosticField.PROVIDER,
+        DiagnosticField.SOURCE,
+        DiagnosticField.MODEL_ID,
+        DiagnosticField.RESULT,
+        DiagnosticField.STATUS_CODE,
+        DiagnosticField.SIZE_BYTES,
+        DiagnosticField.AUTH_MS,
+        DiagnosticField.PAYLOAD_BUILD_MS,
+        DiagnosticField.SERIALIZE_MS,
+        DiagnosticField.DISPATCH_QUEUE_MS,
+        DiagnosticField.DNS_MS,
+        DiagnosticField.CONNECT_MS,
+        DiagnosticField.TLS_MS,
+        DiagnosticField.BEFORE_REQUEST_HEADERS_MS,
+        DiagnosticField.REQUEST_BODY_WRITE_MS,
+        DiagnosticField.CLIENT_REQUEST_BODY_END_MS,
+        DiagnosticField.RESPONSE_HEADERS_WAIT_MS,
+        DiagnosticField.EXCEPTION_TYPES,
+    )
     DiagnosticEventKind.GENERATION_STAGE -> setOf(
         DiagnosticField.STAGE,
         DiagnosticField.DURATION_MS,
@@ -256,6 +290,8 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.REASON,
         DiagnosticField.STATUS_CODE,
         DiagnosticField.PROVIDER_STATUS,
+        DiagnosticField.GOOGLE_ERROR_REASON,
+        DiagnosticField.GOOGLE_ERROR_DOMAIN,
         DiagnosticField.MODEL_ID,
         DiagnosticField.VIOLATION_COUNT,
         DiagnosticField.PROTOCOL_PATH,
@@ -326,6 +362,8 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.STATUS,
     DiagnosticField.PROVIDER,
     DiagnosticField.PROVIDER_STATUS,
+    DiagnosticField.GOOGLE_ERROR_REASON,
+    DiagnosticField.GOOGLE_ERROR_DOMAIN,
     -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { isSafeEnum(field, it) }
         ?.let(::JsonPrimitive)
@@ -355,6 +393,17 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
         ?.takeIf { it in 100L..599L }?.let(::JsonPrimitive)
 
     DiagnosticField.DURATION_MS,
+    DiagnosticField.AUTH_MS,
+    DiagnosticField.PAYLOAD_BUILD_MS,
+    DiagnosticField.SERIALIZE_MS,
+    DiagnosticField.DISPATCH_QUEUE_MS,
+    DiagnosticField.DNS_MS,
+    DiagnosticField.CONNECT_MS,
+    DiagnosticField.TLS_MS,
+    DiagnosticField.BEFORE_REQUEST_HEADERS_MS,
+    DiagnosticField.REQUEST_BODY_WRITE_MS,
+    DiagnosticField.CLIENT_REQUEST_BODY_END_MS,
+    DiagnosticField.RESPONSE_HEADERS_WAIT_MS,
     DiagnosticField.COUNT,
     DiagnosticField.SIZE_BYTES,
     DiagnosticField.MESSAGE_LENGTH,
@@ -499,6 +548,8 @@ private fun isSafeEnum(field: DiagnosticField, value: String): Boolean {
         DiagnosticField.SOURCE -> value.lowercase() in SAFE_ENUM_SOURCES
         DiagnosticField.PROVIDER -> value.lowercase() in SAFE_ENUM_PROVIDERS
         DiagnosticField.PROVIDER_STATUS -> value in SAFE_PROVIDER_STATUSES
+        DiagnosticField.GOOGLE_ERROR_REASON -> value in SAFE_GOOGLE_ERROR_REASONS
+        DiagnosticField.GOOGLE_ERROR_DOMAIN -> value in SAFE_GOOGLE_ERROR_DOMAINS
         else -> false
     }
 }
@@ -715,6 +766,17 @@ private val SAFE_PROVIDER_STATUSES = setOf(
     "INVALID_ARGUMENT", "FAILED_PRECONDITION", "PERMISSION_DENIED", "UNAUTHENTICATED",
     "RESOURCE_EXHAUSTED", "NOT_FOUND", "ALREADY_EXISTS", "ABORTED", "OUT_OF_RANGE",
     "UNAVAILABLE", "DATA_LOSS", "INTERNAL", "UNKNOWN", "CANCELLED", "DEADLINE_EXCEEDED",
+)
+// ErrorInfo values come from response bodies. Exact matches prevent arbitrary identifiers from entering the export.
+private val SAFE_GOOGLE_ERROR_REASONS = setOf(
+    "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "API_KEY_ANDROID_APP_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED",
+    "API_KEY_INVALID", "API_KEY_IP_ADDRESS_BLOCKED", "API_KEY_SERVICE_BLOCKED", "BILLING_DISABLED",
+    "CONSUMER_INVALID", "LOCATION_POLICY_VIOLATED", "RATE_LIMIT_EXCEEDED", "RESOURCE_QUOTA_EXCEEDED",
+    "SERVICE_DISABLED", "USER_PROJECT_DENIED",
+)
+private val SAFE_GOOGLE_ERROR_DOMAINS = setOf(
+    "googleapis.com", "generativelanguage.googleapis.com",
+    "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com",
 )
 private val SAFE_ENUM_PROVIDERS = setOf(
     "google", "gemini_oauth", "claude", "openai_chat_completions", "openai_responses",

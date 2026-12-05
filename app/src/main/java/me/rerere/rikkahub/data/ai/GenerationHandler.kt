@@ -55,7 +55,9 @@ import me.rerere.rikkahub.data.ai.tools.DynamicToolSession
 import me.rerere.rikkahub.data.ai.tools.ToolCatalog
 import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
 import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
+import me.rerere.rikkahub.data.ai.gemini.HistoricalImageOcr
 import me.rerere.rikkahub.data.ai.gemini.withGeminiSubscriptionCompressedSummary
+import me.rerere.rikkahub.data.ai.gemini.projectHistoricalImages
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -64,6 +66,7 @@ import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.MemoryScope
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.voice.supportsVoiceCallImages
 import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 import me.rerere.rikkahub.data.voice.chatVoiceReplyError
 import me.rerere.rikkahub.utils.applyPlaceholders
@@ -154,6 +157,16 @@ class GenerationHandler(
         val providerImpl = providerManager.getProviderByType(provider)
         val projectGeminiRelayToolHistory = shouldProjectGeminiRelayToolHistory(model, provider)
         val stepLimit = GenerationStepLimit(maxSteps, finalResponseAfterMaxSteps)
+        // Keep this snapshot stable across tool continuation steps while local OCR warms its cache.
+        val protectReferencedImages = requestSource != "Heartbeat"
+        val historicalImageOcr = if (
+            conversationId != null && model.supportsVoiceCallImages() &&
+            provider is ProviderSetting.Google && provider.authType == GoogleAuthType.GEMINI_SUBSCRIPTION
+        ) {
+            HistoricalImageOcr.prepare(context, contextMessagesForGeneration(assistant, messages), protectReferencedImages)
+        } else {
+            null
+        }
 
         var messages: List<UIMessage> = messages
         var startNewAssistantMessagePending = startNewAssistantMessage
@@ -195,6 +208,15 @@ class GenerationHandler(
 
             if (!suppressContentLogs) Log.i(TAG, "generateInternal: build tools($assistant)")
             val contextMessages = contextMessagesForGeneration(assistant, messages)
+            val projectedHistory = historicalImageOcr?.let {
+                contextMessages.projectHistoricalImages(it.previews, protectReferencedImages)
+            }
+            projectedHistory?.takeIf { it.replacedImages > 0 || it.thumbnailBytes > 0 || it.omittedImages > 0 }?.let {
+                Log.i(
+                    "HistoricalImageOcr",
+                    "replaced_images=${it.replacedImages} thumbnail_bytes=${it.thumbnailBytes} omitted_images=${it.omittedImages}",
+                )
+            }
             val selectedTools = if (stepLimit.allowsTools(stepIndex)) {
                 dynamicSession?.toolsForStep(contextMessages) ?: allToolDefinitions
             } else {
@@ -221,7 +243,7 @@ class GenerationHandler(
                         assistant = assistant,
                         settings = settings,
                         messages = messages,
-                        contextMessages = contextMessages,
+                        contextMessages = projectedHistory?.messages ?: contextMessages,
                         onUpdateMessages = {
                             timing.markOnce("output_transforms_started")
                             timing.firstText("text_before_transforms", it.lastOrNull())
@@ -480,6 +502,7 @@ class GenerationHandler(
                 }) break
         }
 
+        historicalImageOcr?.let { HistoricalImageOcr.warm(context, it.pending) }
     }.flowOn(Dispatchers.IO)
 
     private suspend fun generateInternal(

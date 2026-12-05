@@ -1,10 +1,13 @@
 package me.rerere.rikkahub.service
 
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import java.time.Instant
@@ -19,18 +22,54 @@ internal class ConversationPersistence(
     suspend fun mutateConversation(
         conversationId: Uuid,
         update: (Conversation) -> Conversation,
+    ): Conversation = mutate(conversationId, update = update)
+
+    suspend fun appendUserMessage(
+        conversationId: Uuid,
+        message: UIMessage,
+        prepare: (Conversation) -> Conversation,
+    ): Conversation = mutate(conversationId, message.toMessageNode(), prepare)
+
+    private suspend fun mutate(
+        conversationId: Uuid,
+        appendedNode: MessageNode? = null,
+        update: (Conversation) -> Conversation,
     ): Conversation {
         val session = sessionFor(conversationId)
         return session.withRefSuspend {
             session.withPersistence {
                 check(!session.deleted) { "Conversation has been deleted" }
                 session.initializeState {
-                    repository.getConversationById(conversationId) ?: session.state.value
+                    loadPersistedConversation(session) ?: session.state.value
                 }
-                val previous = session.state.value
-                val updated = session.updateState { update(it).normalizeCompressionState() }
-                persistConversationSnapshot(updated)
-                checkFilesDelete(session.state.value, previous)
+                var previous = session.state.value
+                var onlyAppend = false
+                val updated = session.updateState { current ->
+                    previous = current
+                    val base = update(current)
+                    // Streaming can change live nodes before the next full save. Only append to a known durable prefix.
+                    onlyAppend = appendedNode != null && base.messageNodes === current.messageNodes &&
+                        session.hasPersistedNodes(current)
+                    if (appendedNode == null) base.normalizeCompressionState() else base.copy(
+                        messageNodes = base.messageNodes + appendedNode,
+                        updateAt = Instant.now(),
+                    ).normalizeCompressionState()
+                }
+                if (appendedNode != null && onlyAppend) {
+                    try {
+                        // A cancelled send must still know whether the attachment reference was committed.
+                        withContext(NonCancellable) {
+                            repository.appendMessageNode(updated, appendedNode)
+                            session.recordPersistedNodes(updated)
+                        }
+                    } catch (error: Exception) {
+                        session.rollbackAppend(updated, previous)
+                        throw error
+                    }
+                } else {
+                    persistConversationSnapshot(session, updated)
+                    checkFilesDelete(session.state.value, previous)
+                }
                 updated
             }
         }
@@ -42,9 +81,9 @@ internal class ConversationPersistence(
             session.withPersistence {
                 if (session.deleted) return@withPersistence
                 session.initializeState {
-                    repository.getConversationById(conversationId) ?: session.state.value
+                    loadPersistedConversation(session) ?: session.state.value
                 }
-                persistConversationSnapshot(session.state.value)
+                persistConversationSnapshot(session, session.state.value)
             }
         }
     }
@@ -55,9 +94,9 @@ internal class ConversationPersistence(
             session.withPersistence {
                 // An auxiliary request must not recreate a conversation deleted while it was running.
                 if (session.deleted || !repository.existsConversationById(conversationId)) return@withPersistence
-                session.initializeState { requireNotNull(repository.getConversationById(conversationId)) }
+                session.initializeState { requireNotNull(loadPersistedConversation(session)) }
                 val updated = session.updateState { update(it).normalizeCompressionState() }
-                persistConversationSnapshot(updated)
+                persistConversationSnapshot(session, updated)
             }
         }
     }
@@ -75,7 +114,7 @@ internal class ConversationPersistence(
                 if (session.deleted) return@withPersistence false
                 if (!createIfMissing && !repository.existsConversationById(conversationId)) return@withPersistence false
                 session.initializeState {
-                    repository.getConversationById(conversationId)
+                    loadPersistedConversation(session)
                         ?: Conversation.ofId(conversationId, assistant.id).copy(title = assistant.name.ifBlank { "AI" })
                 }
                 if (session.isGenerating || !canAppend()) return@withPersistence false
@@ -85,7 +124,7 @@ internal class ConversationPersistence(
                     )
                 }
                 if (updated.messageNodes.none { it.messages.any { candidate -> candidate.id == message.id } }) return@withPersistence false
-                persistConversationSnapshot(updated)
+                persistConversationSnapshot(session, updated)
                 true
             }
         }
@@ -125,11 +164,15 @@ internal class ConversationPersistence(
         }
     }
 
-    private suspend fun persistConversationSnapshot(conversation: Conversation) {
+    private suspend fun loadPersistedConversation(session: ConversationSession): Conversation? =
+        repository.getConversationById(session.id)?.also(session::recordPersistedNodes)
+
+    private suspend fun persistConversationSnapshot(session: ConversationSession, conversation: Conversation) {
         val exists = repository.existsConversationById(conversation.id)
         if (!exists && conversation.title.isBlank() && conversation.messageNodes.isEmpty()) return
         if (exists) repository.updateConversation(conversation)
         else repository.insertConversation(conversation)
+        session.recordPersistedNodes(conversation)
     }
 
     private fun checkFilesDelete(newConversation: Conversation, oldConversation: Conversation) {
@@ -148,7 +191,9 @@ internal class ConversationPersistence(
         val session = sessionFor(conversationId)
         session.withRefSuspend {
             session.withPersistence {
-                if (!session.deleted && session.getJob() === expectedJob) persistConversationSnapshot(session.state.value)
+                if (!session.deleted && session.getJob() === expectedJob) {
+                    persistConversationSnapshot(session, session.state.value)
+                }
             }
         }
     }

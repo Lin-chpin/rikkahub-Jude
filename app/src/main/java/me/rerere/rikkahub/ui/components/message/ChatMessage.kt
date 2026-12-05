@@ -447,7 +447,10 @@ internal fun MessagePartsBlock(
     }
 
     // Render parts in original order (group thinking/tool as chain-of-thought)
-    val groupedParts = remember(parts) { parts.groupMessageParts() }
+    val heartbeatTools = remember(annotations) {
+        annotations.filterIsInstance<UIMessageAnnotation.HeartbeatToolCalls>().flatMap { it.calls }
+    }
+    val groupedParts = remember(parts, heartbeatTools) { (heartbeatTools + parts).groupMessageParts() }
     groupedParts.fastForEach { block ->
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {
@@ -473,12 +476,13 @@ internal fun MessagePartsBlock(
 
                                 is ThinkingStep.ToolStep -> {
                                     key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
+                                        val readOnlyReceipt = heartbeatTools.any { it === step.tool }
                                         ChatMessageToolStep(
                                             tool = step.tool,
-                                            memoryScope = assistant?.memoryScope,
+                                            memoryScope = assistant?.memoryScope?.takeUnless { readOnlyReceipt },
                                             loading = loading && !step.tool.isExecuted,
-                                            onToolApproval = onToolApproval,
-                                            onToolAnswer = onToolAnswer,
+                                            onToolApproval = onToolApproval?.takeUnless { readOnlyReceipt },
+                                            onToolAnswer = onToolAnswer?.takeUnless { readOnlyReceipt },
                                         )
                                     }
                                 }

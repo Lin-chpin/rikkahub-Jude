@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="notification_channel_moments_replies">朋友圈回覆</string>
+    <string name="notification_channel_moments_replies">朋友圈</string>
+    <string name="notification_moments_posted">發佈了一則新朋友圈</string>
     <string name="notification_channel_moments_processing">朋友圈背景處理</string>
     <string name="notification_moments_processing">正在處理朋友圈回覆</string>
     <string name="notification_moments_liked_and_commented">按讚並留言了你的朋友圈</string>

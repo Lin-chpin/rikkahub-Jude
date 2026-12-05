@@ -10,6 +10,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.service.MomentsPostTarget
 import kotlin.uuid.Uuid
 
 class ChatToolFactory(
@@ -26,7 +27,7 @@ class ChatToolFactory(
         localToolOptions: List<LocalToolOption>,
         usageLockEnabled: Boolean,
         voiceCallConfigured: Boolean,
-        momentAssistantId: Uuid?,
+        momentsPostTarget: MomentsPostTarget?,
         anonymousQuestionScopeId: Uuid?,
         includeBuildTools: Boolean,
         buildToolAssistantId: Uuid?,
@@ -51,7 +52,7 @@ class ChatToolFactory(
             options = localToolOptions,
             usageLockEnabled = usageLockEnabled,
             voiceCallConfigured = voiceCallConfigured,
-            momentAssistantId = momentAssistantId,
+            momentsPostTarget = momentsPostTarget,
             anonymousQuestionScopeId = anonymousQuestionScopeId,
             includeBuildTools = includeBuildTools,
             buildToolAssistantId = buildToolAssistantId,

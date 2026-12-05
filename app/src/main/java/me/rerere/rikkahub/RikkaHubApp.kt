@@ -36,10 +36,12 @@ import me.rerere.rikkahub.di.dataSourceModule
 import me.rerere.rikkahub.di.repositoryModule
 import me.rerere.rikkahub.di.viewModelModule
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.ai.gemini.GeminiOAuthAccountRepository
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.RestoreFailedException
 import me.rerere.rikkahub.local.LocalBuildIntegration
+import me.rerere.rikkahub.service.HeartbeatCallForegroundObserver
 import me.rerere.rikkahub.service.MomentsNotifications
 import me.rerere.rikkahub.service.MomentsReplyScheduler
 import me.rerere.rikkahub.service.UsageReminderService
@@ -85,6 +87,7 @@ class RikkaHubApp : Application() {
             modules(appModule, viewModelModule, dataSourceModule, repositoryModule)
         }
         this.createNotificationChannel()
+        registerActivityLifecycleCallbacks(HeartbeatCallForegroundObserver(this))
         get<MomentsNotifications>().createChannels()
 
         // set cursor window size to 32MB
@@ -123,6 +126,9 @@ class RikkaHubApp : Application() {
                     runCatching { get<ConnectionPool>().evictAll() }
                         .onFailure { Log.e(TAG, "evictAll connections failed", it) }
                     get<MomentsReplyScheduler>().sync()
+                    get<AppScope>().launch(Dispatchers.IO) {
+                        get<GeminiOAuthAccountRepository>().warmCredentialsIfNeeded()
+                    }
                 }
             }
         })

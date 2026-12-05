@@ -30,6 +30,8 @@ import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_RESULT_PROMPT
 import me.rerere.rikkahub.data.voice.parseChatVoiceReplyArguments
 import me.rerere.rikkahub.data.voice.VOICE_CALL_UNAVAILABLE_MESSAGE
 import me.rerere.rikkahub.local.LocalBuildIntegration
+import me.rerere.rikkahub.service.MomentsNotifications
+import me.rerere.rikkahub.service.MomentsPostTarget
 import me.rerere.rikkahub.service.UsageReminderService
 import me.rerere.rikkahub.utils.readClipboardText
 import me.rerere.rikkahub.utils.writeClipboardText
@@ -94,6 +96,7 @@ class LocalTools(
     private val settingsStore: SettingsStore,
     private val momentRepository: MomentRepository,
     private val anonymousQuestionRepository: AnonymousQuestionRepository,
+    private val momentsNotifications: MomentsNotifications,
 ) {
     val javascriptTool by lazy {
         Tool(
@@ -725,63 +728,6 @@ class LocalTools(
         )
     }
 
-    private fun postMomentTool(assistantId: Uuid): Tool {
-        return Tool(
-            name = "post_moment",
-            description = """
-                Post a short Moments update from the assistant during chat.
-                Use this only when there is a sentence the assistant wants the user to see later in Moments,
-                not for every pleasant exchange. The visible content should feel like a natural social feed post.
-                当对话中出现值得纪念、想表达情绪、分享生活感、或适合留作动态的一句话时，可以使用 post_moment 发布朋友圈，但不要频繁。
-            """.trimIndent().replace("\n", " "),
-            parameters = {
-                InputSchema.Obj(
-                    properties = buildJsonObject {
-                        put("content", buildJsonObject {
-                            put("type", "string")
-                            put("description", "Visible Moments post content, 1 to 3 natural sentences.")
-                        })
-                        put("context_note", buildJsonObject {
-                            put("type", "string")
-                            put("description", "Hidden note explaining why this was posted and the emotional context.")
-                        })
-                    },
-                    required = listOf("content", "context_note")
-                )
-            },
-            needsApproval = false,
-            execute = { params ->
-                val obj = params.jsonObject
-                val content = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                val contextNote = obj["context_note"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                if (content.isBlank()) {
-                    listOf(
-                        UIMessagePart.Text(
-                            buildJsonObject {
-                                put("success", false)
-                                put("error", "content is required")
-                            }.toString()
-                        )
-                    )
-                } else {
-                    val momentId = momentRepository.postAssistantMoment(
-                        assistantId = assistantId,
-                        content = content,
-                        contextNote = contextNote,
-                    )
-                    listOf(
-                        UIMessagePart.Text(
-                            buildJsonObject {
-                                put("success", true)
-                                put("moment_id", momentId.toString())
-                            }.toString()
-                        )
-                    )
-                }
-            }
-        )
-    }
-
     private fun deleteMomentTool(assistantId: Uuid): Tool {
         return Tool(
             name = "delete_moment",
@@ -991,7 +937,7 @@ class LocalTools(
         options: List<LocalToolOption>,
         usageLockEnabled: Boolean = false,
         voiceCallConfigured: Boolean = false,
-        momentAssistantId: Uuid? = null,
+        momentsPostTarget: MomentsPostTarget? = null,
         anonymousQuestionScopeId: Uuid? = null,
         includeBuildTools: Boolean = false,
         buildToolAssistantId: Uuid? = null,
@@ -1025,9 +971,17 @@ class LocalTools(
         if (options.contains(LocalToolOption.VoiceCall)) {
             tools.add(requestVoiceCallTool(voiceCallConfigured))
         }
-        if (momentAssistantId != null) {
-            tools.add(postMomentTool(momentAssistantId))
-            tools.add(deleteMomentTool(momentAssistantId))
+        if (momentsPostTarget != null) {
+            tools.add(
+                postMomentTool(
+                    target = momentsPostTarget,
+                    post = { scopeId, content, contextNote ->
+                        momentRepository.postAssistantMoment(scopeId, content, contextNote)
+                    },
+                    publish = momentsNotifications::publishPost,
+                ),
+            )
+            tools.add(deleteMomentTool(momentsPostTarget.scopeId))
         }
         if (anonymousQuestionScopeId != null) {
             tools.add(postAnonymousQuestionTool(anonymousQuestionScopeId))
