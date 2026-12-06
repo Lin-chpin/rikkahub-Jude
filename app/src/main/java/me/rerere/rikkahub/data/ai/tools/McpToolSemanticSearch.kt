@@ -2,6 +2,8 @@ package me.rerere.rikkahub.data.ai.tools
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.rerere.ai.provider.EmbeddingGenerationParams
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
@@ -65,8 +67,11 @@ internal fun resolveMcpToolSemanticTarget(settings: Settings): McpToolSemanticTa
 }
 
 internal class McpToolSemanticSearch(
+    private val cache: McpToolEmbeddingCache,
     private val providerFor: (ProviderSetting.OpenAI) -> Provider<ProviderSetting.OpenAI>,
 ) {
+    private val cacheFill = Mutex()
+
     suspend fun search(
         query: String,
         candidateDocuments: List<ToolSearchDocument>,
@@ -77,16 +82,18 @@ internal class McpToolSemanticSearch(
         val target = resolveMcpToolSemanticTarget(settings) ?: return null
         return try {
             val provider = providerFor(target.providerSetting)
-            val inputs = listOf(query.take(500)) + candidateDocuments.map(::embeddingText)
-            val embeddings = inputs.chunked(EMBEDDING_BATCH_SIZE).flatMap { batch ->
-                provider.generateEmbedding(
-                    providerSetting = target.providerSetting,
-                    params = EmbeddingGenerationParams(
-                        model = target.model,
-                        input = batch,
-                        suppressContentLogs = true,
-                    ),
-                ).embeddings.also { require(it.size == batch.size) }
+            val routeKey = target.cacheRouteKey()
+            val inputs = candidateDocuments.map {
+                ToolEmbeddingInput(routeKey, it.documentId, embeddingText(it))
+            }
+            val cached = inputs.map(cache::read)
+            val embeddings = if (cached.all { it != null }) {
+                embedSearch(provider, target, query.take(500), inputs, cached)
+            } else {
+                cacheFill.withLock {
+                    // Another search may have filled the same entries while this one waited.
+                    embedSearch(provider, target, query.take(500), inputs, inputs.map(cache::read))
+                }
             }
             rankEmbeddedTools(candidateDocuments, embeddings, limit)
         } catch (error: CancellationException) {
@@ -96,6 +103,58 @@ internal class McpToolSemanticSearch(
             null
         }
     }
+
+    private suspend fun embedSearch(
+        provider: Provider<ProviderSetting.OpenAI>,
+        target: McpToolSemanticTarget,
+        query: String,
+        inputs: List<ToolEmbeddingInput>,
+        cached: List<List<Float>?>,
+    ): List<List<Float>> {
+        val missing = cached.indices.filter { cached[it] == null }
+        val embeddings = embed(provider, target, listOf(query) + missing.map { inputs[it].text })
+        val queryVector = embeddings.first()
+        require(vectorNorm(queryVector) != null)
+        val vectors = cached.toMutableList()
+        missing.forEachIndexed { index, inputIndex -> vectors[inputIndex] = embeddings[index + 1] }
+
+        // A remote model alias can change dimensions while its endpoint and model ID stay the same.
+        val stale = cached.indices.filter { index ->
+            cached[index]?.let { it.size != queryVector.size || vectorNorm(it) == null } == true
+        }
+        if (stale.isNotEmpty()) {
+            val refreshed = embed(provider, target, stale.map { inputs[it].text })
+            stale.forEachIndexed { index, inputIndex -> vectors[inputIndex] = refreshed[index] }
+        }
+
+        val resolved = vectors.map { requireNotNull(it) }
+        (missing + stale).forEach { index ->
+            require(resolved[index].size == queryVector.size && vectorNorm(resolved[index]) != null)
+        }
+        (missing + stale).forEach { index -> cache.write(inputs[index], resolved[index]) }
+        return listOf(queryVector) + resolved
+    }
+
+    private suspend fun embed(
+        provider: Provider<ProviderSetting.OpenAI>,
+        target: McpToolSemanticTarget,
+        inputs: List<String>,
+    ): List<List<Float>> = inputs.chunked(EMBEDDING_BATCH_SIZE).flatMap { batch ->
+        provider.generateEmbedding(
+            providerSetting = target.providerSetting,
+            params = EmbeddingGenerationParams(
+                model = target.model,
+                input = batch,
+                suppressContentLogs = true,
+            ),
+        ).embeddings.also { require(it.size == batch.size) }
+    }
+
+    private fun McpToolSemanticTarget.cacheRouteKey(): String = listOf(
+        providerSetting.baseUrl.trimEnd('/'),
+        model.modelId,
+        providerSetting.apiKey,
+    ).joinToString("") { "${it.length}:$it" }.embeddingHash()
 
     private fun embeddingText(document: ToolSearchDocument): String = listOf(
         document.toolName,

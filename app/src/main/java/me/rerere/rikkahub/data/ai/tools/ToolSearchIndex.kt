@@ -39,18 +39,20 @@ class ToolSearchIndex internal constructor(
     private val mutex = Mutex()
 
     @Volatile
-    private var indexedDocuments: List<ToolSearchDocument> = emptyList()
+    private var indexedDocuments: Map<String, ToolSearchDocument>? = null
 
     private val db get() = database.openHelper.writableDatabase
 
-    suspend fun rebuild(servers: List<McpServerConfig>) = withContext(Dispatchers.IO) {
-        val documents = documentsFor(servers)
+    suspend fun rebuild(currentServers: () -> List<McpServerConfig>) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            // Settings observation and MCP sync can both request a rebuild for the same change.
+            val documents = documentsFor(currentServers()).associateBy { it.documentId }
+            if (documents == indexedDocuments) return@withLock false
             val database = db
             database.beginTransaction()
             try {
                 database.execSQL("DELETE FROM mcp_tool_fts")
-                documents.forEach { document ->
+                documents.values.forEach { document ->
                     database.execSQL(
                         """
                         INSERT INTO mcp_tool_fts(
@@ -70,10 +72,11 @@ class ToolSearchIndex internal constructor(
                     )
                 }
                 database.setTransactionSuccessful()
-                indexedDocuments = documents
             } finally {
                 database.endTransaction()
             }
+            indexedDocuments = documents
+            true
         }
     }
 
@@ -85,7 +88,7 @@ class ToolSearchIndex internal constructor(
     ): List<ToolSearchMatch> = withContext(Dispatchers.IO) {
         if (query.isBlank() || limit <= 0) return@withContext emptyList()
 
-        val searchSnapshot = indexedDocuments.filter {
+        val searchSnapshot = indexedDocuments.orEmpty().values.filter {
             allowedDocumentIds.isEmpty() || it.documentId in allowedDocumentIds
         }
         if (searchSnapshot.isEmpty()) return@withContext emptyList()
@@ -96,6 +99,7 @@ class ToolSearchIndex internal constructor(
                 limit = limit,
                 settings = settings,
             )
+                ?.takeIf { it.isNotEmpty() }
                 ?.let { return@withContext it }
         }
 
@@ -109,7 +113,7 @@ class ToolSearchIndex internal constructor(
     ): List<ToolSearchMatch> = mutex.withLock {
         if (allowed.isEmpty()) return@withLock emptyList()
         val allowedById = allowed.associateBy { it.documentId }
-        val rankedIds = runCatching {
+        val matches = runCatching {
             val cursor = db.query(
                 """
                 SELECT document_id
@@ -120,14 +124,12 @@ class ToolSearchIndex internal constructor(
                 arrayOf(query),
             )
             cursor.use {
-                buildList {
-                    while (it.moveToNext()) add(it.getString(0))
-                }
+                val rankedIds = generateSequence { if (it.moveToNext()) it.getString(0) else null }
+                rankByBm25Order(allowedById, rankedIds, limit)
             }
         }.getOrDefault(emptyList())
 
-        rankByBm25Order(allowedById, rankedIds, limit)
-            .ifEmpty { fallbackSearch(query, allowed, limit) }
+        matches.ifEmpty { fallbackSearch(query, allowed, limit) }
     }
 
     companion object {
@@ -154,11 +156,11 @@ class ToolSearchIndex internal constructor(
 
         internal fun rankByBm25Order(
             allowedById: Map<String, ToolSearchDocument>,
-            bm25DocumentIds: List<String>,
+            bm25DocumentIds: Sequence<String>,
             limit: Int,
         ): List<ToolSearchMatch> {
             val seen = mutableSetOf<String>()
-            return bm25DocumentIds.asSequence()
+            return bm25DocumentIds
                 .filter { it in allowedById && seen.add(it) }
                 .take(limit)
                 .mapIndexed { index, id ->

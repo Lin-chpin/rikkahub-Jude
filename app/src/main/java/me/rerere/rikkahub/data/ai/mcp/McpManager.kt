@@ -148,7 +148,7 @@ class McpManager(
                 .map { settings -> settings.mcpServers }
                 .distinctUntilChanged()
                 .collect { mcpServerConfigs ->
-                    runCatching { toolSearchIndex.rebuild(mcpServerConfigs) }
+                    runCatching { toolSearchIndex.rebuild { settingsStore.settingsFlow.value.mcpServers } }
                         .onFailure { Log.w(TAG, "tool index rebuild failed", it) }
                     runCatching {
                         val newConfigs = mcpServerConfigs.filter { it.commonOptions.enable }
@@ -385,7 +385,7 @@ class McpManager(
             )
         }
 
-        toolSearchIndex.rebuild(settingsStore.settingsFlow.value.mcpServers)
+        toolSearchIndex.rebuild { settingsStore.settingsFlow.value.mcpServers }
         setStatus(config = config, status = McpStatus.Connected)
     }
 

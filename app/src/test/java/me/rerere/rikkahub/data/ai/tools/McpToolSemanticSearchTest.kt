@@ -2,7 +2,7 @@ package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.Model
@@ -22,9 +22,14 @@ import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class McpToolSemanticSearchTest {
+    @get:Rule
+    val cacheDirectory = TemporaryFolder()
+
     @Test
     fun resolvesConnectedEmbeddingWithItsOwnCredentialsAndAcceptsPreviouslyImportedKnownIds() {
         val model = Model(modelId = "BAAI/bge-m3")
@@ -95,7 +100,10 @@ class McpToolSemanticSearchTest {
             request.body!!.writeTo(buffer)
             val body = Json.parseToJsonElement(buffer.readUtf8()).jsonObject
             assertEquals("text-embedding-v4", body.getValue("model").jsonPrimitive.content)
-            val input = body.getValue("input").jsonArray.map { it.jsonPrimitive.content }
+            val input = when (val payload = body.getValue("input")) {
+                is JsonArray -> payload.map { it.jsonPrimitive.content }
+                else -> listOf(payload.jsonPrimitive.content)
+            }
             requests.add(input)
             val rows = input.mapIndexed { index, value ->
                 val vector = when {
@@ -108,7 +116,10 @@ class McpToolSemanticSearchTest {
                 .request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body("""{"data":[${rows}]}""".toResponseBody()).build()
         }.build()
-        val search = McpToolSemanticSearch { OpenAIProvider(client) }
+        fun newSearch() = McpToolSemanticSearch(McpToolEmbeddingCache(cacheDirectory.root)) {
+            OpenAIProvider(client)
+        }
+        val search = newSearch()
         val documents = (1..34).map { document("other_${it}") } + document("weather_tool")
         val settings = Settings(mcpToolSemanticConfig = McpToolSemanticConfig(
             enabled = true,
@@ -125,6 +136,25 @@ class McpToolSemanticSearchTest {
         assertEquals("明天的天气", requests.first().first())
         assertTrue(requests.last().last().contains("Weather forecast"))
         assertTrue(requests.last().last().contains("city"))
+
+        val reopened = newSearch()
+        val cached = reopened.search("明天的天气", documents, 4, settings)
+        assertEquals(listOf("weather_tool"), cached?.map { it.document.toolName })
+        assertEquals(listOf(10, 10, 10, 6, 1), requests.map { it.size })
+        assertEquals(listOf("明天的天气"), requests.last())
+
+        val updated = documents.dropLast(1) + document("weather_tool").copy(description = "Updated weather forecast")
+        val refreshed = reopened.search("明天的天气", updated, 4, settings)
+        assertEquals(listOf("weather_tool"), refreshed?.map { it.document.toolName })
+        assertEquals(listOf(10, 10, 10, 6, 1, 2), requests.map { it.size })
+        assertTrue(requests.last().last().contains("Updated weather forecast"))
+
+        val newRoute = settings.copy(
+            mcpToolSemanticConfig = settings.mcpToolSemanticConfig.copy(baseUrl = "https://another.example/v1/"),
+        )
+        val rerouted = reopened.search("明天的天气", updated, 4, newRoute)
+        assertEquals(listOf("weather_tool"), rerouted?.map { it.document.toolName })
+        assertEquals(listOf(10, 10, 10, 6, 1, 2, 10, 10, 10, 6), requests.map { it.size })
     }
 
     @Test

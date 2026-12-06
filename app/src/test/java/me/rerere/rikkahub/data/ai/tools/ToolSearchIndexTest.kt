@@ -18,7 +18,7 @@ class ToolSearchIndexTest {
         val weather = document("weather", nameTokens = "get weather")
         val matches = ToolSearchIndex.rankByBm25Order(
             allowedById = mapOf(user.documentId to user, weather.documentId to weather),
-            bm25DocumentIds = listOf(weather.documentId, user.documentId),
+            bm25DocumentIds = sequenceOf(weather.documentId, user.documentId),
             limit = 6,
         )
 
@@ -45,12 +45,25 @@ class ToolSearchIndexTest {
         val hidden = document("hidden")
         val matches = ToolSearchIndex.rankByBm25Order(
             allowedById = mapOf(allowed.documentId to allowed),
-            bm25DocumentIds = listOf(hidden.documentId, allowed.documentId),
+            bm25DocumentIds = sequenceOf(hidden.documentId, allowed.documentId),
             limit = 6,
         )
 
         assertEquals(listOf("allowed"), matches.map { it.document.toolName })
         assertFalse(matches.any { it.document.toolName == "hidden" })
+    }
+
+    @Test
+    fun stopsReadingRankedRowsWhenTheAllowedResultLimitIsReached() {
+        val allowed = document("allowed")
+        val rankedIds = sequence {
+            yield("hidden")
+            yield(allowed.documentId)
+            error("The remaining cursor rows should not be read")
+        }
+        val matches = ToolSearchIndex.rankByBm25Order(mapOf(allowed.documentId to allowed), rankedIds, limit = 1)
+
+        assertEquals(listOf(allowed), matches.map { it.document })
     }
 
     private fun document(
