@@ -19,6 +19,7 @@ import me.rerere.rikkahub.data.ai.openai.OpenAICodexAuthService
 import me.rerere.rikkahub.data.ai.transformers.AssistantTemplateLoader
 import me.rerere.rikkahub.data.ai.GenerationHandler
 import me.rerere.rikkahub.data.ai.tools.ToolCatalog
+import me.rerere.rikkahub.data.ai.tools.McpToolEmbeddingCache
 import me.rerere.rikkahub.data.ai.tools.McpToolSemanticSearch
 import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
 import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
@@ -105,7 +106,10 @@ val dataSourceModule = module {
     single { ToolCatalog() }
     single {
         val providers = get<ProviderManager>()
-        McpToolSemanticSearch(providers::getProviderByType)
+        McpToolSemanticSearch(
+            cache = McpToolEmbeddingCache(get<Context>().cacheDir),
+            providerFor = providers::getProviderByType,
+        )
     }
     single { ToolSearchIndex(get(), get()) }
     single { ToolUsageStatsStore(get()) }

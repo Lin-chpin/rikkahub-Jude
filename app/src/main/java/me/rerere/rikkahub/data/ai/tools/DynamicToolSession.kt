@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -12,6 +13,8 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 
+private const val SEARCH_SCHEMA_BUDGET_BYTES = 8 * 1024
+
 internal class DynamicToolSession(
     private val catalog: ToolCatalog,
     private val plan: ToolCatalogPlan,
@@ -20,6 +23,7 @@ internal class DynamicToolSession(
     private val activatedNames = linkedSetOf<String>()
     private val mcpByRuntimeName = plan.mcpTools.associateBy { it.runtimeTool.name }
     private val mcpByDocumentId = plan.mcpTools.associateBy { it.document.documentId }
+    private val residentNames = plan.residentMcpTools.mapTo(mutableSetOf()) { it.runtimeTool.name }
     private val metaTools = if (plan.isDynamic) createMetaTools() else emptyList()
 
     val activatedTools: List<Tool>
@@ -81,7 +85,7 @@ internal class DynamicToolSession(
                             if (loaded.isEmpty()) {
                                 "No matching MCP tools were loaded. Use an exact serverId/toolName identifier."
                             } else {
-                                loaded.joinToString("\n") { it.activationSummary() }
+                                loadedToolsSummary(loaded)
                             },
                         ),
                     )
@@ -124,19 +128,24 @@ internal class DynamicToolSession(
                                 item.document.serverId == server
                         }
                         val allowedIds = available.mapTo(mutableSetOf()) { it.document.documentId }
-                        val matches = if (!server.isNullOrBlank() && available.isEmpty()) {
-                            emptyList()
-                        } else {
-                            searchTools(query, allowedIds, limit)
-                                .mapNotNull { match -> mcpByDocumentId[match.document.documentId] }
+                        val exact = resolveName(query.trim(), available).singleOrNull()
+                        val matches = when {
+                            exact != null -> listOf(exact)
+                            query.isBlank() || available.isEmpty() -> emptyList()
+                            else -> searchTools(query, allowedIds, limit)
+                                .mapNotNull { match ->
+                                    val documentId = match.document.documentId
+                                    mcpByDocumentId[documentId]?.takeIf { documentId in allowedIds }
+                                }
+                                .distinctBy { it.runtimeTool.name }
                         }
-                        val activated = activateEntries(matches)
+                        val activated = activateEntries(matches, limitSchemaSize = true)
                         listOf(
                             me.rerere.ai.ui.UIMessagePart.Text(
                                 if (activated.isEmpty()) {
                                     "No matching tools found. Use list_server_tools to inspect a server's tool names."
                                 } else {
-                                    activated.joinToString("\n") { it.activationSummary() }
+                                    loadedToolsSummary(activated, matchesOmitted = activated.size < matches.size)
                                 },
                             ),
                         )
@@ -182,48 +191,62 @@ internal class DynamicToolSession(
     }
 
     private fun activateRequested(names: Collection<String>): List<CatalogMcpTool> {
-        val resolved = names.flatMap(::resolveName).distinctBy { it.runtimeTool.name }
+        val resolved = names.flatMap { resolveName(it, plan.mcpTools) }.distinctBy { it.runtimeTool.name }
         return activateEntries(resolved)
     }
 
-    private fun activateEntries(entries: Collection<CatalogMcpTool>): List<CatalogMcpTool> {
-        synchronized(activatedNames) {
-            entries.forEach { activatedNames += it.runtimeTool.name }
-            return entries
-                .distinctBy { it.runtimeTool.name }
-                .sortedBy { activationOrder(it.runtimeTool.name) }
+    private fun activateEntries(
+        entries: List<CatalogMcpTool>,
+        limitSchemaSize: Boolean = false,
+    ): List<CatalogMcpTool> = synchronized(activatedNames) {
+        val loaded = if (limitSchemaSize) fitSearchMatches(entries) else entries
+        loaded.forEach { activatedNames += it.runtimeTool.name }
+        loaded.sortedBy { activatedNames.indexOf(it.runtimeTool.name) }
+    }
+
+    private fun fitSearchMatches(entries: List<CatalogMcpTool>): List<CatalogMcpTool> = buildList {
+        var remaining = SEARCH_SCHEMA_BUDGET_BYTES
+        var addedSchema = false
+        for (entry in entries) {
+            val tool = entry.runtimeTool
+            if (tool.name !in activatedNames && tool.name !in residentNames) {
+                val size = tool.definitionSize()
+                // Keep the best new match usable even if its schema alone exceeds the search budget.
+                if (addedSchema && size > remaining) break
+                remaining -= size
+                addedSchema = true
+            }
+            add(entry)
         }
     }
 
-    private fun resolveName(requestedName: String): List<CatalogMcpTool> {
-        val exact = plan.mcpTools.filter {
+    private fun resolveName(requestedName: String, candidates: List<CatalogMcpTool>): List<CatalogMcpTool> {
+        if (requestedName.isBlank()) return emptyList()
+        val exact = candidates.filter {
             requestedName == it.activationName ||
                 requestedName == it.runtimeTool.name ||
                 requestedName == "${it.document.serverName}/${it.document.toolName}"
         }
         if (exact.isNotEmpty()) return exact
-        val byToolName = plan.mcpTools.filter { it.document.toolName == requestedName }
+        val byToolName = candidates.filter { it.document.toolName == requestedName }
         return byToolName.takeIf { it.size == 1 }.orEmpty()
     }
 
-    private fun activationOrder(toolName: String): Int =
-        synchronized(activatedNames) { activatedNames.indexOf(toolName) }
+    private fun Tool.definitionSize(): Int {
+        val schema = parameters()?.let { Json.encodeToString(InputSchema.serializer(), it) }.orEmpty()
+        return name.encodeToByteArray().size + description.encodeToByteArray().size + schema.encodeToByteArray().size
+    }
 
-    private fun CatalogMcpTool.activationSummary(): String = buildString {
-        append(activationName)
-        append(": ")
-        append(document.description.takeIf { it.isNotBlank() } ?: "No description provided.")
-        val schema = config.inputSchema as? InputSchema.Obj
-        val properties = schema?.properties?.entries.orEmpty()
-        if (properties.isNotEmpty()) {
+    private fun loadedToolsSummary(
+        tools: List<CatalogMcpTool>,
+        matchesOmitted: Boolean = false,
+    ): String = buildString {
+        append("Available in the next model step: ")
+        append(tools.joinToString(", ") { it.runtimeTool.name })
+        if (matchesOmitted) {
             appendLine()
-            append("Parameters: ")
-            append(properties.joinToString(", ") { (name, _) ->
-                if (schema?.required?.contains(name) == true) "$name (required)" else name
-            })
+            append("Some matches were left unloaded. Narrow the search if you need another tool.")
         }
-        appendLine()
-        append("This MCP tool schema is available in the next model step.")
     }
 
     companion object {

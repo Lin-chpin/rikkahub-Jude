@@ -2,6 +2,9 @@ package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -178,17 +181,79 @@ class DynamicToolSessionTest {
         assertTrue(session.toolsForStep(emptyList()).any { it.name == fixture.toolNames.last() })
     }
 
+    @Test
+    fun exactToolNamesBypassSearchAndReturnOnlyTheRuntimeName() = runBlocking {
+        val fixture = fixture(toolCount = 41) { _, _, _ -> error("Exact names should skip search") }
+        val search = fixture.session.toolsForStep(emptyList()).single { it.name == "search_tools" }
+        search.execute(Json.parseToJsonElement("""{"query":" "}"""))
+        assertTrue(fixture.session.activatedTools.isEmpty())
+
+        val receipt = search.execute(Json.parseToJsonElement(
+            """{"query":"test-server/tool3","server":"test-server"}"""
+        )).single() as UIMessagePart.Text
+
+        assertEquals("Available in the next model step: ${fixture.toolNames[2]}", receipt.text)
+        assertEquals(listOf(fixture.toolNames[2]), fixture.session.activatedTools.map { it.name })
+        assertTrue(fixture.session.toolsForStep(emptyList()).any { it.name == fixture.toolNames[2] })
+    }
+
+    @Test
+    fun searchKeepsAnOversizedBestMatchAndLeavesFurtherToolsAvailableByExactLoad() = runBlocking {
+        val largeSchema = InputSchema.Obj(
+            properties = buildJsonObject {
+                put("query", buildJsonObject { put("description", "x".repeat(9_000)) })
+            },
+        )
+        val fixture = fixture(toolCount = 41, firstToolSchema = largeSchema) { _, _, _ ->
+            (1..3).map { number ->
+                ToolSearchMatch(
+                    document = ToolSearchDocument(
+                        serverId = "11111111-1111-4111-8111-111111111111",
+                        serverName = "test-server",
+                        toolName = "tool$number",
+                        description = "",
+                        nameTokens = "tool$number",
+                        serverNameTokens = "test server",
+                        paramKeyTokens = "",
+                    ),
+                    rank = number - 1,
+                    usedFallback = false,
+                )
+            }
+        }
+        val session = fixture.session
+        val search = session.toolsForStep(emptyList()).single { it.name == "search_tools" }
+        val receipt = search.execute(Json.parseToJsonElement("""{"query":"find an integration"}"""))
+            .single() as UIMessagePart.Text
+
+        assertEquals(fixture.toolNames.take(1), session.activatedTools.map { it.name })
+        assertTrue(receipt.text.contains("Some matches were left unloaded"))
+        assertFalse(receipt.text.contains(fixture.toolNames[1]))
+        assertFalse(receipt.text.contains("Parameters:"))
+
+        val load = session.toolsForStep(emptyList()).single { it.name == "load_tools" }
+        load.execute(Json.parseToJsonElement("""{"names":["${fixture.server.id}/tool2"]}"""))
+        assertEquals(fixture.toolNames.take(2), session.activatedTools.map { it.name })
+    }
+
     private fun fixture(
         toolCount: Int = 13,
         policy: McpToolLoadingPolicy = McpToolLoadingPolicy.AUTO,
         semanticSearchEnabled: Boolean = false,
+        firstToolSchema: InputSchema? = null,
         searchTools: suspend (String, Set<String>, Int) -> List<ToolSearchMatch> = { _, _, _ -> emptyList() },
     ): Fixture {
         val server = McpServerConfig.StreamableHTTPServer(
             id = Uuid.parse("11111111-1111-4111-8111-111111111111"),
             commonOptions = McpCommonOptions(
                 name = "test-server",
-                tools = (1..toolCount).map { McpTool(name = "tool$it", description = "Tool $it") },
+                tools = (1..toolCount).map {
+                    McpTool(
+                        name = "tool$it",
+                        description = "Tool $it",
+                        inputSchema = firstToolSchema.takeIf { _ -> it == 1 },
+                    )
+                },
             ),
         )
         val assistant = Assistant(mcpServers = setOf(server.id))
