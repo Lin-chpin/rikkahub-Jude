@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.ai.unsupportedImageReferenceModelName
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
@@ -54,6 +55,7 @@ internal fun SettingImageReferencePage(vm: SettingImageReferenceVM = koinViewMod
     val busy by vm.busy.collectAsStateWithLifecycle()
     val canEdit = !settings.init && !busy
     val config = settings.imageReferenceConfig
+    val unsupportedImageModelName = unsupportedImageReferenceModelName(settings)
     val assistants = settings.assistants.associateBy { it.id.toString() }
     val boundIds = config.assistantRefs.mapTo(mutableSetOf()) { it.assistantId }
 
@@ -100,6 +102,14 @@ internal fun SettingImageReferencePage(vm: SettingImageReferenceVM = koinViewMod
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+                unsupportedImageModelName?.let { modelName ->
+                    Text(
+                        text = stringResource(R.string.image_reference_unsupported_model_warning, modelName),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
             }
             item {
                 Text(stringResource(R.string.image_reference_user), style = MaterialTheme.typography.titleMedium)

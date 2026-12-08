@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.repository
 
 import java.security.MessageDigest
+import java.net.URI
 import kotlinx.datetime.LocalDateTime
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
@@ -47,15 +48,41 @@ internal data class AssistantAlbumLocation(
     val toolCallId: String?,
 )
 
+internal const val SENTINEL_CAPTURE_DIRECTORY = "sentinel_captures"
+private const val LEGACY_IMAGE_DIRECTORY = "images"
+private const val SENTINEL_CAPTURE_PREFIX = "sentinel-"
+
+/** Sentinel evidence is stored outside normal image folders and must never enter media catalogs. */
+internal fun isSentinelImageLocation(imageUrl: String): Boolean {
+    val path = imagePath(imageUrl)
+    val segments = path.split('/')
+    return SENTINEL_CAPTURE_DIRECTORY in segments ||
+        segments.lastOrNull()?.startsWith(SENTINEL_CAPTURE_PREFIX, ignoreCase = true) == true
+}
+
+internal fun isLegacySentinelImageLocation(imageUrl: String): Boolean {
+    val segments = imagePath(imageUrl).split('/')
+    val imageIndex = segments.indexOfLast { it.equals(LEGACY_IMAGE_DIRECTORY, ignoreCase = true) }
+    return imageIndex >= 0 && segments.getOrNull(imageIndex + 1)
+        ?.startsWith(SENTINEL_CAPTURE_PREFIX, ignoreCase = true) == true
+}
+
+private fun imagePath(imageUrl: String): String =
+    runCatching { URI(imageUrl).path ?: imageUrl }
+        .getOrElse { imageUrl.substringBefore('?').substringBefore('#') }
+        .replace('\\', '/')
+
 internal fun UIMessage.albumLocations(): List<AssistantAlbumLocation> {
     if (role != MessageRole.ASSISTANT) return emptyList()
     return buildList {
         parts.forEachIndexed { partIndex, part ->
             when (part) {
-                is UIMessagePart.Image -> add(AssistantAlbumLocation(partIndex, null, part.url, null))
+                is UIMessagePart.Image -> if (!isSentinelImageLocation(part.url)) {
+                    add(AssistantAlbumLocation(partIndex, null, part.url, null))
+                }
                 is UIMessagePart.Tool -> if (part.toolName == IMAGE_GENERATION_TOOL_NAME) {
                     part.output.forEachIndexed { outputIndex, output ->
-                        if (output is UIMessagePart.Image) {
+                        if (output is UIMessagePart.Image && !isSentinelImageLocation(output.url)) {
                             add(AssistantAlbumLocation(partIndex, outputIndex, output.url, part.toolCallId))
                         }
                     }
@@ -64,6 +91,35 @@ internal fun UIMessage.albumLocations(): List<AssistantAlbumLocation> {
             }
         }
     }
+}
+
+internal fun UIMessage.withoutLegacySentinelImageReferences(): UIMessage {
+    var changed = false
+    val sanitized = parts.mapNotNull { part ->
+        when (part) {
+            is UIMessagePart.Image -> if (isLegacySentinelImageLocation(part.url)) {
+                changed = true
+                null
+            } else {
+                part
+            }
+
+            is UIMessagePart.Tool -> {
+                val output = part.output.filterNot { item ->
+                    (item as? UIMessagePart.Image)?.url?.let(::isLegacySentinelImageLocation) == true
+                }
+                if (output.size == part.output.size) {
+                    part
+                } else {
+                    changed = true
+                    part.copy(output = output.ifEmpty { listOf(UIMessagePart.Text("哨兵截图已清理。")) })
+                }
+            }
+
+            else -> part
+        }
+    }
+    return if (changed) copy(parts = sanitized) else this
 }
 
 internal fun UIMessage.matchesAlbumImage(image: AssistantAlbumImage): Boolean {

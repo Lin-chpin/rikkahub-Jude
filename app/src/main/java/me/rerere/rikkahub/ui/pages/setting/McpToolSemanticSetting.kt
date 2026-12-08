@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.dokar.sonner.ToastType
@@ -39,6 +40,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.hooks.rememberTextFieldDraft
 
 @Composable
 internal fun DefaultMcpToolSemanticSetting(settings: Settings, vm: SettingVM) {
@@ -46,8 +48,9 @@ internal fun DefaultMcpToolSemanticSetting(settings: Settings, vm: SettingVM) {
     val config = settings.mcpToolSemanticConfig
     val toaster = LocalToaster.current
     val enableHint = stringResource(R.string.setting_model_page_mcp_semantic_enable_first)
-    fun updateConfig(updated: McpToolSemanticConfig) =
-        vm.updateSettings(settings.copy(mcpToolSemanticConfig = updated))
+    fun updateConfig(updated: McpToolSemanticConfig) = vm.updateSettings { current ->
+        current.copy(mcpToolSemanticConfig = updated)
+    }
 
     ModelFeatureCard(
         title = { Text(stringResource(R.string.setting_model_page_mcp_semantic_model)) },
@@ -153,17 +156,27 @@ private fun McpSemanticApiForm(config: McpToolSemanticConfig, onUpdate: (McpTool
                 )
             }
             if (config.enabled && config.useSeparateApi) {
-                OutlinedTextField(
-                    value = config.apiKey,
-                    onValueChange = { onUpdate(config.copy(apiKey = it)) },
-                    label = { Text(stringResource(R.string.setting_provider_page_api_key)) },
-                    modifier = Modifier.fillMaxWidth(),
+                val apiKeyDraft = rememberTextFieldDraft(
+                    key = "mcpToolSemanticApiKey",
+                    externalValue = config.apiKey,
+                    onCommit = { value -> onUpdate(config.copy(apiKey = value)); true },
                 )
                 OutlinedTextField(
-                    value = config.baseUrl,
-                    onValueChange = { onUpdate(config.copy(baseUrl = it)) },
+                    value = apiKeyDraft.value,
+                    onValueChange = apiKeyDraft::updateValue,
+                    label = { Text(stringResource(R.string.setting_provider_page_api_key)) },
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { apiKeyDraft.updateFocus(it.isFocused) },
+                )
+                val baseUrlDraft = rememberTextFieldDraft(
+                    key = "mcpToolSemanticBaseUrl",
+                    externalValue = config.baseUrl,
+                    onCommit = { value -> onUpdate(config.copy(baseUrl = value)); true },
+                )
+                OutlinedTextField(
+                    value = baseUrlDraft.value,
+                    onValueChange = baseUrlDraft::updateValue,
                     label = { Text(stringResource(R.string.setting_provider_page_api_base_url)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { baseUrlDraft.updateFocus(it.isFocused) },
                 )
             }
         }

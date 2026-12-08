@@ -1087,5 +1087,8 @@
   <string name="setting_page_preferences_general_desc">Поведение взаимодействия, прокрутка, настройки ввода</string>
   <string name="setting_page_preferences_ui">Настройки интерфейса</string>
   <string name="setting_page_preferences_ui_desc">Отображение сообщений, шрифты, блоки кода</string>
+  <string name="chat_photo_stack_all_photos">Фото: %1$d</string>
+  <string name="chat_hide_tool_thinking_cards">Скрыть карточки инструментов и рассуждений</string>
+  <string name="chat_show_tool_thinking_cards">Показать карточки инструментов и рассуждений</string>
 </resources>
 

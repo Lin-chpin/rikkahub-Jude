@@ -83,6 +83,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -146,16 +147,17 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
     val context = LocalContext.current
 
     val onEdit = { newProvider: ProviderSetting ->
-        val newSettings = settings.copy(
-            providers = settings.providers.map {
-                if (newProvider.id == it.id) {
-                    newProvider
-                } else {
-                    it
+        vm.updateSettings { current ->
+            current.copy(
+                providers = current.providers.map {
+                    if (newProvider.id == it.id) {
+                        newProvider
+                    } else {
+                        it
+                    }
                 }
-            }
-        )
-        vm.updateSettings(newSettings)
+            )
+        }
     }
     val onDelete = {
         val newSettings = settings.copy(
@@ -258,6 +260,7 @@ private fun SettingProviderConfigPage(
     onEdit: (ProviderSetting) -> Unit,
     onDelete: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
     var internalProvider by remember(provider) { mutableStateOf(provider) }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
@@ -321,7 +324,11 @@ private fun SettingProviderConfigPage(
 
             Button(
                 onClick = {
-                    onEdit(internalProvider)
+                    saveAfterClearingFocus(
+                        clearFocus = { focusManager.clearFocus(force = true) },
+                        readValue = { internalProvider },
+                        save = onEdit,
+                    )
                 }
             ) {
                 Text(stringResource(R.string.setting_provider_page_save))
@@ -1451,6 +1458,7 @@ private fun ProviderOverrideSettings(
     onUpdateProviderOverride: (ProviderSetting?) -> Unit,
     parentProvider: ProviderSetting?
 ) {
+    val focusManager = LocalFocusManager.current
     var showProviderConfig by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<ProviderSetting?>(null) }
 
@@ -1577,9 +1585,14 @@ private fun ProviderOverrideSettings(
                         }
                         TextButton(
                             onClick = {
-                                onUpdateProviderOverride(internalProvider)
-                                showProviderConfig = false
-                                editingProvider = null
+                                saveAfterClearingFocus(
+                                    clearFocus = { focusManager.clearFocus(force = true) },
+                                    readValue = { internalProvider },
+                                ) { latestProvider ->
+                                    onUpdateProviderOverride(latestProvider)
+                                    showProviderConfig = false
+                                    editingProvider = null
+                                }
                             },
                         ) {
                             Text(stringResource(R.string.setting_provider_page_save))
@@ -1589,4 +1602,13 @@ private fun ProviderOverrideSettings(
             }
         }
     }
+}
+
+internal inline fun <T> saveAfterClearingFocus(
+    clearFocus: () -> Unit,
+    readValue: () -> T,
+    save: (T) -> Unit,
+) {
+    clearFocus()
+    save(readValue())
 }

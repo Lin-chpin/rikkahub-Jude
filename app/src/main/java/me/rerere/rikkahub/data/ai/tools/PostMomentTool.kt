@@ -1,21 +1,47 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.ImageReferenceUnsupportedException
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.ImageGenerationUnavailableException
+import me.rerere.rikkahub.data.ai.ImageGenerationRequestException
+import me.rerere.rikkahub.data.ai.ImageReferenceSubject
+import me.rerere.rikkahub.data.ai.ImageReferenceUnavailableException
+import me.rerere.rikkahub.data.ai.IMAGE_REFERENCE_UNAVAILABLE
 import me.rerere.rikkahub.service.MomentsPostTarget
+import kotlinx.coroutines.CancellationException
 import kotlin.uuid.Uuid
+
+internal data class MomentImageArtifact(
+    val uri: String,
+    val referenceSubjectsUsed: Set<ImageReferenceSubject>,
+    val endpoint: String,
+    val warning: String? = null,
+)
 
 internal fun postMomentTool(
     target: MomentsPostTarget,
-    post: suspend (scopeId: Uuid, content: String, contextNote: String) -> Uuid,
+    post: suspend (
+        scopeId: Uuid,
+        content: String,
+        contextNote: String,
+        imageUris: List<String>,
+        imageDescription: String,
+    ) -> Uuid,
     publish: (MomentsPostTarget) -> Unit,
+    allowMomentImageGeneration: Boolean = false,
+    generateImage: (suspend (prompt: String, referenceSubjects: Set<ImageReferenceSubject>) -> MomentImageArtifact)? = null,
+    onImageGenerationFailure: suspend (reason: String) -> Unit = {},
 ): Tool {
+    val canGenerateImage = allowMomentImageGeneration && generateImage != null
     return Tool(
         name = "post_moment",
         description = """
@@ -24,6 +50,13 @@ internal fun postMomentTool(
             not for every pleasant exchange. The visible content should feel like a natural social feed post.
             当对话中出现值得纪念、想表达情绪、分享生活感、或适合留作动态的一句话时，可以使用 post_moment 发布朋友圈，但不要频繁。
         """.trimIndent().replace("\n", " "),
+        systemPrompt = { _, _ ->
+            if (canGenerateImage) {
+                "For a nonempty image_prompt, set reference_subjects to every user and/or assistant shown, including portraits and group photos; use [] only when neither appears. If image generation fails, the Moment was not published: do not retry as text-only, and tell the user the returned reason."
+            } else {
+                "Post a text-only Moment."
+            }
+        },
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {
@@ -35,6 +68,20 @@ internal fun postMomentTool(
                         put("type", "string")
                         put("description", "Hidden note explaining why this was posted and the emotional context.")
                     })
+                    if (canGenerateImage) {
+                        put("image_prompt", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Optional detailed description for one image attached to this Moment. Omit it to publish text only.")
+                        })
+                        put("reference_subjects", buildJsonObject {
+                            put("type", "array")
+                            put("items", buildJsonObject {
+                                put("type", "string")
+                                put("enum", buildJsonArray { add("user"); add("assistant") })
+                            })
+                            put("description", "Required when image_prompt is provided. Include every person shown: user and/or assistant; use [] if neither appears.")
+                        })
+                    }
                 },
                 required = listOf("content", "context_note")
             )
@@ -44,6 +91,7 @@ internal fun postMomentTool(
             val obj = params.jsonObject
             val content = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
             val contextNote = obj["context_note"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            val imagePrompt = obj["image_prompt"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
             if (content.isBlank()) {
                 listOf(
                     UIMessagePart.Text(
@@ -53,18 +101,76 @@ internal fun postMomentTool(
                         }.toString()
                     )
                 )
+            } else if (imagePrompt.isNotBlank() && !canGenerateImage) {
+                failure("Image generation is unavailable in this context; the Moment was not published.")
             } else {
-                val momentId = post(target.scopeId, content, contextNote)
-                publish(target)
-                listOf(
-                    UIMessagePart.Text(
-                        buildJsonObject {
-                            put("success", true)
-                            put("moment_id", momentId.toString())
-                        }.toString()
+                var imageGenerationError: String? = null
+                val image = if (imagePrompt.isNotBlank()) {
+                    val generator = requireNotNull(generateImage)
+                    val referenceSubjects = parseImageReferenceSubjects(
+                        value = obj["reference_subjects"],
+                        prompt = imagePrompt,
                     )
-                )
+                    try {
+                        generator(imagePrompt, referenceSubjects)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        imageGenerationError = momentImageFailureMessage(error)
+                        null
+                    }
+                } else {
+                    null
+                }
+                val failureReason = imageGenerationError
+                if (failureReason != null) {
+                    onImageGenerationFailure(failureReason)
+                    failure(failureReason)
+                } else {
+                    val momentId = post(
+                        target.scopeId,
+                        content,
+                        contextNote,
+                        image?.let { listOf(it.uri) }.orEmpty(),
+                        imagePrompt.takeIf { image != null }.orEmpty(),
+                    )
+                    publish(target)
+                    listOf(
+                        UIMessagePart.Text(
+                            buildJsonObject {
+                                put("success", true)
+                                put("moment_id", momentId.toString())
+                                image?.let {
+                                    put("reference_subjects_used", buildJsonArray {
+                                        it.referenceSubjectsUsed.sortedBy { subject -> subject.name }
+                                            .forEach { subject -> add(subject.name.lowercase()) }
+                                    })
+                                    put("endpoint", it.endpoint)
+                                    it.warning?.let { warning -> put("warning", warning) }
+                                }
+                            }.toString()
+                        )
+                    )
+                }
             }
         }
     )
+}
+
+private fun failure(message: String) = listOf(
+    UIMessagePart.Text(
+        buildJsonObject {
+            put("success", false)
+            put("error", message)
+            put("published", false)
+        }.toString()
+    )
+)
+
+private fun momentImageFailureMessage(error: Exception): String = when (error) {
+    is ImageGenerationUnavailableException -> error.message ?: "Image generation is unavailable."
+    is ImageGenerationRequestException -> "Image generation request failed; the Moment was not published."
+    is ImageReferenceUnavailableException -> IMAGE_REFERENCE_UNAVAILABLE
+    is ImageReferenceUnsupportedException -> error.message ?: "The selected image model cannot use identity reference images."
+    else -> "Image generation failed; the Moment was not published."
 }

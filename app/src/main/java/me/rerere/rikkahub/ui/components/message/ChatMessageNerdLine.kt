@@ -65,7 +65,7 @@ fun ChatMessageNerdLine(
                             )
                         },
                         content = {
-                            Text(text = "${usage.promptTokens.formatNumber()} tokens")
+                            Text(text = "${usage.promptTokens.formatNumber()} context tokens")
                             val cachedTokens = usage.reportedCachedTokens
                             Text(
                                 if (cachedTokens != null) "(${cachedTokens.formatNumber()} cached)"

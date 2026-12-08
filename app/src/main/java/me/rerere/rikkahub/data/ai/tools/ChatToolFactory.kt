@@ -1,18 +1,25 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.coroutines.flow.first
+import android.graphics.BitmapFactory
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.rikkahub.data.ai.ImageGenerationService
+import me.rerere.rikkahub.data.ai.ImageReferenceSubject
+import me.rerere.rikkahub.data.ai.resolveImageGenerationTarget
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.buildMcpTools
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.SkillManager
+import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.service.MomentsPostTarget
+import java.util.Base64
 import kotlin.uuid.Uuid
 
 class ChatToolFactory(
@@ -65,6 +72,12 @@ class ChatToolFactory(
             includeBuildTools = includeBuildTools,
             buildToolAssistantId = buildToolAssistantId,
             ttsVoiceDirectorGuidance = ttsVoiceDirectorGuidance,
+            allowMomentImageGeneration = momentsPostTarget != null,
+            generateMomentImage = if (momentsPostTarget != null) {
+                createMomentImageGenerator(assistant)
+            } else {
+                null
+            },
         )
         val allowedLocalNames = if (voiceCallActive) {
             localTools.getTools(
@@ -95,6 +108,58 @@ class ChatToolFactory(
             mcpTools = mcpTools,
             voiceCallActive = voiceCallActive,
         )
+    }
+
+    private fun createMomentImageGenerator(
+        assistant: Assistant,
+    ): suspend (String, Set<ImageReferenceSubject>) -> MomentImageArtifact = { prompt, referenceSubjects ->
+        val currentSettings = settingsStore.settingsFlowRaw.first()
+        val target = resolveImageGenerationTarget(currentSettings)
+        val execution = imageGenerationService.generate(
+            target = target,
+            params = ImageGenerationParams(
+                model = target.model,
+                prompt = prompt,
+                numOfImages = 1,
+                aspectRatio = ImageAspectRatio.SQUARE,
+                customHeaders = target.model.customHeaders,
+                customBody = target.model.customBodies + target.customBody,
+            ),
+            settings = currentSettings,
+            assistant = assistant,
+            referenceSubjects = referenceSubjects,
+        )
+        val item = execution.result.items.firstOrNull() ?: error("Image generation returned no image.")
+        val rawBase64 = item.data.substringAfter("base64,", item.data)
+        val bytes = runCatching { Base64.getDecoder().decode(rawBase64) }.getOrNull()
+            ?: error("Image generation returned invalid image data.")
+        val mimeType = item.mimeType.takeIf(String::isNotBlank) ?: "image/png"
+        val extension = mimeType.substringAfter('/', "png")
+            .replace("jpeg", "jpg", ignoreCase = true)
+            .filter(Char::isLetterOrDigit)
+            .ifBlank { "png" }
+        val uri = filesManager.createGeneratedImageFilesByByteArrays(
+            byteArrays = listOf(bytes),
+            displayName = "generated_moment.$extension",
+            mimeType = mimeType,
+        ).singleOrNull() ?: error("Unable to save generated image.")
+        readImageDimensions(bytes)?.let { (width, height) ->
+            ChatPhotoAspectRatioCache.record(uri.toString(), width, height)
+        }
+        MomentImageArtifact(
+            uri = uri.toString(),
+            referenceSubjectsUsed = execution.referenceSubjectsUsed,
+            endpoint = execution.endpoint,
+            warning = execution.warning,
+        )
+    }
+
+    private fun readImageDimensions(bytes: ByteArray): Pair<Int, Int>? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        return options.outWidth.takeIf { it > 0 }?.let { width ->
+            options.outHeight.takeIf { it > 0 }?.let { height -> width to height }
+        }
     }
 }
 

@@ -565,6 +565,7 @@ class HeartbeatGenerationWorkflow(
                 momentsPostTarget = momentsPostTarget,
                 anonymousQuestionScopeId = assistant.id,
                 includeBuildTools = false,
+                allowMomentImageGeneration = false,
             ).map { tool ->
                 when {
                     tool.name == "ask_user" -> tool.copy(

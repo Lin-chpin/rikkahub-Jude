@@ -32,6 +32,7 @@ import me.rerere.common.android.DiagnosticValue
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.repository.SENTINEL_CAPTURE_DIRECTORY
 import java.io.File
 import java.util.UUID
 
@@ -298,7 +299,8 @@ class SentinelRun(
     }
 
     private suspend fun saveReplyScreenshot(bitmap: Bitmap): File? = withContext(Dispatchers.IO) {
-        val directory = context.filesDir.resolve("images")
+        // Chat media catalogs and backup bundles traverse images/, so sentinel evidence stays separate.
+        val directory = context.filesDir.resolve(SENTINEL_CAPTURE_DIRECTORY)
         val file = File(directory, "sentinel-${UUID.randomUUID()}.jpg")
         runCatching {
             check(directory.isDirectory || directory.mkdirs())

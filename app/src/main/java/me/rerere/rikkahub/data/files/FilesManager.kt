@@ -26,6 +26,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
+import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
+import me.rerere.rikkahub.data.images.shouldCacheChatPhotoMimeType
 import me.rerere.rikkahub.data.repository.AssistantAlbumRepository
 import me.rerere.rikkahub.data.repository.FilesRepository
 import me.rerere.rikkahub.utils.exportImage
@@ -175,6 +177,13 @@ class FilesManager(
                     }
                 }
                 val guessedMime = sourceMime ?: guessMimeType(file, sourceName)
+                if (shouldCacheChatPhotoMimeType(guessedMime)) {
+                    val localUri = file.toUri().toString()
+                    // The synchronous import helper has callers on the UI thread, so bounds reads stay on IO.
+                    appScope.launch(Dispatchers.IO) {
+                        ChatPhotoAspectRatioCache.getOrRead(context, localUri)
+                    }
+                }
                 onFileCopied(file, sourceName, guessedMime)
                 newUris.add(file.toUri())
             }.onFailure {

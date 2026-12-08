@@ -13,6 +13,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
 
+internal fun imeOpeningScrollDelta(previousHeight: Int, currentHeight: Int): Float =
+    if (previousHeight <= 0 && currentHeight > 0) currentHeight.toFloat() else 0f
+
 @Composable
 fun ImeLazyListAutoScroller(
     lazyListState: LazyListState,
@@ -20,23 +23,14 @@ fun ImeLazyListAutoScroller(
 ) {
     val ime = WindowInsets.ime
     val localDensity = LocalDensity.current
-    var imeHeigh by remember { mutableIntStateOf(0) }
+    var imeHeight by remember { mutableIntStateOf(0) }
     LaunchedEffect(enabled) {
         snapshotFlow {
             ime.getBottom(localDensity)
         }.collect { keyboardHeight ->
-            if (!enabled) {
-                imeHeigh = keyboardHeight
-                return@collect
-            }
-            if (keyboardHeight > 0) {
-                if (imeHeigh < keyboardHeight) {
-                    lazyListState.scrollBy((keyboardHeight - imeHeigh).toFloat())
-                } else {
-                    lazyListState.scrollBy((keyboardHeight - imeHeigh).toFloat())
-                }
-            }
-            imeHeigh = keyboardHeight
+            val delta = imeOpeningScrollDelta(imeHeight, keyboardHeight)
+            if (enabled && delta > 0) lazyListState.scrollBy(delta)
+            imeHeight = keyboardHeight
         }
     }
 }

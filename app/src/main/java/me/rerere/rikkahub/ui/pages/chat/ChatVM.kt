@@ -201,6 +201,12 @@ class ChatVM(
         }
     }
 
+    fun toggleAssistantChatThinkingAndToolCards(assistantId: Uuid) {
+        viewModelScope.launch {
+            settingsStore.toggleAssistantChatThinkingAndToolCards(assistantId)
+        }
+    }
+
     // 设置聊天模型
     fun setChatModel(assistant: Assistant, model: Model) {
         viewModelScope.launch {

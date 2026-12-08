@@ -78,6 +78,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.ai.util.encodeBase64
+import me.rerere.rikkahub.data.repository.isSentinelImageLocation
 import me.rerere.common.android.appTempFolder
 import me.rerere.highlight.Highlighter
 import me.rerere.highlight.LocalHighlighter
@@ -261,8 +262,10 @@ private fun exportToMarkdown(
                     }
 
                     is UIMessagePart.Image -> {
-                        append("![Image](${part.encodeBase64().getOrNull()?.base64})")
-                        appendLine()
+                        if (!isSentinelImageLocation(part.url)) {
+                            append("![Image](${part.encodeBase64().getOrNull()?.base64})")
+                            appendLine()
+                        }
                     }
 
                     is UIMessagePart.Reasoning -> {
@@ -317,8 +320,10 @@ private fun exportToMarkdown(
                                     }
 
                                     is UIMessagePart.Image -> {
-                                        append("![Tool Image](${outputPart.encodeBase64().getOrNull()?.base64})")
-                                        appendLine()
+                                        if (!isSentinelImageLocation(outputPart.url)) {
+                                            append("![Tool Image](${outputPart.encodeBase64().getOrNull()?.base64})")
+                                            appendLine()
+                                        }
                                     }
 
                                     is UIMessagePart.Document -> {
@@ -552,6 +557,7 @@ private fun ExportedChatMessage(
         ) {
             groupedParts.forEach { block ->
                 when (block) {
+                    is MessagePartBlock.NoticeBlock -> Text(block.message)
                     is MessagePartBlock.ThinkingBlock -> {
                         if (block.steps.isNotEmpty()) {
                             ChainOfThought(
@@ -614,17 +620,19 @@ private fun ExportedChatMessage(
                             }
 
                             is UIMessagePart.Image -> {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(part.url)
-                                        .allowHardware(false)
-                                        .crossfade(false)
-                                        .build(),
-                                    contentDescription = "Image",
-                                    modifier = Modifier
-                                        .sizeIn(maxHeight = 300.dp)
-                                        .clip(RoundedCornerShape(12.dp)),
-                                )
+                                if (!isSentinelImageLocation(part.url)) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(part.url)
+                                            .allowHardware(false)
+                                            .crossfade(false)
+                                            .build(),
+                                        contentDescription = "Image",
+                                        modifier = Modifier
+                                            .sizeIn(maxHeight = 300.dp)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                    )
+                                }
                             }
 
                             else -> {

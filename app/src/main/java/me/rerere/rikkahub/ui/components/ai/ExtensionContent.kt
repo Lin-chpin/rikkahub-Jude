@@ -55,7 +55,7 @@ fun ModeInjectionsContent(
     folders: List<ModeInjectionFolder> = emptyList(),
     onSelectFolder: (Set<kotlin.uuid.Uuid>) -> Unit = {},
 ) {
-    val injectionsByFolder = remember(modeInjections) { modeInjections.groupBy { it.folderId } }
+    val injectionsByFolder = remember(modeInjections, folders) { modeInjections.groupBy { it.folderId } }
     val folderIds = remember(folders) { folders.mapTo(hashSetOf()) { it.id } }
     val ungroupedInjections = modeInjections.filter { it.folderId !in folderIds }
     val expandedFolders = remember { mutableStateMapOf<kotlin.uuid.Uuid, Boolean>() }

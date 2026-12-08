@@ -93,6 +93,9 @@ class HeartbeatSettingsActivity : ComponentActivity() {
     private var callOverlayAllowed by mutableStateOf(false)
     private var fullScreenCallAllowed by mutableStateOf(false)
     private var batteryOptimizationIgnored by mutableStateOf<Boolean?>(null)
+    private val callPermissionOem = detectHeartbeatCallPermissionOem(Build.MANUFACTURER, Build.BRAND)
+    private val callPermissionAcknowledgements by lazy { HeartbeatCallPermissionAcknowledgements(this) }
+    private var callPermissionManuallyConfirmed by mutableStateOf(false)
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -141,6 +144,13 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                 val visibleRunStatus = runStatus.takeIf {
                     it.assistantId == currentAssistantId
                 } ?: HeartbeatRunStatus()
+                val voiceCallsEnabled = LocalToolOption.VoiceCall in currentAssistant.localTools
+                val vendorCallPermissionOem = callPermissionOem.takeIf {
+                    voiceCallsEnabled && it.requiresManualCallPermissionConfirmation()
+                }
+                val standardCallPermissionsReady = notificationPermissionState.allPermissionsGranted &&
+                    (!voiceCallsEnabled || callOverlayAllowed) &&
+                    (!voiceCallsEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || fullScreenCallAllowed)
                 val nextTrigger = nextTriggerAt?.let { triggerAt ->
                     DateFormat.getDateTimeInstance().format(Date(triggerAt))
                 } ?: stringResource(R.string.heartbeat_not_scheduled)
@@ -213,19 +223,21 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                                     LocalToolOption.VoiceCall in currentAssistant.localTools
                             },
-                            onOpenVivoCallSettings = if (
-                                LocalToolOption.VoiceCall in currentAssistant.localTools &&
-                                (Build.MANUFACTURER.equals("vivo", ignoreCase = true) ||
-                                    Build.BRAND.equals("iQOO", ignoreCase = true))
-                            ) {
-                                {
-                                    openCallPermissionSettings(
-                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
-                                        Intent(Settings.ACTION_SETTINGS),
-                                    )
+                            privateCallPermissionOem = vendorCallPermissionOem,
+                            privateCallPermissionAcknowledged = callPermissionManuallyConfirmed,
+                            privateCallPermissionsStandardReady = standardCallPermissionsReady,
+                            onOpenPrivateCallSettings = { openPrivateCallPermissionSettings(callPermissionOem) },
+                            onConfirmPrivateCallPermissions = {
+                                if (standardCallPermissionsReady &&
+                                    callPermissionAcknowledgements.setAcknowledged(callPermissionOem, true)
+                                ) {
+                                    callPermissionManuallyConfirmed = true
                                 }
-                            } else {
-                                null
+                            },
+                            onRevokePrivateCallPermissions = {
+                                if (callPermissionAcknowledgements.setAcknowledged(callPermissionOem, false)) {
+                                    callPermissionManuallyConfirmed = false
+                                }
                             },
                             accessibilityReady = sentinelAccessibilityReady.takeIf {
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -491,11 +503,39 @@ class HeartbeatSettingsActivity : ComponentActivity() {
         batteryOptimizationIgnored = isIgnoringBatteryOptimizations()
         callOverlayAllowed = Settings.canDrawOverlays(this)
         fullScreenCallAllowed = VoiceCallNotifications.canUseFullScreenIntent(this)
+        callPermissionManuallyConfirmed = callPermissionAcknowledgements.isAcknowledged(callPermissionOem)
     }
 
     private fun openCallPermissionSettings(intent: Intent, fallback: Intent) {
-        if (runCatching { startActivity(intent) }.isSuccess) return
-        if (runCatching { startActivity(fallback) }.isSuccess) return
+        openFirstAvailableSettingsPage(listOf(
+            intent,
+            fallback,
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+            Intent(Settings.ACTION_SETTINGS),
+        ))
+    }
+
+    private fun openPrivateCallPermissionSettings(oem: HeartbeatCallPermissionOem) {
+        val candidates = heartbeatCallPermissionIntentCandidates(oem).map { spec ->
+            Intent(spec.action).apply {
+                spec.packageName?.let(::setPackage)
+                if (spec.className != null) setClassName(requireNotNull(spec.packageName), spec.className)
+                if (spec.applicationDetailsFallback) data = Uri.parse("package:$packageName")
+                spec.extraPackageNameKey?.let { putExtra(it, packageName) }
+            }
+        }
+        openFirstAvailableSettingsPage(candidates)
+    }
+
+    private fun openFirstAvailableSettingsPage(candidates: List<Intent>) {
+        var remaining = candidates
+        while (remaining.isNotEmpty()) {
+            val target = firstResolvableHeartbeatSettingsRoute(remaining) {
+                runCatching { it.resolveActivity(packageManager) != null }.getOrDefault(false)
+            } ?: break
+            if (runCatching { startActivity(target) }.isSuccess) return
+            remaining = remaining.dropWhile { it !== target }.drop(1)
+        }
         runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
     }
 

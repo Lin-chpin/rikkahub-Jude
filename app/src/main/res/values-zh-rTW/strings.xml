@@ -1192,5 +1192,8 @@
   <string name="diagnostic_bundle_export_cancel">取消</string>
   <string name="diagnostic_bundle_export_failed">診斷包匯出失敗</string>
   <string name="message_cached_tokens_unreported">快取用量未回報</string>
+  <string name="chat_photo_stack_all_photos">%1$d 張相片</string>
+  <string name="chat_hide_tool_thinking_cards">隱藏工具/思考卡片</string>
+  <string name="chat_show_tool_thinking_cards">顯示工具/思考卡片</string>
 </resources>
 

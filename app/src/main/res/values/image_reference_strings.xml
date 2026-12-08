@@ -1,0 +1,3 @@
+<resources>
+    <string name="image_reference_unsupported_model_warning">Your selected image model (%1$s) cannot use identity reference photos. Switch to a model that supports reference-image editing, such as GPT Image 1.5 or Gemini image generation.</string>
+</resources>

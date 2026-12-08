@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.buildAnnotatedString
@@ -51,6 +52,7 @@ import me.rerere.rikkahub.ui.components.ui.TagsInput
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.components.ui.rememberDeferredSliderState
 import me.rerere.rikkahub.ui.hooks.heroAnimation
+import me.rerere.rikkahub.ui.hooks.rememberTextFieldDraft
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -109,6 +111,14 @@ internal fun AssistantBasicContent(
     onUpdate: (Assistant) -> Unit,
     vm: AssistantDetailVM
 ) {
+    val nameDraft = rememberTextFieldDraft(
+        key = assistant.id to "name",
+        externalValue = assistant.name,
+        onCommit = { name ->
+            onUpdate(assistant.copy(name = name))
+            true
+        },
+    )
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -151,15 +161,9 @@ internal fun AssistantBasicContent(
 
             ) {
                 OutlinedTextField(
-                    value = assistant.name,
-                    onValueChange = {
-                        onUpdate(
-                            assistant.copy(
-                                name = it
-                            )
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                    value = nameDraft.value,
+                    onValueChange = nameDraft::updateValue,
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { nameDraft.updateFocus(it.isFocused) },
                 )
             }
 
@@ -283,23 +287,26 @@ internal fun AssistantBasicContent(
                 }
             ) {
                 if (assistant.temperature != null) {
-                    var temperatureInput by remember(assistant.id) {
-                        mutableStateOf(assistant.temperature.toString())
-                    }
-                    val temperatureValue = temperatureInput.toFloatOrNull()
-                    OutlinedTextField(
-                        value = temperatureInput,
-                        onValueChange = { value ->
-                            temperatureInput = value
-                            value.toFloatOrNull()?.takeIf { it in 0f..2f }?.let { temperature ->
-                                onUpdate(
-                                    assistant.copy(
-                                        temperature = temperature
-                                    )
-                                )
+                    val temperatureDraft = rememberTextFieldDraft(
+                        key = assistant.id to "temperature",
+                        externalValue = assistant.temperature.toString(),
+                        onCommit = { value ->
+                            val temperature = value.toFloatOrNull()
+                            if (temperature == null || temperature !in 0f..2f) {
+                                false
+                            } else {
+                                onUpdate(assistant.copy(temperature = temperature))
+                                true
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val temperatureValue = temperatureDraft.value.toFloatOrNull()
+                    OutlinedTextField(
+                        value = temperatureDraft.value,
+                        onValueChange = temperatureDraft::updateValue,
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            temperatureDraft.updateFocus(it.isFocused)
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         isError = temperatureValue == null || temperatureValue !in 0f..2f,
@@ -336,23 +343,26 @@ internal fun AssistantBasicContent(
                 }
             ) {
                 assistant.topP?.let { topP ->
-                    var topPInput by remember(assistant.id) {
-                        mutableStateOf(topP.toString())
-                    }
-                    val topPValue = topPInput.toFloatOrNull()
-                    OutlinedTextField(
-                        value = topPInput,
-                        onValueChange = { value ->
-                            topPInput = value
-                            value.toFloatOrNull()?.takeIf { it in 0f..1f }?.let { nextTopP ->
-                                onUpdate(
-                                    assistant.copy(
-                                        topP = nextTopP
-                                    )
-                                )
+                    val topPDraft = rememberTextFieldDraft(
+                        key = assistant.id to "topP",
+                        externalValue = topP.toString(),
+                        onCommit = { value ->
+                            val topPValue = value.toFloatOrNull()
+                            if (topPValue == null || topPValue !in 0f..1f) {
+                                false
+                            } else {
+                                onUpdate(assistant.copy(topP = topPValue))
+                                true
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val topPValue = topPDraft.value.toFloatOrNull()
+                    OutlinedTextField(
+                        value = topPDraft.value,
+                        onValueChange = topPDraft::updateValue,
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            topPDraft.updateFocus(it.isFocused)
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         isError = topPValue == null || topPValue !in 0f..1f,
@@ -495,21 +505,30 @@ internal fun AssistantBasicContent(
                     Text(stringResource(R.string.assistant_page_max_tokens_desc))
                 }
             ) {
-                OutlinedTextField(
-                    value = assistant.maxTokens?.toString() ?: "",
-                    onValueChange = { text ->
-                        val tokens = if (text.isBlank()) {
-                            null
+                val maxTokensDraft = rememberTextFieldDraft(
+                    key = assistant.id to "maxTokens",
+                    externalValue = assistant.maxTokens?.toString() ?: "",
+                    onCommit = { value ->
+                        if (value.isBlank()) {
+                            onUpdate(assistant.copy(maxTokens = null))
+                            true
                         } else {
-                            text.toIntOrNull()?.takeIf { it > 0 }
+                            val tokens = value.toIntOrNull()
+                            if (tokens == null || tokens <= 0) {
+                                false
+                            } else {
+                                onUpdate(assistant.copy(maxTokens = tokens))
+                                true
+                            }
                         }
-                        onUpdate(
-                            assistant.copy(
-                                maxTokens = tokens
-                            )
-                        )
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = maxTokensDraft.value,
+                    onValueChange = maxTokensDraft::updateValue,
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        maxTokensDraft.updateFocus(it.isFocused)
+                    },
                     placeholder = {
                         Text(stringResource(R.string.assistant_page_max_tokens_no_limit))
                     },

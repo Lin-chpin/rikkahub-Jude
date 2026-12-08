@@ -1,6 +1,11 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.put
+import kotlinx.coroutines.runBlocking
+import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.ai.tools.LOCAL_WEATHER_TOOL_NAME
 import org.junit.Assert.assertEquals
@@ -48,5 +53,48 @@ class HeartbeatToolPolicyTest {
         assertEquals(LOCAL_WEATHER_TOOL_NAME, tools.single().name)
         assertFalse(tools.single().needsApproval)
         assertTrue(policy.filter(emptyList(), HeartbeatExecutionMode.READ_ONLY_TEST).isEmpty())
+    }
+
+    @Test
+    fun heartbeatRemovesMomentImageFieldsAndRejectsForcedImageRequests() = runBlocking {
+        var executed = false
+        val postMoment = Tool(
+            name = "post_moment",
+            description = "Post a Moment.",
+            parameters = {
+                InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("content", buildJsonObject { put("type", "string") })
+                        put("image_prompt", buildJsonObject { put("type", "string") })
+                        put("reference_subjects", buildJsonObject { put("type", "array") })
+                    },
+                    required = listOf("content"),
+                )
+            },
+            execute = {
+                executed = true
+                emptyList()
+            },
+        )
+        val policy = HeartbeatToolPolicy(
+            HeartbeatConfig(
+                allowLowRiskWrites = true,
+                lowRiskWriteToolNames = setOf("post_moment"),
+            )
+        )
+
+        val filtered = policy.filter(listOf(postMoment)).single()
+        val schema = filtered.parameters() as InputSchema.Obj
+        assertFalse("image_prompt" in schema.properties)
+        assertFalse("reference_subjects" in schema.properties)
+
+        val result = filtered.execute(buildJsonObject {
+            put("content", "A quiet afternoon")
+            put("image_prompt", "draw the assistant")
+            put("reference_subjects", kotlinx.serialization.json.buildJsonArray { add("assistant") })
+        }).single()
+
+        assertFalse(executed)
+        assertTrue((result as me.rerere.ai.ui.UIMessagePart.Text).text.contains("\"published\":false"))
     }
 }

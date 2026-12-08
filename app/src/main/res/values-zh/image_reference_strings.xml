@@ -1,0 +1,3 @@
+<resources>
+    <string name="image_reference_unsupported_model_warning">当前生图模型（%1$s）不支持参考图锁脸。请切换到支持图生图/编辑的模型（如 GPT Image 1.5 或 Gemini 原生生图模型）。</string>
+</resources>

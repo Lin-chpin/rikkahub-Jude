@@ -1087,5 +1087,8 @@ mDNS 주소: .local 호스트네임을 사용하며, IP를 몰라도 같은 네�
   <string name="setting_page_preferences_general_desc">상호작용 방식, 스크롤, 입력 설정</string>
   <string name="setting_page_preferences_ui">UI 환경설정</string>
   <string name="setting_page_preferences_ui_desc">메시지 표시, 글꼴, 코드 블록</string>
+  <string name="chat_photo_stack_all_photos">사진 %1$d장</string>
+  <string name="chat_hide_tool_thinking_cards">도구/생각 카드 숨기기</string>
+  <string name="chat_show_tool_thinking_cards">도구/생각 카드 표시</string>
 </resources>
 

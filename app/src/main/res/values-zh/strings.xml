@@ -1337,4 +1337,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="diagnostic_bundle_export_confirm">继续导出</string>
   <string name="diagnostic_bundle_export_cancel">取消</string>
   <string name="diagnostic_bundle_export_failed">诊断包导出失败</string>
+  <string name="chat_photo_stack_all_photos">%1$d 张照片</string>
+  <string name="chat_hide_tool_thinking_cards">隐藏工具/思考卡片</string>
+  <string name="chat_show_tool_thinking_cards">显示工具/思考卡片</string>
 </resources>

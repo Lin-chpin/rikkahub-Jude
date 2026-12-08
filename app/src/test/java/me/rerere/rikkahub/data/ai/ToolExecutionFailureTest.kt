@@ -49,6 +49,18 @@ class ToolExecutionFailureTest {
     }
 
     @Test
+    fun `all image generation slots failing has a specific user explanation`() {
+        val failure = Json.parseToJsonElement(
+            toolExecutionFailure(
+                "execution",
+                ToolExecutionException("execution", "image_generation_all_slots_failed"),
+            ),
+        )
+
+        assertEquals("所有生图槽位都失败了，没有生成图片。", failure.toolExecutionFailureMessage())
+    }
+
+    @Test
     fun `arbitrary tool errors are not mistaken for app diagnostics`() {
         assertNull(
             Json.parseToJsonElement("""{"error":{"message":"remote business error"}}""")

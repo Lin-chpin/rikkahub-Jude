@@ -39,6 +39,51 @@ class AssistantAlbumRepositoryTest {
     }
 
     @Test
+    fun excludesLegacyAndPrivateSentinelScreenshotsFromAlbumAndImageStatistics() {
+        val legacy = UIMessagePart.Image("file:///data/user/0/app/files/images/sentinel-old.jpg")
+        val privateCapture = UIMessagePart.Image("file:///data/user/0/app/files/sentinel_captures/sentinel-new.jpg")
+        val regular = UIMessagePart.Image("file:///data/user/0/app/files/images/regular.jpg")
+        val node = MessageNode(messages = listOf(
+            assistantMessage(
+                legacy,
+                privateCapture,
+                imageTool(listOf(privateCapture, regular, legacy)),
+            ),
+        ))
+        val conversation = Conversation(assistantId = assistant, messageNodes = listOf(node))
+
+        val albumUrls = conversation.entries(node).map { it.imageUrl }
+        val imageStatistics = node.messages.flatMap { it.albumLocations() }.map { it.imageUrl }.toSet()
+
+        assertEquals(listOf(regular.url), albumUrls)
+        assertEquals(setOf(regular.url), imageStatistics)
+    }
+
+    @Test
+    fun legacySentinelReferenceCleanupIsIdempotentAndPreservesOtherMessageParts() {
+        val screenshot = UIMessagePart.Image("file:///data/user/0/app/files/images/sentinel-old.jpg")
+        val regular = UIMessagePart.Image("file:///data/user/0/app/files/images/regular.jpg")
+        val original = assistantMessage(
+            UIMessagePart.Text("Observed a screen."),
+            imageTool(listOf(screenshot)),
+            screenshot,
+            regular,
+        )
+
+        val cleaned = original.withoutLegacySentinelImageReferences()
+
+        assertEquals(
+            listOf(
+                UIMessagePart.Text("Observed a screen."),
+                imageTool(listOf(UIMessagePart.Text("哨兵截图已清理。"))),
+                regular,
+            ),
+            cleaned.parts,
+        )
+        assertEquals(cleaned, cleaned.withoutLegacySentinelImageReferences())
+    }
+
+    @Test
     fun removingOneToolImageKeepsTheOtherAndItsIdentityUntilLastImageIsRemoved() {
         val tool = imageTool(listOf(UIMessagePart.Text("图片已生成。"), first, second))
         val node = MessageNode(messages = listOf(assistantMessage(tool)))

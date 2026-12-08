@@ -306,7 +306,7 @@ private fun EditFileDialog(
                 onValueChange = { content = it },
                 label = { Text(stringResource(R.string.skill_detail_page_content)) },
                 minLines = 10,
-                maxLines = 20,
+                maxLines = 10,
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -340,9 +340,14 @@ private fun AddFileDialog(
                     label = { Text(stringResource(R.string.skill_detail_page_file_name)) },
                     placeholder = { Text("examples/basic.md", fontFamily = FontFamily.Monospace) },
                     supportingText = {
-                        if (fileNameError) Text(
-                            stringResource(R.string.skill_detail_page_file_name_invalid),
-                            color = MaterialTheme.colorScheme.error,
+                        Text(
+                            text = if (fileNameError) {
+                                stringResource(R.string.skill_detail_page_file_name_invalid)
+                            } else {
+                                " "
+                            },
+                            color = if (fileNameError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                         )
                     },
                     isError = fileNameError,
@@ -356,7 +361,7 @@ private fun AddFileDialog(
                     onValueChange = { content = it },
                     label = { Text(stringResource(R.string.skill_detail_page_content)) },
                     minLines = 6,
-                    maxLines = 14,
+                    maxLines = 6,
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.fillMaxWidth(),
                 )

@@ -182,8 +182,12 @@ class SettingsStore(
     private val dataStore = context.settingsStore
     private val snapshotCache = SettingsSnapshotCache(::readSettings)
 
-    private fun readSettings(preferences: Preferences): Settings =
-            Settings(
+    private fun readSettings(preferences: Preferences): Settings {
+        val decodedModeInjectionFolders = decodeModeInjectionFolders(preferences[MODE_INJECTION_FOLDERS])
+        decodedModeInjectionFolders.error?.let { error ->
+            Log.w(TAG, "Unable to decode mode injection folders; preserving stored associations", error)
+        }
+        return Settings(
                 enableWebSearch = preferences[ENABLE_WEB_SEARCH] == true,
                 sendSessionIdForApiKey = preferences[SEND_SESSION_ID_FOR_API_KEY] ?: false,
                 favoriteModels = preferences[FAVORITE_MODELS]?.let {
@@ -273,9 +277,8 @@ class SettingsStore(
                 modeInjections = preferences[MODE_INJECTIONS]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
-                modeInjectionFolders = preferences[MODE_INJECTION_FOLDERS]?.let {
-                    JsonInstant.decodeFromString(it)
-                } ?: emptyList(),
+                modeInjectionFolders = decodedModeInjectionFolders.folders,
+                modeInjectionFoldersDecodeFailed = decodedModeInjectionFolders.error != null,
                 lorebooks = preferences[LOREBOOKS]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
@@ -386,9 +389,11 @@ class SettingsStore(
                 favoriteModels = settings.favoriteModels.filter { uuid ->
                     settings.providers.flatMap { it.models }.any { it.id == uuid }
                 },
-                modeInjections = settings.modeInjections.distinctBy { it.id }.map { injection ->
-                    injection.copy(folderId = injection.folderId?.takeIf { it in validModeInjectionFolderIds })
-                },
+                modeInjections = normalizeModeInjectionAssignments(
+                    injections = settings.modeInjections,
+                    validFolderIds = validModeInjectionFolderIds,
+                    preserveUnknownFolderIds = settings.modeInjectionFoldersDecodeFailed,
+                ),
                 modeInjectionFolders = modeInjectionFolders,
                 lorebooks = settings.lorebooks.distinctBy { it.id }.map { book ->
                     book.copy(folderId = book.folderId?.takeIf { it in validLorebookFolderIds })
@@ -397,6 +402,7 @@ class SettingsStore(
                 quickMessages = settings.quickMessages.distinctBy { it.id },
             )
         }
+    }
     val settingsFlowRaw = dataStore.data
         .catch { exception ->
             if (exception is IOException) {
@@ -461,6 +467,10 @@ class SettingsStore(
                 }
             )
         }
+    }
+
+    suspend fun toggleAssistantChatThinkingAndToolCards(assistantId: Uuid) {
+        update { settings -> settings.toggleAssistantChatThinkingAndToolCards(assistantId) }
     }
 
     suspend fun updateAssistantReasoningLevel(assistantId: Uuid, reasoningLevel: ReasoningLevel) {
@@ -597,7 +607,7 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
             preferences[SettingsStore.SELECTED_ASR_PROVIDER] = it.toString()
         } ?: preferences.remove(SettingsStore.SELECTED_ASR_PROVIDER)
         preferences[SettingsStore.MODE_INJECTIONS] = JsonInstant.encodeToString(settings.modeInjections)
-        preferences[SettingsStore.MODE_INJECTION_FOLDERS] = JsonInstant.encodeToString(settings.modeInjectionFolders)
+        persistModeInjectionFolders(preferences, settings)
         preferences[SettingsStore.LOREBOOKS] = JsonInstant.encodeToString(settings.lorebooks)
         preferences[SettingsStore.LOREBOOK_FOLDERS] = JsonInstant.encodeToString(settings.lorebookFolders)
         preferences[SettingsStore.QUICK_MESSAGES] = JsonInstant.encodeToString(settings.quickMessages)
@@ -669,6 +679,8 @@ data class Settings(
     val selectedASRProviderId: Uuid? = null,
     val modeInjections: List<PromptInjection.ModeInjection> = DEFAULT_MODE_INJECTIONS,
     val modeInjectionFolders: List<ModeInjectionFolder> = emptyList(),
+    @kotlinx.serialization.Transient
+    internal val modeInjectionFoldersDecodeFailed: Boolean = false,
     val lorebooks: List<Lorebook> = emptyList(),
     val lorebookFolders: List<LorebookFolder> = emptyList(),
     val quickMessages: List<QuickMessage> = emptyList(),

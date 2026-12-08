@@ -52,6 +52,17 @@ internal fun Settings.withAssistantSystemPromptUpdate(assistantId: Uuid, systemP
     return withAssistantUpdate(assistant.copy(systemPrompt = systemPrompt), assistant)
 }
 
+internal fun Settings.toggleAssistantChatThinkingAndToolCards(assistantId: Uuid): Settings {
+    if (assistants.none { it.id == assistantId }) return this
+    return copy(assistants = assistants.map { assistant ->
+        if (assistant.id == assistantId) {
+            assistant.copy(hideChatThinkingAndToolCards = !assistant.hideChatThinkingAndToolCards)
+        } else {
+            assistant
+        }
+    })
+}
+
 internal fun mergeSettingsUpdate(current: Settings, requested: Settings): Settings {
     // Deserialized imports have no editing baseline and deliberately replace all settings.
     val baseline = requested.updateBaseline?.value ?: return requested
@@ -60,7 +71,11 @@ internal fun mergeSettingsUpdate(current: Settings, requested: Settings): Settin
         JsonInstant.encodeToJsonElement(requested),
         JsonInstant.encodeToJsonElement(current),
     )!!
-    return JsonInstant.decodeFromJsonElement(merged)
+    val mergedSettings = JsonInstant.decodeFromJsonElement<Settings>(merged)
+    return mergedSettings.copy(
+        // Keep the read-failure guard through this write so dangling folder IDs survive repair.
+        modeInjectionFoldersDecodeFailed = current.modeInjectionFoldersDecodeFailed,
+    )
 }
 
 private fun mergeSettingValue(

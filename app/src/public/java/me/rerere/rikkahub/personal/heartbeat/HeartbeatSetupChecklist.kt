@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import me.rerere.ai.provider.Model
@@ -24,7 +25,12 @@ internal fun HeartbeatSetupChecklist(
     notificationReady: Boolean,
     callOverlayReady: Boolean?,
     fullScreenCallReady: Boolean?,
-    onOpenVivoCallSettings: (() -> Unit)?,
+    privateCallPermissionOem: HeartbeatCallPermissionOem?,
+    privateCallPermissionAcknowledged: Boolean,
+    privateCallPermissionsStandardReady: Boolean,
+    onOpenPrivateCallSettings: () -> Unit,
+    onConfirmPrivateCallPermissions: () -> Unit,
+    onRevokePrivateCallPermissions: () -> Unit,
     accessibilityReady: Boolean?,
     exactAlarmReady: Boolean,
     batteryOptimizationIgnored: Boolean?,
@@ -46,7 +52,12 @@ internal fun HeartbeatSetupChecklist(
         notificationReady &&
         callOverlayReady != false &&
         fullScreenCallReady != false &&
-        onOpenVivoCallSettings == null &&
+        (privateCallPermissionOem == null ||
+            heartbeatVendorCallPermissionReady(
+                privateCallPermissionOem,
+                privateCallPermissionsStandardReady,
+                privateCallPermissionAcknowledged,
+            )) &&
         accessibilityReady != false &&
         exactAlarmReady &&
         batteryOptimizationIgnored == true
@@ -110,13 +121,14 @@ internal fun HeartbeatSetupChecklist(
                 onOpenSettings = onOpenFullScreenCallSettings,
             )
         }
-        if (onOpenVivoCallSettings != null) {
-            HeartbeatSetupRow(
-                title = stringResource(R.string.heartbeat_setup_vivo_call_title),
-                detail = stringResource(R.string.heartbeat_setup_vivo_call_detail),
-                status = HeartbeatSetupStatus.CHECK_MANUALLY,
-                actionLabel = stringResource(R.string.heartbeat_setup_open_settings),
-                onAction = onOpenVivoCallSettings,
+        if (privateCallPermissionOem != null) {
+            HeartbeatVendorCallPermissionRow(
+                oem = privateCallPermissionOem,
+                standardPermissionsReady = privateCallPermissionsStandardReady,
+                acknowledged = privateCallPermissionAcknowledged,
+                onOpenSettings = onOpenPrivateCallSettings,
+                onConfirm = onConfirmPrivateCallPermissions,
+                onRevoke = onRevokePrivateCallPermissions,
             )
         }
         if (accessibilityReady != null) {
@@ -165,6 +177,85 @@ internal fun HeartbeatSetupChecklist(
             },
             onAction = if (batteryOptimizationIgnored == true) null else onOpenBatterySettings,
         )
+    }
+}
+
+@Composable
+private fun HeartbeatVendorCallPermissionRow(
+    oem: HeartbeatCallPermissionOem,
+    standardPermissionsReady: Boolean,
+    acknowledged: Boolean,
+    onOpenSettings: () -> Unit,
+    onConfirm: () -> Unit,
+    onRevoke: () -> Unit,
+) {
+    val (name, guidance) = when (oem) {
+        HeartbeatCallPermissionOem.VIVO_IQOO -> R.string.heartbeat_setup_call_oem_vivo to R.string.heartbeat_setup_call_oem_vivo_guidance
+        HeartbeatCallPermissionOem.XIAOMI -> R.string.heartbeat_setup_call_oem_xiaomi to R.string.heartbeat_setup_call_oem_xiaomi_guidance
+        HeartbeatCallPermissionOem.OPPO_ONEPLUS_REALME -> R.string.heartbeat_setup_call_oem_oppo to R.string.heartbeat_setup_call_oem_oppo_guidance
+        HeartbeatCallPermissionOem.HUAWEI_HONOR -> R.string.heartbeat_setup_call_oem_huawei to R.string.heartbeat_setup_call_oem_huawei_guidance
+        HeartbeatCallPermissionOem.SAMSUNG -> R.string.heartbeat_setup_call_oem_samsung to R.string.heartbeat_setup_call_oem_samsung_guidance
+        HeartbeatCallPermissionOem.PIXEL_AOSP,
+        HeartbeatCallPermissionOem.GENERIC
+        -> return
+    }
+    val ready = heartbeatVendorCallPermissionReady(oem, standardPermissionsReady, acknowledged)
+    val status = when {
+        !standardPermissionsReady -> HeartbeatSetupStatus.ACTION_REQUIRED
+        ready -> HeartbeatSetupStatus.READY
+        else -> HeartbeatSetupStatus.CHECK_MANUALLY
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = stringResource(R.string.heartbeat_setup_call_private_title),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = when {
+                !standardPermissionsReady -> stringResource(R.string.heartbeat_setup_call_private_standard_missing)
+                acknowledged -> stringResource(R.string.heartbeat_setup_call_private_acknowledged)
+                else -> stringResource(R.string.heartbeat_setup_call_private_guidance, stringResource(name), stringResource(guidance))
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = stringResource(
+                when (status) {
+                    HeartbeatSetupStatus.READY -> R.string.heartbeat_setup_call_private_status_ready
+                    HeartbeatSetupStatus.ACTION_REQUIRED -> R.string.heartbeat_setup_call_private_status_action
+                    HeartbeatSetupStatus.CHECK_MANUALLY -> R.string.heartbeat_setup_call_private_status_check
+                    HeartbeatSetupStatus.OPTIONAL -> R.string.heartbeat_setup_status_optional
+                },
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            color = when (status) {
+                HeartbeatSetupStatus.READY -> MaterialTheme.colorScheme.primary
+                HeartbeatSetupStatus.ACTION_REQUIRED -> MaterialTheme.colorScheme.error
+                HeartbeatSetupStatus.CHECK_MANUALLY,
+                HeartbeatSetupStatus.OPTIONAL
+                -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        if (standardPermissionsReady) {
+            Row(
+                modifier = Modifier.align(Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TextButton(onClick = onOpenSettings) {
+                    Text(stringResource(R.string.heartbeat_setup_call_private_open_settings))
+                }
+                TextButton(onClick = if (acknowledged) onRevoke else onConfirm) {
+                    Text(
+                        stringResource(
+                            if (acknowledged) R.string.heartbeat_setup_call_private_revoke
+                            else R.string.heartbeat_setup_call_private_confirm,
+                        ),
+                    )
+                }
+            }
+        }
     }
 }
 

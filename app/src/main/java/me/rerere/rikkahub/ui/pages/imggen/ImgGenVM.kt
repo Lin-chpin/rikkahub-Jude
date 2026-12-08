@@ -152,7 +152,7 @@ class ImgGenVM(
                     customBody = target.model.customBodies + target.customBody,
                 )
 
-                val result = imageGenerationService.generate(
+                val execution = imageGenerationService.generate(
                     target = target,
                     params = params,
                     settings = settings,
@@ -162,7 +162,7 @@ class ImgGenVM(
 
                 val newImages = mutableListOf<GeneratedImage>()
 
-                result.items.forEachIndexed { index, item ->
+                execution.result.items.forEachIndexed { index, item ->
                     val imageFile = saveImageToStorage(
                         item = item,
                         prompt = _prompt.value,

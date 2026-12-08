@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import android.content.Context
+import android.widget.Toast
 import com.whl.quickjs.wrapper.QuickJSContext
 import com.whl.quickjs.wrapper.QuickJSObject
 import kotlinx.serialization.SerialName
@@ -21,6 +22,8 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.ImageReferenceSubject
 import me.rerere.rikkahub.data.ai.prompts.buildElevenLabsVoiceDirectorGuidance
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.repository.MomentRepository
@@ -40,6 +43,8 @@ import me.rerere.usagetracker.UsageStatsReader
 import me.rerere.weather.WeatherLocationUnavailableException
 import me.rerere.weather.WeatherRepository
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -933,7 +938,7 @@ class LocalTools(
         )
     }
 
-    fun getTools(
+    internal fun getTools(
         options: List<LocalToolOption>,
         usageLockEnabled: Boolean = false,
         voiceCallConfigured: Boolean = false,
@@ -942,6 +947,8 @@ class LocalTools(
         includeBuildTools: Boolean = false,
         buildToolAssistantId: Uuid? = null,
         ttsVoiceDirectorGuidance: String? = null,
+        allowMomentImageGeneration: Boolean = false,
+        generateMomentImage: (suspend (String, Set<ImageReferenceSubject>) -> MomentImageArtifact)? = null,
     ): List<Tool> {
         val tools = mutableListOf<Tool>()
         if (options.contains(LocalToolOption.JavascriptEngine)) {
@@ -975,10 +982,27 @@ class LocalTools(
             tools.add(
                 postMomentTool(
                     target = momentsPostTarget,
-                    post = { scopeId, content, contextNote ->
-                        momentRepository.postAssistantMoment(scopeId, content, contextNote)
+                    post = { scopeId, content, contextNote, imageUris, imageDescription ->
+                        momentRepository.postAssistantMoment(
+                            assistantId = scopeId,
+                            content = content,
+                            contextNote = contextNote,
+                            imageUris = imageUris,
+                            imageDescription = imageDescription,
+                        )
                     },
                     publish = momentsNotifications::publishPost,
+                    allowMomentImageGeneration = allowMomentImageGeneration,
+                    generateImage = generateMomentImage,
+                    onImageGenerationFailure = { reason ->
+                        withContext(Dispatchers.Main.immediate) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.moment_image_generation_failed, reason),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
                 ),
             )
             tools.add(deleteMomentTool(momentsPostTarget.scopeId))

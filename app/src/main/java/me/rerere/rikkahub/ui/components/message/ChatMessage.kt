@@ -141,6 +141,7 @@ fun ChatMessage(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onOpenVoiceCallRecord: ((String) -> Unit)? = null,
     onUpdateTtsMessage: (messageId: kotlin.uuid.Uuid, transform: (UIMessage) -> UIMessage) -> Unit = { _, _ -> },
+    hideThinkingAndToolCardsInChat: Boolean = false,
 ) {
     val message = node.messages[node.selectIndex]
     val chatVoiceReply = message.chatVoiceReply()
@@ -278,6 +279,7 @@ fun ChatMessage(
                         model = model,
                         onToolApproval = onToolApproval,
                         onToolAnswer = onToolAnswer,
+                        hideThinkingAndToolCardsInChat = hideThinkingAndToolCardsInChat,
                         onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
                         onTtsSpeak = onTtsSpeak,
                     )
@@ -415,6 +417,7 @@ internal fun MessagePartsBlock(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
     onTtsSpeak: ((String) -> Unit)? = null,
+    hideThinkingAndToolCardsInChat: Boolean = false,
 ) {
     val context = LocalContext.current
     val contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
@@ -495,7 +498,16 @@ internal fun MessagePartsBlock(
         }
     }
     val imageStack = remember(groupedParts) { projectMessageImageStack(groupedParts) }
-    groupedParts.fastForEachIndexed { index, block ->
+    val imageStackInsertionIndex = remember(groupedParts, imageStack, hideThinkingAndToolCardsInChat) {
+        projectMessageImageStackInsertionIndex(groupedParts, imageStack, hideThinkingAndToolCardsInChat)
+    }
+    val displayedParts = remember(groupedParts, hideThinkingAndToolCardsInChat) {
+        groupedParts.forChatDisplay(hideThinkingAndToolCardsInChat)
+    }
+    if (imageStack != null && imageStackInsertionIndex == 0 && displayedParts.isNotEmpty()) {
+        ChatImageStack(imageStack.images)
+    }
+    displayedParts.fastForEachIndexed { index, block ->
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {
                 if (block.steps.isNotEmpty()) {
@@ -760,8 +772,20 @@ internal fun MessagePartsBlock(
                     }
                 }
             }
+
+            is MessagePartBlock.NoticeBlock -> Text(
+                text = block.message,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
         }
-        if (imageStack != null && index == imageStack.blockIndex) ChatImageStack(imageStack.images)
+        if (imageStack != null && index + 1 == imageStackInsertionIndex && index + 1 < displayedParts.size) {
+            ChatImageStack(imageStack.images)
+        }
+    }
+    if (imageStack != null && imageStackInsertionIndex == displayedParts.size) {
+        ChatImageStack(imageStack.images)
     }
 
     // Annotations (always rendered at the end)

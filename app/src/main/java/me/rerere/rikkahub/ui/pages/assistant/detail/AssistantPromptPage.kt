@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -54,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -88,6 +90,7 @@ import me.rerere.rikkahub.ui.components.ui.Select
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TextArea
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.hooks.rememberTextFieldDraft
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
@@ -379,23 +382,34 @@ private fun AssistantPromptContent(
                     }
                 },
                 content = {
-                    val missingMessage = "{{ message }}" !in assistant.messageTemplate
+                    val messageTemplateDraft = rememberTextFieldDraft(
+                        key = assistant.id to "messageTemplate",
+                        externalValue = assistant.messageTemplate,
+                        onCommit = { value ->
+                            onUpdate(assistant.copy(messageTemplate = value))
+                            true
+                        },
+                    )
+                    val missingMessage = "{{ message }}" !in messageTemplateDraft.value
                     OutlinedTextField(
-                        value = assistant.messageTemplate,
-                        onValueChange = {
-                            onUpdate(
-                                assistant.copy(
-                                    messageTemplate = it
-                                )
+                        value = messageTemplateDraft.value,
+                        onValueChange = messageTemplateDraft::updateValue,
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            messageTemplateDraft.updateFocus(it.isFocused)
+                        },
+                        minLines = 5,
+                        maxLines = 5,
+                        isError = missingMessage,
+                        supportingText = {
+                            Text(
+                                text = if (missingMessage) {
+                                    stringResource(R.string.assistant_page_message_template_missing_message)
+                                } else {
+                                    " "
+                                },
+                                maxLines = 1,
                             )
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 5,
-                        maxLines = 15,
-                        isError = missingMessage,
-                        supportingText = if (missingMessage) {
-                            { Text(stringResource(R.string.assistant_page_message_template_missing_message)) }
-                        } else null,
                         textStyle = LocalTextStyle.current.copy(
                             fontSize = 12.sp,
                             fontFamily = JetbrainsMono,
@@ -560,9 +574,10 @@ private fun AssistantPromptContent(
                                 Icon(HugeIcons.Cancel01, null)
                             }
                         }
-                        OutlinedTextField(
-                            value = presetMessage.toText(),
-                            onValueChange = { text ->
+                        val presetDraft = rememberTextFieldDraft(
+                            key = assistant.id to "presetMessage-$index",
+                            externalValue = presetMessage.toText(),
+                            onCommit = { text ->
                                 onUpdate(
                                     assistant.copy(
                                         presetMessages = assistant.presetMessages.mapIndexed { i, msg ->
@@ -574,8 +589,15 @@ private fun AssistantPromptContent(
                                         }
                                     )
                                 )
+                                true
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = presetDraft.value,
+                            onValueChange = presetDraft::updateValue,
+                            modifier = Modifier.fillMaxWidth().height(150.dp).onFocusChanged {
+                                presetDraft.updateFocus(it.isFocused)
+                            },
                             maxLines = 6
                         )
                     }
@@ -707,62 +729,73 @@ private fun AssistantRegexCard(
             }
 
             if (expanded) {
-
-                OutlinedTextField(
-                    value = regex.name,
-                    onValueChange = { name ->
+                val nameDraft = rememberTextFieldDraft(
+                    key = assistant.id to "regexName-$index",
+                    externalValue = regex.name,
+                    onCommit = { name ->
                         onUpdate(
                             assistant.copy(
                                 regexes = assistant.regexes.mapIndexed { i, reg ->
-                                    if (i == index) {
-                                        reg.copy(name = name)
-                                    } else {
-                                        reg
-                                    }
+                                    if (i == index) reg.copy(name = name) else reg
                                 }
                             )
                         )
+                        true
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = nameDraft.value,
+                    onValueChange = nameDraft::updateValue,
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        nameDraft.updateFocus(it.isFocused)
+                    },
                     label = { Text(stringResource(R.string.assistant_page_regex_name)) }
                 )
 
-                OutlinedTextField(
-                    value = regex.findRegex,
-                    onValueChange = { findRegex ->
+                val findRegexDraft = rememberTextFieldDraft(
+                    key = assistant.id to "regexFind-$index",
+                    externalValue = regex.findRegex,
+                    onCommit = { findRegex ->
                         onUpdate(
                             assistant.copy(
                                 regexes = assistant.regexes.mapIndexed { i, reg ->
-                                    if (i == index) {
-                                        reg.copy(findRegex = findRegex.trim())
-                                    } else {
-                                        reg
-                                    }
+                                    if (i == index) reg.copy(findRegex = findRegex.trim()) else reg
                                 }
                             )
                         )
+                        true
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = findRegexDraft.value,
+                    onValueChange = findRegexDraft::updateValue,
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        findRegexDraft.updateFocus(it.isFocused)
+                    },
                     label = { Text(stringResource(R.string.assistant_page_regex_find_regex)) },
                     placeholder = { Text("e.g., \\b\\w+@\\w+\\.\\w+\\b") },
                 )
 
-                OutlinedTextField(
-                    value = regex.replaceString,
-                    onValueChange = { replaceString ->
+                val replaceDraft = rememberTextFieldDraft(
+                    key = assistant.id to "regexReplace-$index",
+                    externalValue = regex.replaceString,
+                    onCommit = { replaceString ->
                         onUpdate(
                             assistant.copy(
                                 regexes = assistant.regexes.mapIndexed { i, reg ->
-                                    if (i == index) {
-                                        reg.copy(replaceString = replaceString)
-                                    } else {
-                                        reg
-                                    }
+                                    if (i == index) reg.copy(replaceString = replaceString) else reg
                                 }
                             )
                         )
+                        true
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = replaceDraft.value,
+                    onValueChange = replaceDraft::updateValue,
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        replaceDraft.updateFocus(it.isFocused)
+                    },
                     label = { Text(stringResource(R.string.assistant_page_regex_replace_string)) },
                     placeholder = { Text("e.g., [EMAIL]") }
                 )

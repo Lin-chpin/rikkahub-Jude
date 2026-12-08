@@ -60,6 +60,7 @@ import me.rerere.rikkahub.data.ai.tools.ToolCatalog
 import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
 import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
 import me.rerere.rikkahub.data.ai.gemini.HistoricalImageOcr
+import me.rerere.rikkahub.data.ai.gemini.historicalImageSupplementUrl
 import me.rerere.rikkahub.data.ai.gemini.withGeminiSubscriptionCompressedSummary
 import me.rerere.rikkahub.data.ai.gemini.projectHistoricalImages
 import me.rerere.rikkahub.data.datastore.Settings
@@ -90,6 +91,12 @@ internal fun contextMessagesForGeneration(
 } else {
     messages
 }
+
+internal fun generationStepContextMessages(
+    stablePrefix: List<UIMessage>,
+    continuationBoundary: Int,
+    messages: List<UIMessage>,
+): List<UIMessage> = stablePrefix + messages.drop(continuationBoundary)
 
 @Serializable
 sealed interface GenerationChunk {
@@ -163,18 +170,24 @@ class GenerationHandler(
         val providerImpl = providerManager.getProviderByType(provider)
         val projectGeminiRelayToolHistory = shouldProjectGeminiRelayToolHistory(model, provider)
         val stepLimit = GenerationStepLimit(maxSteps, finalResponseAfterMaxSteps)
-        // Keep this snapshot stable across tool continuation steps while local OCR warms its cache.
+        val initialMessages = messages
+        val resumesPendingTools = initialMessages.lastOrNull()?.getTools()?.any { it.canResumeExecution } == true
+        val continuationBoundary = initialMessages.size - if (resumesPendingTools) 1 else 0
+        val stablePrefix = contextMessagesForGeneration(assistant, initialMessages.take(continuationBoundary))
+        val initialContextMessages = generationStepContextMessages(stablePrefix, continuationBoundary, initialMessages)
         val protectReferencedImages = requestSource != "Heartbeat"
+        val historicalImageSupplementUrl = initialContextMessages.historicalImageSupplementUrl(protectReferencedImages)
         val historicalImageOcr = if (
             conversationId != null && model.supportsVoiceCallImages() &&
             provider is ProviderSetting.Google && provider.authType == GoogleAuthType.GEMINI_SUBSCRIPTION
         ) {
-            HistoricalImageOcr.prepare(context, contextMessagesForGeneration(assistant, messages), protectReferencedImages)
+            HistoricalImageOcr.prepare(context, initialContextMessages, protectReferencedImages)
         } else {
             null
         }
+        val pendingHistoricalImages = historicalImageOcr?.pending?.toMutableList() ?: mutableListOf()
 
-        var messages: List<UIMessage> = messages
+        var messages: List<UIMessage> = initialMessages
         var startNewAssistantMessagePending = startNewAssistantMessage
         val repetitionGuard = if (assistant.streamOutput) StreamRepetitionGuard() else null
         val memoryTools = if (assistant.enableMemory) {
@@ -219,9 +232,20 @@ class GenerationHandler(
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
             if (!suppressContentLogs) Log.i(TAG, "generateInternal: build tools($assistant)")
-            val contextMessages = contextMessagesForGeneration(assistant, messages)
+            val contextMessages = generationStepContextMessages(stablePrefix, continuationBoundary, messages)
+            val continuedImageOcr = if (stepIndex > 0 && historicalImageOcr != null) {
+                val continuationMessages = contextMessages.drop(stablePrefix.size)
+                if (continuationMessages.isNotEmpty()) {
+                    HistoricalImageOcr.prepare(context, continuationMessages, protectReferencedImages)
+                } else null
+            } else null
+            continuedImageOcr?.pending?.let(pendingHistoricalImages::addAll)
             val projectedHistory = historicalImageOcr?.let {
-                contextMessages.projectHistoricalImages(it.previews, protectReferencedImages)
+                contextMessages.projectHistoricalImages(
+                    previews = it.previews + continuedImageOcr?.previews.orEmpty(),
+                    protectReferencedImages = protectReferencedImages,
+                    supplementImageUrl = historicalImageSupplementUrl,
+                )
             }
             projectedHistory?.takeIf { it.replacedImages > 0 || it.thumbnailBytes > 0 || it.omittedImages > 0 }?.let {
                 Log.i(
@@ -527,7 +551,9 @@ class GenerationHandler(
                 }) break
         }
 
-        historicalImageOcr?.let { HistoricalImageOcr.warm(context, it.pending) }
+        if (pendingHistoricalImages.isNotEmpty()) {
+            HistoricalImageOcr.warm(context, pendingHistoricalImages.distinctBy { it.url })
+        }
     }.flowOn(Dispatchers.IO)
 
     private suspend fun generateInternal(

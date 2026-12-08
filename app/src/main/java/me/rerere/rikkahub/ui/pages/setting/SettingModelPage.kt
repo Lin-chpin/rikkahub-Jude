@@ -49,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -71,6 +72,7 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.FormItem
+import me.rerere.rikkahub.ui.hooks.rememberTextFieldDraft
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
@@ -216,24 +218,25 @@ private fun DefaultTranslationModelSetting(
                         Text(stringResource(R.string.setting_model_page_translate_prompt_vars))
                     }
                 ) {
-                    OutlinedTextField(
-                        value = settings.translatePrompt,
-                        onValueChange = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    translatePrompt = it
-                                )
-                            )
+                    val draft = rememberTextFieldDraft(
+                        key = "translatePrompt",
+                        externalValue = settings.translatePrompt,
+                        onCommit = { value ->
+                            vm.updateSettings { current -> current.copy(translatePrompt = value) }
+                            true
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draft.value,
+                        onValueChange = draft::updateValue,
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            draft.updateFocus(it.isFocused)
+                        },
                     )
                     TextButton(
                         onClick = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    translatePrompt = DEFAULT_TRANSLATION_PROMPT
-                                )
-                            )
+                            draft.updateValue(DEFAULT_TRANSLATION_PROMPT)
+                            draft.commit()
                         }
                     ) {
                         Text(stringResource(R.string.setting_model_page_reset_to_default))
@@ -311,24 +314,25 @@ private fun DefaultSuggestionModelSetting(
                         Text(stringResource(R.string.setting_model_page_suggestion_prompt_vars))
                     }
                 ) {
-                    OutlinedTextField(
-                        value = settings.suggestionPrompt,
-                        onValueChange = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    suggestionPrompt = it
-                                )
-                            )
+                    val draft = rememberTextFieldDraft(
+                        key = "suggestionPrompt",
+                        externalValue = settings.suggestionPrompt,
+                        onCommit = { value ->
+                            vm.updateSettings { current -> current.copy(suggestionPrompt = value) }
+                            true
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draft.value,
+                        onValueChange = draft::updateValue,
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            draft.updateFocus(it.isFocused)
+                        },
                     )
                     TextButton(
                         onClick = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    suggestionPrompt = DEFAULT_SUGGESTION_PROMPT
-                                )
-                            )
+                            draft.updateValue(DEFAULT_SUGGESTION_PROMPT)
+                            draft.commit()
                         }
                     ) {
                         Text(stringResource(R.string.setting_model_page_reset_to_default))
@@ -403,24 +407,25 @@ private fun DefaultTitleModelSetting(
                         Text(stringResource(R.string.setting_model_page_suggestion_prompt_vars))
                     }
                 ) {
-                    OutlinedTextField(
-                        value = settings.titlePrompt,
-                        onValueChange = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    titlePrompt = it
-                                )
-                            )
+                    val draft = rememberTextFieldDraft(
+                        key = "titlePrompt",
+                        externalValue = settings.titlePrompt,
+                        onCommit = { value ->
+                            vm.updateSettings { current -> current.copy(titlePrompt = value) }
+                            true
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draft.value,
+                        onValueChange = draft::updateValue,
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            draft.updateFocus(it.isFocused)
+                        },
                     )
                     TextButton(
                         onClick = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    titlePrompt = DEFAULT_TITLE_PROMPT
-                                )
-                            )
+                            draft.updateValue(DEFAULT_TITLE_PROMPT)
+                            draft.commit()
                         }
                     ) {
                         Text(stringResource(R.string.setting_model_page_reset_to_default))
@@ -543,24 +548,25 @@ private fun DefaultOcrModelSetting(
                         Text(stringResource(R.string.setting_model_page_ocr_prompt_vars))
                     }
                 ) {
-                    OutlinedTextField(
-                        value = settings.ocrPrompt,
-                        onValueChange = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    ocrPrompt = it
-                                )
-                            )
+                    val draft = rememberTextFieldDraft(
+                        key = "ocrPrompt",
+                        externalValue = settings.ocrPrompt,
+                        onCommit = { value ->
+                            vm.updateSettings { current -> current.copy(ocrPrompt = value) }
+                            true
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draft.value,
+                        onValueChange = draft::updateValue,
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            draft.updateFocus(it.isFocused)
+                        },
                     )
                     TextButton(
                         onClick = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    ocrPrompt = DEFAULT_OCR_PROMPT
-                                )
-                            )
+                            draft.updateValue(DEFAULT_OCR_PROMPT)
+                            draft.commit()
                         }
                     ) {
                         Text(stringResource(R.string.setting_model_page_reset_to_default))
@@ -716,24 +722,25 @@ private fun DefaultCompressModelSetting(
                         Text(stringResource(R.string.setting_model_page_compress_prompt_vars))
                     }
                 ) {
-                    OutlinedTextField(
-                        value = settings.compressPrompt,
-                        onValueChange = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    compressPrompt = it
-                                )
-                            )
+                    val draft = rememberTextFieldDraft(
+                        key = "compressPrompt",
+                        externalValue = settings.compressPrompt,
+                        onCommit = { value ->
+                            vm.updateSettings { current -> current.copy(compressPrompt = value) }
+                            true
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draft.value,
+                        onValueChange = draft::updateValue,
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            draft.updateFocus(it.isFocused)
+                        },
                     )
                     TextButton(
                         onClick = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    compressPrompt = DEFAULT_COMPRESS_PROMPT
-                                )
-                            )
+                            draft.updateValue(DEFAULT_COMPRESS_PROMPT)
+                            draft.commit()
                         }
                     ) {
                         Text(stringResource(R.string.setting_model_page_reset_to_default))
@@ -855,35 +862,65 @@ private fun ImageGenerationOpenAIConfigForm(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
-                    value = config.apiKey,
-                    onValueChange = { apiKey ->
-                        vm.updateSettings(
-                            settings.copy(imageGenerationOpenAIConfig = config.copy(apiKey = apiKey))
-                        )
+                val apiKeyDraft = rememberTextFieldDraft(
+                    key = "imageGenerationApiKey",
+                    externalValue = config.apiKey,
+                    onCommit = { value ->
+                        vm.updateSettings { current ->
+                            current.copy(
+                                imageGenerationOpenAIConfig = current.imageGenerationOpenAIConfig.copy(apiKey = value)
+                            )
+                        }
+                        true
                     },
+                )
+                OutlinedTextField(
+                    value = apiKeyDraft.value,
+                    onValueChange = apiKeyDraft::updateValue,
                     label = { Text(stringResource(R.string.setting_provider_page_api_key)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        apiKeyDraft.updateFocus(it.isFocused)
+                    },
+                )
+                val baseUrlDraft = rememberTextFieldDraft(
+                    key = "imageGenerationBaseUrl",
+                    externalValue = config.baseUrl,
+                    onCommit = { value ->
+                        vm.updateSettings { current ->
+                            current.copy(
+                                imageGenerationOpenAIConfig = current.imageGenerationOpenAIConfig.copy(baseUrl = value)
+                            )
+                        }
+                        true
+                    },
                 )
                 OutlinedTextField(
-                    value = config.baseUrl,
-                    onValueChange = { baseUrl ->
-                        vm.updateSettings(
-                            settings.copy(imageGenerationOpenAIConfig = config.copy(baseUrl = baseUrl))
-                        )
-                    },
+                    value = baseUrlDraft.value,
+                    onValueChange = baseUrlDraft::updateValue,
                     label = { Text(stringResource(R.string.setting_provider_page_api_base_url)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        baseUrlDraft.updateFocus(it.isFocused)
+                    },
+                )
+                val sizeDraft = rememberTextFieldDraft(
+                    key = "imageGenerationSize",
+                    externalValue = config.size,
+                    onCommit = { value ->
+                        vm.updateSettings { current ->
+                            current.copy(
+                                imageGenerationOpenAIConfig = current.imageGenerationOpenAIConfig.copy(size = value)
+                            )
+                        }
+                        true
+                    },
                 )
                 OutlinedTextField(
-                    value = config.size,
-                    onValueChange = { size ->
-                        vm.updateSettings(
-                            settings.copy(imageGenerationOpenAIConfig = config.copy(size = size))
-                        )
-                    },
+                    value = sizeDraft.value,
+                    onValueChange = sizeDraft::updateValue,
                     label = { Text(stringResource(R.string.setting_model_page_image_generation_api_size)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        sizeDraft.updateFocus(it.isFocused)
+                    },
                     placeholder = { Text("384x384") },
                 )
             }
@@ -932,29 +969,29 @@ private fun CompressOpenAIConfigForm(
         chatCompletionsPath = config.chatCompletionsPath,
         useResponseApi = config.useResponseApi,
         onEnabledChange = { enabled ->
-            vm.updateSettings(
-                settings.copy(compressOpenAIConfig = config.copy(enabled = enabled))
-            )
+            vm.updateSettings { current ->
+                current.copy(compressOpenAIConfig = current.compressOpenAIConfig.copy(enabled = enabled))
+            }
         },
         onApiKeyChange = { apiKey ->
-            vm.updateSettings(
-                settings.copy(compressOpenAIConfig = config.copy(apiKey = apiKey))
-            )
+            vm.updateSettings { current ->
+                current.copy(compressOpenAIConfig = current.compressOpenAIConfig.copy(apiKey = apiKey))
+            }
         },
         onBaseUrlChange = { baseUrl ->
-            vm.updateSettings(
-                settings.copy(compressOpenAIConfig = config.copy(baseUrl = baseUrl))
-            )
+            vm.updateSettings { current ->
+                current.copy(compressOpenAIConfig = current.compressOpenAIConfig.copy(baseUrl = baseUrl))
+            }
         },
         onChatCompletionsPathChange = { path ->
-            vm.updateSettings(
-                settings.copy(compressOpenAIConfig = config.copy(chatCompletionsPath = path))
-            )
+            vm.updateSettings { current ->
+                current.copy(compressOpenAIConfig = current.compressOpenAIConfig.copy(chatCompletionsPath = path))
+            }
         },
         onUseResponseApiChange = { useResponseApi ->
-            vm.updateSettings(
-                settings.copy(compressOpenAIConfig = config.copy(useResponseApi = useResponseApi))
-            )
+            vm.updateSettings { current ->
+                current.copy(compressOpenAIConfig = current.compressOpenAIConfig.copy(useResponseApi = useResponseApi))
+            }
         },
     )
 }
@@ -1062,27 +1099,48 @@ private fun SeparateOpenAIConfigForm(
         }
 
         if (enabled) {
+            val apiKeyDraft = rememberTextFieldDraft(
+                key = "$title:apiKey",
+                externalValue = apiKey,
+                onCommit = { value -> onApiKeyChange(value); true },
+            )
+            val baseUrlDraft = rememberTextFieldDraft(
+                key = "$title:baseUrl",
+                externalValue = baseUrl,
+                onCommit = { value -> onBaseUrlChange(value); true },
+            )
+            val pathDraft = rememberTextFieldDraft(
+                key = "$title:chatCompletionsPath",
+                externalValue = chatCompletionsPath,
+                onCommit = { value -> onChatCompletionsPathChange(value); true },
+            )
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = onApiKeyChange,
+                    value = apiKeyDraft.value,
+                    onValueChange = apiKeyDraft::updateValue,
                     label = { Text("API Key") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        apiKeyDraft.updateFocus(it.isFocused)
+                    },
                 )
                 OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = onBaseUrlChange,
+                    value = baseUrlDraft.value,
+                    onValueChange = baseUrlDraft::updateValue,
                     label = { Text("Base URL") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        baseUrlDraft.updateFocus(it.isFocused)
+                    },
                 )
                 OutlinedTextField(
-                    value = chatCompletionsPath,
-                    onValueChange = onChatCompletionsPathChange,
+                    value = pathDraft.value,
+                    onValueChange = pathDraft::updateValue,
                     label = { Text("Chat Completions Path") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        pathDraft.updateFocus(it.isFocused)
+                    },
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),

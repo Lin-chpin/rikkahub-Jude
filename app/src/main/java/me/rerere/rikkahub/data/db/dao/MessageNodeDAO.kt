@@ -22,6 +22,9 @@ interface MessageNodeDAO {
     @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId AND id IN (:nodeIds)")
     suspend fun getNodesByIds(conversationId: String, nodeIds: List<String>): List<MessageNodeEntity>
 
+    @Query("SELECT * FROM message_node WHERE instr(messages, 'sentinel-') > 0 AND instr(messages, 'images') > 0")
+    suspend fun getLegacySentinelImageCandidates(): List<MessageNodeEntity>
+
     @Query(
         """
         SELECT n.id AS nodeId, c.id AS conversationId, c.assistant_id AS assistantId,

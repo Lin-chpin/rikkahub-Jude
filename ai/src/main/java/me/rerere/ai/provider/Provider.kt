@@ -89,8 +89,11 @@ data class ImageGenerationParams(
     @Transient val referenceImages: List<String> = emptyList(),
 )
 
-class ImageReferenceUnsupportedException(cause: Throwable? = null) : UnsupportedOperationException(
-    "当前所选生图模型或接口不支持参考图锁脸，请更换支持参考图的模型或关闭生图参考。",
+class ImageReferenceUnsupportedException(
+    cause: Throwable? = null,
+    message: String = "当前所选生图模型或接口不支持参考图锁脸，请更换支持参考图的模型或关闭生图参考。",
+) : UnsupportedOperationException(
+    message,
     cause,
 )
 

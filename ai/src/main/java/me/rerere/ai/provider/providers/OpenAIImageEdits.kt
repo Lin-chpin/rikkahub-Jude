@@ -24,10 +24,10 @@ internal fun ImageEditParams.toOpenAIEditBody(codex: Boolean, identityReferences
         put("prompt", prompt)
         put("n", numOfImages)
         put("size", aspectRatio.openAIImageSize(modelId))
-        if (identityReferences && !codex && modelId.supportsInputFidelity()) put("input_fidelity", "high")
+        if (identityReferences && modelId.supportsInputFidelity()) put("input_fidelity", "high")
     }.mergeCustomBody(customBody.filterNot { field ->
         (identityReferences && field.key in REFERENCE_MANAGED_FIELDS) ||
-            (field.key == "input_fidelity" && (codex || (identityReferences && modelId.isGptImage2())))
+            (identityReferences && field.key == "input_fidelity")
     })
 
     if (codex) {
@@ -74,7 +74,8 @@ private fun String.isGptImage2(): Boolean = substringAfterLast('/').lowercase().
 }
 
 private fun String.supportsInputFidelity(): Boolean = substringAfterLast('/').lowercase().let { modelId ->
-    modelId == "gpt-image-1.5" || modelId.startsWith("gpt-image-1.5-")
+    modelId == "gpt-image-1" ||
+        modelId == "gpt-image-1.5" || modelId.startsWith("gpt-image-1.5-")
 }
 
 private val REFERENCE_MANAGED_FIELDS = setOf("model", "prompt", "image", "image[]", "images")

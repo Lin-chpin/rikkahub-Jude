@@ -60,9 +60,9 @@ class ChatToolContinuationGroupingTest {
         assertFalse(display.single().showActions)
         assertEquals(first.id, display.single().node.id)
         assertEquals(listOf("call_a", "call_b"), display.single().node.currentMessage.getTools().map { it.toolCallId })
-        assertEquals(220, display.single().node.currentMessage.usage?.promptTokens)
+        assertEquals(120, display.single().node.currentMessage.usage?.promptTokens)
         assertEquals(45, display.single().node.currentMessage.usage?.completionTokens)
-        assertEquals(22, display.single().node.currentMessage.usage?.cachedTokens)
+        assertEquals(12, display.single().node.currentMessage.usage?.cachedTokens)
         assertEquals(false, display.single().node.currentMessage.usage?.cachedTokensReported)
         assertEquals(listOf("call_a"), first.currentMessage.getTools().map { it.toolCallId })
     }
@@ -120,9 +120,9 @@ class ChatToolContinuationGroupingTest {
         assertEquals(start, display[0].node.currentMessage.createdAt)
         assertEquals(end, display[0].node.currentMessage.finishedAt)
         assertEquals("这是结果", display[0].node.currentMessage.translation)
-        assertEquals(450, display[0].node.currentMessage.usage?.promptTokens)
+        assertEquals(200, display[0].node.currentMessage.usage?.promptTokens)
         assertEquals(75, display[0].node.currentMessage.usage?.completionTokens)
-        assertEquals(370, display[0].node.currentMessage.usage?.cachedTokens)
+        assertEquals(170, display[0].node.currentMessage.usage?.cachedTokens)
         assertEquals(true, display[0].node.currentMessage.usage?.cachedTokensReported)
         assertEquals(
             listOf("call_a", "call_b"),

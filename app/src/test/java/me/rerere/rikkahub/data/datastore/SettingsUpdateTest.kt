@@ -8,6 +8,7 @@ import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.usagetracker.UsageReminderLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
@@ -79,6 +80,21 @@ class SettingsUpdateTest {
 
         assertEquals("", result.assistants.single().systemPrompt)
         assertEquals("Renamed", result.assistants.single().name)
+    }
+
+    @Test
+    fun chatThinkingAndToolCardVisibilityIsStoredPerAssistant() {
+        val first = Assistant(id = Uuid.random(), name = "First")
+        val second = Assistant(id = Uuid.random(), name = "Second")
+        val settings = Settings(assistants = listOf(first, second))
+
+        val hidden = settings.toggleAssistantChatThinkingAndToolCards(first.id)
+        val restored = hidden.toggleAssistantChatThinkingAndToolCards(first.id)
+
+        assertTrue(hidden.assistants.first { it.id == first.id }.hideChatThinkingAndToolCards)
+        assertFalse(hidden.assistants.first { it.id == second.id }.hideChatThinkingAndToolCards)
+        assertFalse(restored.assistants.first { it.id == first.id }.hideChatThinkingAndToolCards)
+        assertEquals(settings.assistants, restored.assistants)
     }
 
     @Test

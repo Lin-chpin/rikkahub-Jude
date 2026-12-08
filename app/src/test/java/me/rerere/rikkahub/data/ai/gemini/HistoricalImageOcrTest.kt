@@ -43,11 +43,27 @@ class HistoricalImageOcrTest {
     }
 
     @Test
-    fun `an explicit request to see old images preserves every original`() {
-        val history = UIMessage(role = MessageRole.USER, parts = listOf(oldImage))
-        val messages = listOf(history, UIMessage.user("参考上一张，左边是什么？"))
-        assertTrue(historicalImageCandidates(messages).isEmpty())
-        assertSame(messages, messages.projectHistoricalImages(mapOf(oldImage.url to HistoricalImagePreview("OCR"))).messages)
+    fun `ambiguous references do not restore every original historical image`() {
+        val photo = UIMessagePart.Image("file:///recent.jpg")
+        val messages = listOf(
+            UIMessage(role = MessageRole.USER, parts = listOf(oldImage)),
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(photo)),
+            UIMessage.user("这张图真好看，就是刚才那张照片。"),
+        )
+        val candidates = historicalImageCandidates(messages)
+        val projection = messages.projectHistoricalImages(
+            mapOf(
+                oldImage.url to HistoricalImagePreview(transcript = "OCR"),
+                photo.url to HistoricalImagePreview(thumbnailBase64 = "YWJj"),
+            ),
+        )
+
+        assertEquals(2, candidates.size)
+        assertEquals(listOf(UIMessagePart.Text("OCR")), projection.messages[0].parts)
+        assertEquals(photo.copy(geminiThumbnailBase64 = "YWJj"), projection.messages[1].parts.single())
+        assertEquals(listOf(UIMessagePart.Text("这张图真好看，就是刚才那张照片。")), projection.messages.last().parts)
+        assertEquals(0, projection.supplementedImages)
+        assertSame(oldImage, messages.first().parts.single())
     }
 
     @Test
@@ -101,18 +117,81 @@ class HistoricalImageOcrTest {
     }
 
     @Test
-    fun `relative reference keeps only the last old image at its original quality`() {
+    fun `candidate limit keeps the newest historical images`() {
+        val images = List(33) { index -> UIMessagePart.Image("file:///history-$index.jpg") }
+        val messages = images.map { UIMessage(role = MessageRole.ASSISTANT, parts = listOf(it)) } +
+            UIMessage.user("放大刚才那张照片，看看细节。")
+
+        val candidates = historicalImageCandidates(messages)
+
+        assertEquals(32, candidates.size)
+        assertFalse(candidates.any { it.url == images.first().url })
+        assertTrue(candidates.any { it.url == images.last().url })
+        assertEquals(images.last().url, messages.historicalImageSupplementUrl())
+    }
+
+    @Test
+    fun `high detail reference appends one bounded recent image to the current request`() {
         val photo = UIMessagePart.Image("file:///recent.jpg")
         val history = listOf(
             UIMessage(role = MessageRole.USER, parts = listOf(oldImage)),
             UIMessage(role = MessageRole.ASSISTANT, parts = listOf(photo)),
-            UIMessage.user("上一张左边是什么？"),
+            UIMessage.user("放大刚才那张照片，看看细节。"),
         )
         val preview = HistoricalImagePreview(thumbnailBase64 = "YWJj")
         val projection = history.projectHistoricalImages(mapOf(oldImage.url to preview, photo.url to preview))
 
+        assertEquals(photo.url, history.historicalImageSupplementUrl())
+        assertTrue(historicalImageCandidates(history).first { it.url == photo.url }.needsThumbnail)
+        assertEquals(12, projection.thumbnailBytes)
+        assertEquals(photo.copy(geminiThumbnailBase64 = "YWJj"), projection.messages[1].parts.single())
+        assertEquals(
+            listOf(UIMessagePart.Text("放大刚才那张照片，看看细节。"), photo.copy(geminiThumbnailBase64 = "YWJj")),
+            projection.messages.last().parts,
+        )
+        assertEquals(1, projection.supplementedImages)
+    }
+
+    @Test
+    fun `supplemented historical images stay within the shared thumbnail budget`() {
+        val photo = UIMessagePart.Image("file:///recent.jpg")
+        val messages = listOf(
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(photo)),
+            UIMessage.user("放大刚才那张照片，看看细节。"),
+        )
+        val projection = messages.projectHistoricalImages(
+            mapOf(photo.url to HistoricalImagePreview(thumbnailBase64 = "A".repeat(HISTORICAL_IMAGE_BASE64_BUDGET))),
+        )
+
+        assertEquals(HISTORICAL_IMAGE_BASE64_BUDGET, projection.thumbnailBytes)
+        assertEquals(0, projection.supplementedImages)
+        assertTrue(projection.messages.last().parts.single() is UIMessagePart.Text)
+    }
+
+    @Test
+    fun `images nested in tool outputs are budgeted and projected`() {
+        val generated = UIMessagePart.Image("file:///generated.png")
+        val tool = UIMessagePart.Tool(
+            toolCallId = "image-call",
+            toolName = "generate_image",
+            input = "{}",
+            output = listOf(generated),
+        )
+        val messages = listOf(
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool)),
+            UIMessage.user("下一张图风格像这样吗？"),
+        )
+
+        assertEquals(
+            listOf(HistoricalImageCandidate(generated.url, useOcr = false, needsThumbnail = true)),
+            historicalImageCandidates(messages),
+        )
+        val projection = messages.projectHistoricalImages(
+            mapOf(generated.url to HistoricalImagePreview(thumbnailBase64 = "YWJj")),
+        )
+        val projectedTool = projection.messages.first().parts.single() as UIMessagePart.Tool
+        assertEquals(generated.copy(geminiThumbnailBase64 = "YWJj"), projectedTool.output.single())
         assertEquals(4, projection.thumbnailBytes)
-        assertSame(photo, projection.messages[1].parts.single())
     }
 
     @Test

@@ -90,11 +90,13 @@ internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessa
 private fun List<UIMessage>.aggregateUsage(): TokenUsage? {
     if (any { it.usage == null }) return null
     val usages = mapNotNull { it.usage }
+    val currentStepUsage = usages.last()
     return TokenUsage(
-        promptTokens = usages.sumOf { it.promptTokens },
+        promptTokens = currentStepUsage.promptTokens,
+        promptTokensReported = currentStepUsage.promptTokensReported,
         completionTokens = usages.sumOf { it.completionTokens },
-        cachedTokens = usages.sumOf { it.cachedTokens },
-        cachedTokensReported = usages.all { it.cachedTokensReported },
+        cachedTokens = currentStepUsage.cachedTokens,
+        cachedTokensReported = currentStepUsage.cachedTokensReported,
         totalTokens = usages.sumOf { usage ->
             usage.totalTokens.takeIf { it > 0 } ?: usage.promptTokens + usage.completionTokens
         },

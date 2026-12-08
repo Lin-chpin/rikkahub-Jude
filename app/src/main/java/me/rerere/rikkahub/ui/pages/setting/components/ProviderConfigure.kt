@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -54,6 +55,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.hooks.rememberTextFieldDraft
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.serialization.json.Json
@@ -277,6 +279,21 @@ private val OFFICIAL_PROVIDER_HOSTS = setOf(
     CLAUDE_OFFICIAL_HOST
 )
 
+@Composable
+private fun rememberProviderTextDraft(
+    providerId: Any,
+    field: String,
+    value: String,
+    onCommit: (String) -> Unit,
+) = rememberTextFieldDraft(
+    key = providerId to field,
+    externalValue = value,
+    onCommit = { updated ->
+        onCommit(updated)
+        true
+    },
+)
+
 internal fun ProviderSetting.OpenAI.supportsChatGPTSubscription(): Boolean {
     return baseUrl.toHttpUrlOrNull()?.host?.lowercase() in setOf(
         OPENAI_OFFICIAL_HOST,
@@ -366,15 +383,16 @@ private fun ColumnScope.ProviderConfigureOpenAI(
         )
     }
 
+    val nameDraft = rememberProviderTextDraft(provider.id, "openaiName", provider.name) {
+        onEdit(provider.copy(name = it.trim()))
+    }
     OutlinedTextField(
-        value = provider.name,
-        onValueChange = {
-            onEdit(provider.copy(name = it.trim()))
-        },
+        value = nameDraft.value,
+        onValueChange = nameDraft::updateValue,
         label = {
             Text(stringResource(id = R.string.setting_provider_page_name))
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().onFocusChanged { nameDraft.updateFocus(it.isFocused) },
     )
 
     Text(stringResource(R.string.setting_provider_page_auth_method))
@@ -410,11 +428,14 @@ private fun ColumnScope.ProviderConfigureOpenAI(
     when (selectedAuthType) {
         OpenAIAuthType.API_KEY -> {
             var openAiKeyVisible by remember { mutableStateOf(false) }
+            val apiKeyDraft = rememberProviderTextDraft(provider.id, "openaiApiKey", provider.apiKey) {
+                onEdit(provider.copy(apiKey = it.trim()))
+            }
             OutlinedTextField(
-                value = provider.apiKey,
-                onValueChange = { onEdit(provider.copy(apiKey = it.trim())) },
+                value = apiKeyDraft.value,
+                onValueChange = apiKeyDraft::updateValue,
                 label = { Text(stringResource(id = R.string.setting_provider_page_api_key)) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().onFocusChanged { apiKeyDraft.updateFocus(it.isFocused) },
                 maxLines = 3,
                 visualTransformation = if (openAiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -483,35 +504,39 @@ private fun ColumnScope.ProviderConfigureOpenAI(
         }
     }
 
+    val baseUrlDraft = rememberProviderTextDraft(provider.id, "openaiBaseUrl", provider.baseUrl) {
+        onEdit(provider.copy(baseUrl = it.trim(), apiBaseUrl = it.trim()))
+    }
     OutlinedTextField(
-        value = provider.baseUrl,
-        onValueChange = {
-            onEdit(provider.copy(baseUrl = it.trim(), apiBaseUrl = it.trim()))
-        },
+        value = baseUrlDraft.value,
+        onValueChange = baseUrlDraft::updateValue,
         label = {
             Text(stringResource(id = R.string.setting_provider_page_api_base_url))
         },
-        modifier = Modifier.fillMaxWidth(),
-        isError = provider.baseUrl.isNotBlank() && !provider.baseUrl.isValidBaseUrl(),
+        modifier = Modifier.fillMaxWidth().onFocusChanged { baseUrlDraft.updateFocus(it.isFocused) },
+        isError = baseUrlDraft.value.isNotBlank() && !baseUrlDraft.value.isValidBaseUrl(),
         enabled = selectedAuthType == OpenAIAuthType.API_KEY,
     )
 
     if (selectedAuthType == OpenAIAuthType.API_KEY) {
+        val pathField = if (provider.useResponseApi) "openaiResponsesPath" else "openaiChatPath"
+        val pathValue = if (provider.useResponseApi) provider.responsesPath else provider.chatCompletionsPath
+        val pathDraft = rememberProviderTextDraft(provider.id, pathField, pathValue) { value ->
+            onEdit(
+                if (provider.useResponseApi) {
+                    provider.copy(responsesPath = value.trim())
+                } else {
+                    provider.copy(chatCompletionsPath = value.trim())
+                }
+            )
+        }
         OutlinedTextField(
-            value = if (provider.useResponseApi) provider.responsesPath else provider.chatCompletionsPath,
-            onValueChange = {
-                onEdit(
-                    if (provider.useResponseApi) {
-                        provider.copy(responsesPath = it.trim())
-                    } else {
-                        provider.copy(chatCompletionsPath = it.trim())
-                    }
-                )
-            },
+            value = pathDraft.value,
+            onValueChange = pathDraft::updateValue,
             label = {
                 Text(stringResource(id = R.string.setting_provider_page_api_path))
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().onFocusChanged { pathDraft.updateFocus(it.isFocused) },
             enabled = !provider.builtIn
         )
     }
@@ -643,28 +668,30 @@ private fun ColumnScope.ProviderConfigureClaude(
         )
     }
 
+    val nameDraft = rememberProviderTextDraft(provider.id, "claudeName", provider.name) {
+        onEdit(provider.copy(name = it.trim()))
+    }
     OutlinedTextField(
-        value = provider.name,
-        onValueChange = {
-            onEdit(provider.copy(name = it.trim()))
-        },
+        value = nameDraft.value,
+        onValueChange = nameDraft::updateValue,
         label = {
             Text(stringResource(id = R.string.setting_provider_page_name))
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().onFocusChanged { nameDraft.updateFocus(it.isFocused) },
         maxLines = 3,
     )
 
     var claudeKeyVisible by remember { mutableStateOf(false) }
+    val apiKeyDraft = rememberProviderTextDraft(provider.id, "claudeApiKey", provider.apiKey) {
+        onEdit(provider.copy(apiKey = it.trim()))
+    }
     OutlinedTextField(
-        value = provider.apiKey,
-        onValueChange = {
-            onEdit(provider.copy(apiKey = it.trim()))
-        },
+        value = apiKeyDraft.value,
+        onValueChange = apiKeyDraft::updateValue,
         label = {
             Text(stringResource(id = R.string.setting_provider_page_api_key))
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().onFocusChanged { apiKeyDraft.updateFocus(it.isFocused) },
         maxLines = 3,
         visualTransformation = if (claudeKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
@@ -674,16 +701,17 @@ private fun ColumnScope.ProviderConfigureClaude(
         },
     )
 
+    val baseUrlDraft = rememberProviderTextDraft(provider.id, "claudeBaseUrl", provider.baseUrl) {
+        onEdit(provider.copy(baseUrl = it.trim()))
+    }
     OutlinedTextField(
-        value = provider.baseUrl,
-        onValueChange = {
-            onEdit(provider.copy(baseUrl = it.trim()))
-        },
+        value = baseUrlDraft.value,
+        onValueChange = baseUrlDraft::updateValue,
         label = {
             Text(stringResource(id = R.string.setting_provider_page_api_base_url))
         },
-        modifier = Modifier.fillMaxWidth(),
-        isError = provider.baseUrl.isNotBlank() && !provider.baseUrl.isValidBaseUrl()
+        modifier = Modifier.fillMaxWidth().onFocusChanged { baseUrlDraft.updateFocus(it.isFocused) },
+        isError = baseUrlDraft.value.isNotBlank() && !baseUrlDraft.value.isValidBaseUrl()
     )
 
     Row(
@@ -804,15 +832,16 @@ private fun ColumnScope.ProviderConfigureGoogle(
         )
     }
 
+    val nameDraft = rememberProviderTextDraft(provider.id, "googleName", provider.name) {
+        onEdit(provider.copy(name = it.trim()))
+    }
     OutlinedTextField(
-        value = provider.name,
-        onValueChange = {
-            onEdit(provider.copy(name = it.trim()))
-        },
+        value = nameDraft.value,
+        onValueChange = nameDraft::updateValue,
         label = {
             Text(stringResource(id = R.string.setting_provider_page_name))
         },
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().onFocusChanged { nameDraft.updateFocus(it.isFocused) }
     )
 
     Text(stringResource(R.string.setting_provider_page_google_authentication))
@@ -869,15 +898,16 @@ private fun ColumnScope.ProviderConfigureGoogle(
 
     if (!(provider.vertexAI && provider.useServiceAccount)) {
         var googleKeyVisible by remember { mutableStateOf(false) }
+        val apiKeyDraft = rememberProviderTextDraft(provider.id, "googleApiKey", provider.apiKey) {
+            onEdit(provider.copy(apiKey = it.trim()))
+        }
         OutlinedTextField(
-            value = provider.apiKey,
-            onValueChange = {
-                onEdit(provider.copy(apiKey = it.trim()))
-            },
+            value = apiKeyDraft.value,
+            onValueChange = apiKeyDraft::updateValue,
             label = {
                 Text(stringResource(id = R.string.setting_provider_page_api_key))
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().onFocusChanged { apiKeyDraft.updateFocus(it.isFocused) },
             maxLines = 3,
             visualTransformation = if (googleKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
@@ -889,19 +919,20 @@ private fun ColumnScope.ProviderConfigureGoogle(
     }
 
     if (!provider.vertexAI) {
+        val baseUrlDraft = rememberProviderTextDraft(provider.id, "googleBaseUrl", provider.baseUrl) {
+            onEdit(provider.copy(baseUrl = it.trim()))
+        }
         OutlinedTextField(
-            value = provider.baseUrl,
-            onValueChange = {
-                onEdit(provider.copy(baseUrl = it.trim()))
-            },
+            value = baseUrlDraft.value,
+            onValueChange = baseUrlDraft::updateValue,
             label = {
                 Text(stringResource(id = R.string.setting_provider_page_api_base_url))
             },
-            modifier = Modifier.fillMaxWidth(),
-            isError = provider.baseUrl.isNotBlank() && (
-                !provider.baseUrl.isValidBaseUrl() || !provider.baseUrl.endsWith("/v1beta")
+            modifier = Modifier.fillMaxWidth().onFocusChanged { baseUrlDraft.updateFocus(it.isFocused) },
+            isError = baseUrlDraft.value.isNotBlank() && (
+                !baseUrlDraft.value.isValidBaseUrl() || !baseUrlDraft.value.endsWith("/v1beta")
             ),
-            supportingText = if (!provider.baseUrl.endsWith("/v1beta")) {
+            supportingText = if (!baseUrlDraft.value.endsWith("/v1beta")) {
                 {
                     Text("The base URL usually ends with `/v1beta`")
                 }
@@ -930,26 +961,28 @@ private fun ColumnScope.ProviderConfigureGoogle(
             ) {
                 Text(stringResource(R.string.setting_provider_page_import_service_account_json))
             }
+            val emailDraft = rememberProviderTextDraft(provider.id, "googleServiceAccountEmail", provider.serviceAccountEmail) {
+                onEdit(provider.copy(serviceAccountEmail = it.trim()))
+            }
             OutlinedTextField(
-                value = provider.serviceAccountEmail,
-                onValueChange = {
-                    onEdit(provider.copy(serviceAccountEmail = it.trim()))
-                },
+                value = emailDraft.value,
+                onValueChange = emailDraft::updateValue,
                 label = {
                     Text(stringResource(id = R.string.setting_provider_page_service_account_email))
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().onFocusChanged { emailDraft.updateFocus(it.isFocused) }
             )
             var privateKeyVisible by remember { mutableStateOf(false) }
+            val privateKeyDraft = rememberProviderTextDraft(provider.id, "googlePrivateKey", provider.privateKey) {
+                onEdit(provider.copy(privateKey = it.trim()))
+            }
             OutlinedTextField(
-                value = provider.privateKey,
-                onValueChange = {
-                    onEdit(provider.copy(privateKey = it.trim()))
-                },
+                value = privateKeyDraft.value,
+                onValueChange = privateKeyDraft::updateValue,
                 label = {
                     Text(stringResource(id = R.string.setting_provider_page_private_key))
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().onFocusChanged { privateKeyDraft.updateFocus(it.isFocused) },
                 maxLines = 6,
                 minLines = 3,
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetbrainsMono),
@@ -960,26 +993,28 @@ private fun ColumnScope.ProviderConfigureGoogle(
                     }
                 },
             )
+            val locationDraft = rememberProviderTextDraft(provider.id, "googleLocation", provider.location) {
+                onEdit(provider.copy(location = it.trim()))
+            }
             OutlinedTextField(
-                value = provider.location,
-                onValueChange = {
-                    onEdit(provider.copy(location = it.trim()))
-                },
+                value = locationDraft.value,
+                onValueChange = locationDraft::updateValue,
                 label = {
                     // https://cloud.google.com/vertex-ai/generative-ai/docs/learn/locations#available-regions
                     Text(stringResource(id = R.string.setting_provider_page_location))
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().onFocusChanged { locationDraft.updateFocus(it.isFocused) }
             )
+            val projectIdDraft = rememberProviderTextDraft(provider.id, "googleProjectId", provider.projectId) {
+                onEdit(provider.copy(projectId = it.trim()))
+            }
             OutlinedTextField(
-                value = provider.projectId,
-                onValueChange = {
-                    onEdit(provider.copy(projectId = it.trim()))
-                },
+                value = projectIdDraft.value,
+                onValueChange = projectIdDraft::updateValue,
                 label = {
                     Text(stringResource(id = R.string.setting_provider_page_project_id))
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().onFocusChanged { projectIdDraft.updateFocus(it.isFocused) }
             )
         }
     }

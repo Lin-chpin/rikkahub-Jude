@@ -70,6 +70,8 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowDownDouble
+import me.rerere.hugeicons.stroke.ArrowUpDouble
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
@@ -492,6 +494,9 @@ private fun ChatPageContent(
                         onToggleCompressedMessages = {
                             showCompressedMessages = !showCompressedMessages
                         },
+                        onToggleThinkingAndToolCards = {
+                            vm.toggleAssistantChatThinkingAndToolCards(conversation.assistantId)
+                        },
                         onCompressedSummaryChange = { newSummary ->
                             vm.updateConversation { current ->
                                 if (newSummary.isNullOrBlank() && current.activeCompressedMessageNodeIds.isNotEmpty()) {
@@ -831,6 +836,7 @@ private fun TopBar(
     showCompressedMessages: Boolean,
     onClickMenu: () -> Unit,
     onToggleCompressedMessages: () -> Unit,
+    onToggleThinkingAndToolCards: () -> Unit,
     onCompressedSummaryChange: (String?) -> Unit,
     onSummaryEditorVisibilityChange: (Boolean) -> Unit,
     onOpenVoiceCall: () -> Unit,
@@ -848,12 +854,27 @@ private fun TopBar(
     val titleState = useEditState<String> {
         onUpdateTitle(it)
     }
+    val assistant = settings.getAssistantById(conversation.assistantId)
     val actionItems = buildList<@Composable () -> Unit> {
         add {
             IconButton(
                 onClick = onOpenVoiceCall
             ) {
                 Icon(HugeIcons.Voice, "Voice call")
+            }
+        }
+        assistant?.let { currentAssistant ->
+            val hidden = currentAssistant.hideChatThinkingAndToolCards
+            add {
+                IconButton(onClick = onToggleThinkingAndToolCards) {
+                    Icon(
+                        imageVector = if (hidden) HugeIcons.ArrowDownDouble else HugeIcons.ArrowUpDouble,
+                        contentDescription = stringResource(
+                            if (hidden) R.string.chat_show_tool_thinking_cards
+                            else R.string.chat_hide_tool_thinking_cards,
+                        ),
+                    )
+                }
             }
         }
         if (showMoments) {

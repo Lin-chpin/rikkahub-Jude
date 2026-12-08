@@ -130,7 +130,7 @@ internal object HistoricalImageOcr : KoinComponent {
                 val image = resolveAttachment(appContext, candidate.url) ?: continue
                 val identity = image.version.cacheKey
                 val storedKey = caches.keys.get(identity)
-                if (storedKey == null && !caches.mayHaveUnindexedPreviews) {
+                if (storedKey == null && !caches.mayHaveUnindexedPreviews && !candidate.needsThumbnail) {
                     missing += candidate
                     continue
                 }
@@ -140,7 +140,12 @@ internal object HistoricalImageOcr : KoinComponent {
                     caches.recognized.get(key)?.takeIf { it.expiresAt > System.currentTimeMillis() }
                 } else null
                 val needsThumbnail = candidate.needsThumbnail || ocr?.transcript.isNullOrBlank()
-                val thumbnail = if (needsThumbnail) caches.thumbnails.get(key) else null
+                val thumbnail = if (needsThumbnail) {
+                    caches.thumbnails.get(key) ?: runCatching { encodeHistoricalImageThumbnail(image.file) }
+                        .getOrNull()
+                        ?.also { caches.thumbnails.put(key, it, RESULT_CACHE_MS) }
+                } else null
+                if (storedKey == null && thumbnail != null) caches.keys.put(identity, key)
                 if (storedKey == null || (shouldRecognize && ocr == null) || (needsThumbnail && thumbnail == null)) {
                     missing += candidate
                 }

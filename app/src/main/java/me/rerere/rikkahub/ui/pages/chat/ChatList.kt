@@ -470,6 +470,7 @@ private fun ChatListNormal(
                                 node = node,
                                 model = node.currentMessage.modelId?.let(modelById::get),
                                 assistant = assistant,
+                                hideThinkingAndToolCardsInChat = assistant?.hideChatThinkingAndToolCards == true,
                                 loading = loading && displayItem.sourceNodes.any { it.id == lastMessageNodeId },
                                 allowActions = displayItem.showActions,
                                 showGenerationSpeed = displayItem.showGenerationSpeed,

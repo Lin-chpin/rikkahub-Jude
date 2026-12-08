@@ -65,6 +65,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -77,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,8 +189,8 @@ private fun ModeInjectionTab(
     var expanded by rememberSaveable { mutableStateOf(true) }
     val lazyListState = rememberLazyListState()
     val toaster = LocalToaster.current
-    val orderedInjectionsState = remember(modeInjections) { mutableStateOf(modeInjections) }
-    val orderedFoldersState = remember(folders) { mutableStateOf(folders) }
+    val orderedInjectionsState = remember(modeInjections, folders) { mutableStateOf(modeInjections) }
+    val orderedFoldersState = remember(modeInjections, folders) { mutableStateOf(folders) }
     val currentInjections by rememberUpdatedState(orderedInjectionsState.value)
     val currentFolders by rememberUpdatedState(orderedFoldersState.value)
     val currentOnUpdate = rememberUpdatedState(onUpdate)
@@ -768,6 +770,31 @@ private fun ModeInjectionEditSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    var nameDraft by remember(injection.id) { mutableStateOf(injection.name) }
+    var priorityDraft by remember(injection.id) { mutableStateOf(injection.priority.toString()) }
+    var injectDepthDraft by remember(injection.id) { mutableStateOf(injection.injectDepth.toString()) }
+    var contentDraft by remember(injection.id) { mutableStateOf(injection.content) }
+    LaunchedEffect(injection.name) { nameDraft = injection.name }
+    LaunchedEffect(injection.priority) { priorityDraft = injection.priority.toString() }
+    LaunchedEffect(injection.injectDepth) { injectDepthDraft = injection.injectDepth.toString() }
+    LaunchedEffect(injection.content) { contentDraft = injection.content }
+    val priorityValue = priorityDraft.toIntOrNull()
+    val injectDepthValue = injectDepthDraft.toIntOrNull()
+    val canConfirmDraft = priorityValue != null &&
+        (injection.position != InjectionPosition.AT_DEPTH || injectDepthValue != null)
+    val commitDrafts = {
+        if (canConfirmDraft) {
+            onEdit(
+                injection.copy(
+                    name = nameDraft,
+                    priority = requireNotNull(priorityValue),
+                    injectDepth = injectDepthValue ?: injection.injectDepth,
+                    content = contentDraft,
+                )
+            )
+            onConfirm()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -804,10 +831,12 @@ private fun ModeInjectionEditSheet(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 OutlinedTextField(
-                    value = injection.name,
-                    onValueChange = { onEdit(injection.copy(name = it)) },
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_name)) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        if (!it.isFocused && nameDraft != injection.name) onEdit(injection.copy(name = nameDraft))
+                    }
                 )
 
                 FormItem(
@@ -821,12 +850,15 @@ private fun ModeInjectionEditSheet(
                 )
 
                 OutlinedTextField(
-                    value = injection.priority.toString(),
-                    onValueChange = {
-                        it.toIntOrNull()?.let { p -> onEdit(injection.copy(priority = p)) }
-                    },
+                    value = priorityDraft,
+                    onValueChange = { priorityDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_priority_label)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        if (!it.isFocused && priorityValue != null && priorityValue != injection.priority) {
+                            onEdit(injection.copy(priority = priorityValue))
+                        }
+                    },
+                    isError = priorityValue == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
 
@@ -841,12 +873,15 @@ private fun ModeInjectionEditSheet(
 
                 AnimatedVisibility(visible = injection.position == InjectionPosition.AT_DEPTH) {
                     OutlinedTextField(
-                        value = injection.injectDepth.toString(),
-                        onValueChange = {
-                            it.toIntOrNull()?.let { d -> onEdit(injection.copy(injectDepth = d)) }
-                        },
+                        value = injectDepthDraft,
+                        onValueChange = { injectDepthDraft = it },
                         label = { Text(stringResource(R.string.prompt_page_inject_depth)) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            if (!it.isFocused && injectDepthValue != null && injectDepthValue != injection.injectDepth) {
+                                onEdit(injection.copy(injectDepth = injectDepthValue))
+                            }
+                        },
+                        isError = injectDepthValue == null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
                 }
@@ -865,12 +900,17 @@ private fun ModeInjectionEditSheet(
                 }
 
                 OutlinedTextField(
-                    value = injection.content,
-                    onValueChange = { onEdit(injection.copy(content = it)) },
+                    value = contentDraft,
+                    onValueChange = { contentDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_injection_content)) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp),
+                        .height(200.dp)
+                        .onFocusChanged {
+                            if (!it.isFocused && contentDraft != injection.content) {
+                                onEdit(injection.copy(content = contentDraft))
+                            }
+                        },
                     minLines = 5
                 )
             }
@@ -882,7 +922,7 @@ private fun ModeInjectionEditSheet(
                 TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.prompt_page_cancel))
                 }
-                TextButton(onClick = onConfirm) {
+                TextButton(onClick = commitDrafts, enabled = canConfirmDraft) {
                     Text(stringResource(R.string.prompt_page_confirm))
                 }
             }
@@ -1532,6 +1572,14 @@ private fun LorebookEditSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    var nameDraft by remember(book.id) { mutableStateOf(book.name) }
+    var descriptionDraft by remember(book.id) { mutableStateOf(book.description) }
+    LaunchedEffect(book.name) { nameDraft = book.name }
+    LaunchedEffect(book.description) { descriptionDraft = book.description }
+    val commitDrafts = {
+        onEdit(book.copy(name = nameDraft, description = descriptionDraft))
+        onConfirm()
+    }
     val entryEditState = useEditState<PromptInjection.RegexInjection> { edited ->
         val index = book.entries.indexOfFirst { it.id == edited.id }
         if (index >= 0) {
@@ -1576,17 +1624,23 @@ private fun LorebookEditSheet(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 OutlinedTextField(
-                    value = book.name,
-                    onValueChange = { onEdit(book.copy(name = it)) },
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_name)) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        if (!it.isFocused && nameDraft != book.name) onEdit(book.copy(name = nameDraft))
+                    }
                 )
 
                 OutlinedTextField(
-                    value = book.description,
-                    onValueChange = { onEdit(book.copy(description = it)) },
+                    value = descriptionDraft,
+                    onValueChange = { descriptionDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_description)) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        if (!it.isFocused && descriptionDraft != book.description) {
+                            onEdit(book.copy(description = descriptionDraft))
+                        }
+                    }
                 )
 
                 FormItem(
@@ -1634,7 +1688,7 @@ private fun LorebookEditSheet(
                 TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.prompt_page_cancel))
                 }
-                TextButton(onClick = onConfirm) {
+                TextButton(onClick = commitDrafts) {
                     Text(stringResource(R.string.prompt_page_confirm))
                 }
             }
@@ -1713,6 +1767,36 @@ private fun RegexInjectionEditDialog(
     onEdit: (PromptInjection.RegexInjection) -> Unit
 ) {
     var newKeyword by remember { mutableStateOf("") }
+    var nameDraft by remember(entry.id) { mutableStateOf(entry.name) }
+    var priorityDraft by remember(entry.id) { mutableStateOf(entry.priority.toString()) }
+    var injectDepthDraft by remember(entry.id) { mutableStateOf(entry.injectDepth.toString()) }
+    var scanDepthDraft by remember(entry.id) { mutableStateOf(entry.scanDepth.toString()) }
+    var contentDraft by remember(entry.id) { mutableStateOf(entry.content) }
+    LaunchedEffect(entry.name) { nameDraft = entry.name }
+    LaunchedEffect(entry.priority) { priorityDraft = entry.priority.toString() }
+    LaunchedEffect(entry.injectDepth) { injectDepthDraft = entry.injectDepth.toString() }
+    LaunchedEffect(entry.scanDepth) { scanDepthDraft = entry.scanDepth.toString() }
+    LaunchedEffect(entry.content) { contentDraft = entry.content }
+    val priorityValue = priorityDraft.toIntOrNull()
+    val injectDepthValue = injectDepthDraft.toIntOrNull()
+    val scanDepthValue = scanDepthDraft.toIntOrNull()
+    val canConfirmDraft = priorityValue != null && scanDepthValue != null &&
+        (entry.position != InjectionPosition.AT_DEPTH || injectDepthValue != null) &&
+        (entry.keywords.isNotEmpty() || entry.constantActive)
+    val commitDrafts = {
+        if (canConfirmDraft) {
+            onEdit(
+                entry.copy(
+                    name = nameDraft,
+                    priority = requireNotNull(priorityValue),
+                    injectDepth = injectDepthValue ?: entry.injectDepth,
+                    scanDepth = requireNotNull(scanDepthValue),
+                    content = contentDraft,
+                )
+            )
+            onConfirm()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1726,10 +1810,12 @@ private fun RegexInjectionEditDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedTextField(
-                    value = entry.name,
-                    onValueChange = { onEdit(entry.copy(name = it)) },
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_name)) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        if (!it.isFocused && nameDraft != entry.name) onEdit(entry.copy(name = nameDraft))
+                    }
                 )
 
                 FormItem(
@@ -1743,12 +1829,15 @@ private fun RegexInjectionEditDialog(
                 )
 
                 OutlinedTextField(
-                    value = entry.priority.toString(),
-                    onValueChange = {
-                        it.toIntOrNull()?.let { p -> onEdit(entry.copy(priority = p)) }
-                    },
+                    value = priorityDraft,
+                    onValueChange = { priorityDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_priority_label)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        if (!it.isFocused && priorityValue != null && priorityValue != entry.priority) {
+                            onEdit(entry.copy(priority = priorityValue))
+                        }
+                    },
+                    isError = priorityValue == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
 
@@ -1763,12 +1852,15 @@ private fun RegexInjectionEditDialog(
 
                 AnimatedVisibility(visible = entry.position == InjectionPosition.AT_DEPTH) {
                     OutlinedTextField(
-                        value = entry.injectDepth.toString(),
-                        onValueChange = {
-                            it.toIntOrNull()?.let { d -> onEdit(entry.copy(injectDepth = d)) }
-                        },
+                        value = injectDepthDraft,
+                        onValueChange = { injectDepthDraft = it },
                         label = { Text(stringResource(R.string.prompt_page_inject_depth)) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onFocusChanged {
+                            if (!it.isFocused && injectDepthValue != null && injectDepthValue != entry.injectDepth) {
+                                onEdit(entry.copy(injectDepth = injectDepthValue))
+                            }
+                        },
+                        isError = injectDepthValue == null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
                 }
@@ -1853,12 +1945,15 @@ private fun RegexInjectionEditDialog(
                 )
 
                 OutlinedTextField(
-                    value = entry.scanDepth.toString(),
-                    onValueChange = {
-                        it.toIntOrNull()?.let { d -> onEdit(entry.copy(scanDepth = d)) }
-                    },
+                    value = scanDepthDraft,
+                    onValueChange = { scanDepthDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_scan_depth)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        if (!it.isFocused && scanDepthValue != null && scanDepthValue != entry.scanDepth) {
+                            onEdit(entry.copy(scanDepth = scanDepthValue))
+                        }
+                    },
+                    isError = scanDepthValue == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
 
@@ -1876,21 +1971,25 @@ private fun RegexInjectionEditDialog(
                 }
 
                 OutlinedTextField(
-                    value = entry.content,
-                    onValueChange = { onEdit(entry.copy(content = it)) },
+                    value = contentDraft,
+                    onValueChange = { contentDraft = it },
                     label = { Text(stringResource(R.string.prompt_page_injection_content)) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp),
+                        .height(150.dp)
+                        .onFocusChanged {
+                            if (!it.isFocused && contentDraft != entry.content) {
+                                onEdit(entry.copy(content = contentDraft))
+                            }
+                        },
                     minLines = 4
                 )
             }
         },
         confirmButton = {
-            val canSave = entry.keywords.isNotEmpty() || entry.constantActive
             TextButton(
-                onClick = onConfirm,
-                enabled = canSave
+                onClick = commitDrafts,
+                enabled = canConfirmDraft
             ) {
                 Text(stringResource(R.string.prompt_page_confirm))
             }

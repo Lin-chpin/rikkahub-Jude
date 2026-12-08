@@ -7,6 +7,7 @@ internal enum class ImageReferenceSubject { USER, ASSISTANT }
 internal data class ResolvedImageReference(
     val paths: List<String>,
     val promptPrefix: String,
+    val subjects: Set<ImageReferenceSubject>,
 )
 
 internal fun resolveImageReference(
@@ -39,5 +40,12 @@ internal fun resolveImageReference(
 
         else -> return null
     }
-    return ResolvedImageReference(listOfNotNull(userPath, assistantPath), prefix)
+    return ResolvedImageReference(
+        paths = listOfNotNull(userPath, assistantPath),
+        promptPrefix = prefix,
+        subjects = buildSet {
+            if (userPath != null) add(ImageReferenceSubject.USER)
+            if (assistantPath != null) add(ImageReferenceSubject.ASSISTANT)
+        },
+    )
 }

@@ -1,0 +1,3 @@
+<resources>
+    <string name="moment_image_generation_failed">朋友圈配圖生成失敗，已取消發布：%1$s</string>
+</resources>

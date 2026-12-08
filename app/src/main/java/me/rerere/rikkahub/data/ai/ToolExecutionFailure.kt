@@ -103,6 +103,8 @@ internal fun JsonElement?.toolExecutionFailureMessage(): String? {
             "当前所选生图模型或接口不支持参考图锁脸，请更换支持参考图的模型或关闭生图参考。"
         stage == "configuration" && code == "image_reference_missing" ->
             IMAGE_REFERENCE_UNAVAILABLE
+        stage == "execution" && code == "image_generation_all_slots_failed" ->
+            "所有生图槽位都失败了，没有生成图片。"
         providerCode in setOf("invalid_api_key", "authentication_error", "unauthorized") -> "第三方服务身份验证失败。"
         providerCode in setOf("payment_issue", "payment_required", "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached") ->
             "第三方服务要求检查账户付款状态或可用额度。"

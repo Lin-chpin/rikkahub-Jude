@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import android.graphics.BitmapFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -8,9 +14,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
@@ -18,18 +22,223 @@ import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.ImageReferenceUnsupportedException
 import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.ImageGenerationExecution
+import me.rerere.rikkahub.data.ai.ImageGenerationRequestException
 import me.rerere.rikkahub.data.ai.ImageGenerationService
+import me.rerere.rikkahub.data.ai.ImageGenerationTarget
 import me.rerere.rikkahub.data.ai.ImageGenerationUnavailableException
 import me.rerere.rikkahub.data.ai.ImageReferenceSubject
 import me.rerere.rikkahub.data.ai.ImageReferenceUnavailableException
 import me.rerere.rikkahub.data.ai.resolveImageGenerationTarget
 import me.rerere.rikkahub.data.ai.ToolExecutionException
+import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import java.util.Base64
 
 internal const val IMAGE_GENERATION_TOOL_NAME = "generate_image"
+internal const val MAX_IMAGE_GENERATION_SLOTS = 4
+
+internal data class ImageGenerationSlot(
+    val prompt: String,
+    val aspectRatio: ImageAspectRatio,
+    val referenceSubjects: Set<ImageReferenceSubject>,
+)
+
+internal data class ImageGenerationSlotCallResult<T>(
+    val index: Int,
+    val value: T? = null,
+    val error: Exception? = null,
+)
+
+internal data class StoredImageGenerationSlot(
+    val index: Int,
+    val execution: ImageGenerationExecution?,
+    val image: UIMessagePart.Image?,
+    val error: Exception?,
+) {
+    val succeeded: Boolean get() = image != null
+    private val requestFailure: ImageGenerationRequestException?
+        get() = error as? ImageGenerationRequestException
+    val referenceSubjectsUsed: Set<ImageReferenceSubject>
+        get() = execution?.referenceSubjectsUsed ?: requestFailure?.referenceSubjectsUsed.orEmpty()
+    val endpoint: String
+        get() = execution?.endpoint ?: requestFailure?.endpoint ?: "not_sent"
+    val warning: String?
+        get() = execution?.warning ?: requestFailure?.warning
+    val errorCode: String?
+        get() = when {
+            error == null -> null
+            requestFailure != null -> "image_generation_request_failed"
+            execution != null -> "image_generation_image_save_failed"
+            error is ImageReferenceUnavailableException -> "image_reference_missing"
+            error is ImageReferenceUnsupportedException -> "image_reference_unsupported"
+            error is ImageGenerationUnavailableException -> "image_generation_unavailable"
+            else -> "image_generation_slot_failed"
+        }
+    val safeErrorMessage: String?
+        get() = when (errorCode) {
+            null -> null
+            "image_generation_request_failed" -> "生图请求失败。"
+            "image_generation_image_save_failed" -> "图片已生成，但保存失败。"
+            "image_reference_missing" -> "生图参考图不可用。"
+            "image_reference_unsupported" -> "所选生图模型不支持参考图。"
+            "image_generation_unavailable" -> "生图服务未配置或不可用。"
+            else -> "该槽位生成失败。"
+        }
+}
+
+internal fun StoredImageGenerationSlot.toSummaryJson(): JsonObject = buildJsonObject {
+    put("index", index + 1)
+    put("success", succeeded)
+    put("reference_subjects_used", buildJsonArray {
+        referenceSubjectsUsed.sortedBy { it.name }.forEach { add(it.name.lowercase()) }
+    })
+    put("endpoint", endpoint)
+    put("warning", warning?.let(::JsonPrimitive) ?: JsonNull)
+    put("error_code", errorCode?.let(::JsonPrimitive) ?: JsonNull)
+    put("error", safeErrorMessage?.let(::JsonPrimitive) ?: JsonNull)
+}
+
+internal fun imageGenerationToolParameters(): InputSchema.Obj {
+    val imageSlot = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("prompt", buildJsonObject {
+                put("type", "string")
+                put("description", "Describe one standalone photo only. Never describe multiple images, panels, storyboards, or a collage in one slot.")
+            })
+            put("aspect_ratio", buildJsonObject {
+                put("type", "string")
+                put("enum", buildJsonArray {
+                    add("square")
+                    add("landscape")
+                    add("portrait")
+                })
+                put("description", "Image shape: square, landscape, or portrait")
+            })
+            put("reference_subjects", buildJsonObject {
+                put("type", "array")
+                put("items", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        add("assistant")
+                        add("user")
+                    })
+                })
+                put("description", "Required. Include each person shown: assistant, user, or both. Use [] for scenes with no person.")
+            })
+        })
+        put("required", buildJsonArray {
+            add("prompt")
+            add("reference_subjects")
+        })
+    }
+    return InputSchema.Obj(
+        properties = buildJsonObject {
+            put("images", buildJsonObject {
+                put("type", "array")
+                put("minItems", 1)
+                put("maxItems", MAX_IMAGE_GENERATION_SLOTS)
+                put("items", imageSlot)
+                put("description", "One slot per independent photo. Put every requested photo in this array in the desired order.")
+            })
+        },
+        required = listOf("images"),
+    )
+}
+
+internal fun parseImageGenerationSlots(arguments: JsonObject): List<ImageGenerationSlot> {
+    if ("images" !in arguments) {
+        val prompt = arguments["prompt"]?.asString()
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+            ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
+        return listOf(
+            ImageGenerationSlot(
+                prompt = prompt,
+                aspectRatio = parseImageAspectRatio(arguments["aspect_ratio"]),
+                referenceSubjects = parseImageReferenceSubjects(arguments["reference_subjects"], prompt),
+            ),
+        )
+    }
+
+    val images = arguments["images"] as? JsonArray
+        ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
+    if (images.size !in 1..MAX_IMAGE_GENERATION_SLOTS) {
+        throw ToolExecutionException("argument_parsing", "invalid_arguments")
+    }
+    return images.map { element ->
+        val image = element as? JsonObject
+            ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
+        val prompt = image["prompt"]?.asString()
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+            ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
+        val referenceSubjects = image["reference_subjects"] as? JsonArray
+            ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
+        ImageGenerationSlot(
+            prompt = prompt,
+            aspectRatio = parseImageAspectRatio(image["aspect_ratio"]),
+            referenceSubjects = parseImageReferenceSubjects(referenceSubjects, prompt),
+        )
+    }
+}
+
+internal fun ImageGenerationSlot.toParams(target: ImageGenerationTarget): ImageGenerationParams =
+    ImageGenerationParams(
+        model = target.model,
+        prompt = prompt,
+        numOfImages = 1,
+        aspectRatio = aspectRatio,
+        customHeaders = target.model.customHeaders,
+        customBody = target.model.customBodies + target.customBody,
+    )
+
+internal suspend fun <T, R> generateImageSlotsConcurrently(
+    slots: List<T>,
+    generate: suspend (index: Int, slot: T) -> R,
+): List<ImageGenerationSlotCallResult<R>> = coroutineScope {
+    slots.mapIndexed { index, slot ->
+        async {
+            try {
+                ImageGenerationSlotCallResult(index = index, value = generate(index, slot))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                ImageGenerationSlotCallResult(index = index, error = error)
+            }
+        }
+    }.awaitAll()
+}
+
+internal fun ensureAnyImageSlotSucceeded(slots: List<StoredImageGenerationSlot>) {
+    if (slots.any(StoredImageGenerationSlot::succeeded)) return
+
+    val firstError = slots.firstNotNullOfOrNull(StoredImageGenerationSlot::error)
+    when (firstError) {
+        is ImageReferenceUnavailableException -> throw ToolExecutionException(
+            "configuration",
+            "image_reference_missing",
+            firstError,
+        )
+
+        is ImageReferenceUnsupportedException -> throw ToolExecutionException(
+            "configuration",
+            "image_reference_unsupported",
+            firstError,
+        )
+
+        is ImageGenerationUnavailableException -> throw ToolExecutionException(
+            "configuration",
+            "image_generation_unavailable",
+            firstError,
+        )
+
+        else -> throw ToolExecutionException("execution", "image_generation_all_slots_failed", firstError)
+    }
+}
 
 internal fun createImageGenerationTool(
     readSettings: suspend () -> Settings,
@@ -38,106 +247,95 @@ internal fun createImageGenerationTool(
     filesManager: FilesManager,
 ): Tool = Tool(
     name = IMAGE_GENERATION_TOOL_NAME,
-    description = "Create an image from a text prompt using the configured image-generation model.",
-    parameters = {
-        InputSchema.Obj(
-            properties = buildJsonObject {
-                put("prompt", buildJsonObject {
-                    put("type", "string")
-                    put("description", "A detailed description of the image to create")
-                })
-                put("aspect_ratio", buildJsonObject {
-                    put("type", "string")
-                    put("enum", buildJsonArray {
-                        add("square")
-                        add("landscape")
-                        add("portrait")
-                    })
-                    put("description", "Image shape: square, landscape, or portrait")
-                })
-                put("reference_subjects", buildJsonObject {
-                    put("type", "array")
-                    put("items", buildJsonObject {
-                        put("type", "string")
-                        put("enum", buildJsonArray {
-                            add("user")
-                            add("assistant")
-                        })
-                    })
-                    put("description", "Which people actually appear: user, assistant, both, or [] for neither.")
-                })
-                put("number_of_images", buildJsonObject {
-                    put("type", "integer")
-                    put("minimum", 1)
-                    put("maximum", 4)
-                    put("description", "How many image variations to create")
-                })
-            },
-            required = listOf("prompt"),
-        )
-    },
+    description = "Generate 1 to 4 independent photos in one call by filling one images slot per photo. Never combine multiple photos, panels, storyboards, or a collage in a single slot.",
+    parameters = { imageGenerationToolParameters() },
     systemPrompt = { _, _ ->
         """
-            When the user explicitly asks you to create, draw, or generate an image, call `$IMAGE_GENERATION_TOOL_NAME` with the image description. Set reference_subjects to ["user"] for the user alone, ["assistant"] for yourself alone, ["user", "assistant"] for both, and [] when neither appears. Do not call it for requests to analyze or describe an existing image. If the tool reports that image generation is unavailable or fails, tell the user clearly and do not claim an image was created.
+            When the user explicitly asks for N photos (1 to 4), call `$IMAGE_GENERATION_TOOL_NAME` once with N entries in `images`; do not split one request into multiple tool calls. Each entry must describe exactly one standalone photo. Never put multiple photos, panels, storyboards, a split screen, or a top/bottom collage into one slot. Set `reference_subjects` independently for every slot: include "assistant" and/or "user" whenever that person appears, even in a group scene or when the framing is not a selfie; use [] for a landscape, food, object, or any scene with no person. Do not call this tool to analyze or describe an existing image. If generation fails, tell the user clearly and do not claim an image was created.
         """.trimIndent()
     },
     execute = { arguments ->
         val args = arguments.asObject()
-        val prompt = args["prompt"]?.jsonPrimitive?.contentOrNull?.trim()
-            ?.takeIf(String::isNotBlank)
-            ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
-        val aspectRatio = when (args["aspect_ratio"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
-            "landscape", "16:9" -> ImageAspectRatio.LANDSCAPE
-            "portrait", "9:16" -> ImageAspectRatio.PORTRAIT
-            else -> ImageAspectRatio.SQUARE
-        }
-        val numberOfImages = args["number_of_images"]?.jsonPrimitive?.intOrNull
-            ?.coerceIn(1, 4) ?: 1
-        val subjects = when (val value = args["reference_subjects"]) {
-            null -> emptySet()
-            is JsonArray -> value.mapTo(mutableSetOf()) { subject ->
-                when ((subject as? JsonPrimitive)?.contentOrNull) {
-                    "user" -> ImageReferenceSubject.USER
-                    "assistant" -> ImageReferenceSubject.ASSISTANT
-                    else -> throw ToolExecutionException("argument_parsing", "invalid_arguments")
-                }
-            }
-            else -> throw ToolExecutionException("argument_parsing", "invalid_arguments")
-        }
+        val slots = parseImageGenerationSlots(args)
         try {
             val settings = readSettings()
             val target = resolveImageGenerationTarget(settings)
-            val result = imageGenerationService.generate(
-                target = target,
-                params = ImageGenerationParams(
-                    model = target.model,
-                    prompt = prompt,
-                    numOfImages = numberOfImages,
-                    aspectRatio = aspectRatio,
-                    customHeaders = target.model.customHeaders,
-                    customBody = target.model.customBodies + target.customBody,
-                ),
-                settings = settings,
-                assistant = assistant,
-                referenceSubjects = subjects,
-            )
-            val images = result.items.mapNotNull { item ->
-                val rawBase64 = item.data.substringAfter("base64,", item.data)
-                val bytes = runCatching { Base64.getDecoder().decode(rawBase64) }.getOrNull()
-                    ?: return@mapNotNull null
-                val mimeType = item.mimeType.takeIf(String::isNotBlank) ?: "image/png"
-                val extension = mimeType.substringAfter('/', "png")
-                    .replace("jpeg", "jpg", ignoreCase = true)
-                    .filter(Char::isLetterOrDigit)
-                    .ifBlank { "png" }
-                filesManager.createGeneratedImageFilesByByteArrays(
-                    byteArrays = listOf(bytes),
-                    displayName = "generated_image.$extension",
-                    mimeType = mimeType,
-                ).singleOrNull()?.let { uri -> UIMessagePart.Image(uri.toString()) }
+            val generatedSlots = generateImageSlotsConcurrently(slots) { _, slot ->
+                imageGenerationService.generate(
+                    target = target,
+                    params = slot.toParams(target),
+                    settings = settings,
+                    assistant = assistant,
+                    referenceSubjects = slot.referenceSubjects,
+                )
             }
-            if (images.isEmpty()) error("生图服务没有返回可用图片。")
-            listOf(UIMessagePart.Text("图片已生成。")) + images
+            val storedSlots = generatedSlots.map { generated ->
+                val execution = generated.value
+                if (execution == null) {
+                    StoredImageGenerationSlot(generated.index, null, null, generated.error)
+                } else {
+                    try {
+                        val item = execution.result.items.firstOrNull()
+                            ?: error("生图服务没有返回图片。")
+                        val rawBase64 = item.data.substringAfter("base64,", item.data)
+                        val bytes = Base64.getDecoder().decode(rawBase64)
+                        val mimeType = item.mimeType.takeIf(String::isNotBlank) ?: "image/png"
+                        val extension = mimeType.substringAfter('/', "png")
+                            .replace("jpeg", "jpg", ignoreCase = true)
+                            .filter(Char::isLetterOrDigit)
+                            .ifBlank { "png" }
+                        val uri = filesManager.createGeneratedImageFilesByByteArrays(
+                            byteArrays = listOf(bytes),
+                            displayName = "generated_image.$extension",
+                            mimeType = mimeType,
+                        ).singleOrNull() ?: error("无法保存生成的图片。")
+                        readImageDimensions(bytes)?.let { (width, height) ->
+                            ChatPhotoAspectRatioCache.record(uri.toString(), width, height)
+                        }
+                        StoredImageGenerationSlot(
+                            index = generated.index,
+                            execution = execution,
+                            image = UIMessagePart.Image(uri.toString()),
+                            error = null,
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        StoredImageGenerationSlot(generated.index, execution, null, error)
+                    }
+                }
+            }
+            ensureAnyImageSlotSucceeded(storedSlots)
+
+            val images = storedSlots.mapNotNull(StoredImageGenerationSlot::image)
+            val slotWarnings = buildList {
+                storedSlots.forEach { slot ->
+                    slot.warning?.let { add("第 ${slot.index + 1} 张：$it") }
+                    slot.error?.takeIf { !slot.succeeded }?.let {
+                        add("第 ${slot.index + 1} 张生成失败：${slot.safeErrorMessage}")
+                    }
+                }
+            }
+            val endpoints = storedSlots.map(StoredImageGenerationSlot::endpoint)
+                .filterNot { it == "not_sent" }
+                .distinct()
+            val usedSubjects = storedSlots.flatMapTo(mutableSetOf()) {
+                it.referenceSubjectsUsed
+            }
+            val resultSummary = buildJsonObject {
+                put("success", images.isNotEmpty())
+                put("slots", buildJsonArray {
+                    storedSlots.forEach { add(it.toSummaryJson()) }
+                })
+                put("reference_subjects_used", buildJsonArray {
+                    usedSubjects.sortedBy { it.name }.forEach { add(it.name.lowercase()) }
+                })
+                put("endpoint", endpoints.singleOrNull() ?: if (endpoints.isEmpty()) "not_sent" else "multiple")
+                slotWarnings.takeIf { it.isNotEmpty() }?.let { warnings ->
+                    put("warning", warnings.joinToString("\n"))
+                }
+            }
+            listOf(UIMessagePart.Text(resultSummary.toString())) + images
         } catch (error: ImageReferenceUnavailableException) {
             throw ToolExecutionException("configuration", "image_reference_missing", error)
         } catch (error: ImageReferenceUnsupportedException) {
@@ -147,9 +345,75 @@ internal fun createImageGenerationTool(
         }
     },
 )
-
 private fun JsonElement.asObject(): JsonObject = try {
     jsonObject
 } catch (_: IllegalStateException) {
     throw ToolExecutionException("argument_parsing", "invalid_arguments")
+}
+
+private fun JsonElement.asString(): String? = (this as? JsonPrimitive)
+    ?.takeIf(JsonPrimitive::isString)
+    ?.contentOrNull
+
+private fun parseImageAspectRatio(value: JsonElement?): ImageAspectRatio = when (value?.asString()) {
+    null, "square" -> ImageAspectRatio.SQUARE
+    "landscape" -> ImageAspectRatio.LANDSCAPE
+    "portrait" -> ImageAspectRatio.PORTRAIT
+    else -> throw ToolExecutionException("argument_parsing", "invalid_arguments")
+}
+
+internal fun parseImageReferenceSubjects(
+    value: JsonElement?,
+    prompt: String,
+): Set<ImageReferenceSubject> = when (value) {
+    null, JsonNull -> inferImageReferenceSubjects(prompt)
+    is JsonArray -> value.mapTo(mutableSetOf()) { subject ->
+        when ((subject as? JsonPrimitive)?.contentOrNull) {
+            "user" -> ImageReferenceSubject.USER
+            "assistant" -> ImageReferenceSubject.ASSISTANT
+            else -> throw ToolExecutionException("argument_parsing", "invalid_arguments")
+        }
+    }
+    else -> throw ToolExecutionException("argument_parsing", "invalid_arguments")
+}
+
+private fun inferImageReferenceSubjects(prompt: String): Set<ImageReferenceSubject> {
+    val normalized = prompt.lowercase()
+    val userCues = listOf(
+        "用户本人", "画我", "画出我", "我的脸", "我的照片", "我本人", "我自己", "我和你", "我们俩", "咱俩",
+    )
+    val assistantCues = listOf(
+        "助手本人", "画你", "画出你", "你的脸", "你的样子", "我和你", "我们俩", "咱俩",
+    )
+    val sharedIdentityCues = listOf("both of us", "me and you", "you and me", "us together", "we are together")
+    val userEnglishCue = Regex("\\b(me|myself)\\b|\\bmy\\s+(face|portrait|photo|likeness)\\b|\\bself[- ]portrait\\b")
+    val assistantEnglishCue = Regex(
+        "\\b(yourself)\\b|\\byour\\s+(face|portrait|likeness)\\b|\\b(?:draw|depict|paint)\\s+you\\b|\\byou\\s+(?:standing|sitting|walking|wearing|in the scene)\\b|\\bwith\\s+you\\b"
+    )
+    val userExplicitlyExcluded = Regex(
+        "\\b(?:(?:do\\s+not|don't|dont|never)\\s+(?:include|draw|show|depict|put)\\s+me|(?:keep|leave|exclude|remove)\\s+me\\s+(?:out|from))\\b|\\bwithout\\s+me\\b|\\bme\\s+out\\s+of\\b|\\bnot\\s+me\\b|(?:不要|别|不必|不用).{0,8}(?:把)?我.{0,8}(?:画|绘|放|加|带).{0,8}(?:进去|进来|上|入画)|(?:不画|别画|不要画|排除).{0,4}我"
+    ).containsMatchIn(normalized)
+    val userAppears = !userExplicitlyExcluded && (
+        userCues.any(normalized::contains) ||
+            userEnglishCue.containsMatchIn(normalized) || sharedIdentityCues.any(normalized::contains)
+        )
+    val assistantExplicitlyExcluded = Regex(
+        "\\bnot\\s+with\\s+you\\b|\\bwithout\\s+you\\b|\\b(?:(?:do\\s+not|don't|dont|never)\\s+(?:include|draw|show|depict|put)\\s+you|(?:keep|leave|exclude|remove)\\s+you\\s+(?:out|from))\\b|(?:不要|别|不必|不用|不需要).{0,8}(?:把)?你.{0,8}(?:画|绘|放|加|带).{0,8}(?:进去|进来|上|入画)|(?:不画|别画|不要画|排除).{0,4}你"
+    ).containsMatchIn(normalized)
+    val assistantAppears = !assistantExplicitlyExcluded && (
+        assistantCues.any(normalized::contains) ||
+            assistantEnglishCue.containsMatchIn(normalized) || sharedIdentityCues.any(normalized::contains)
+        )
+    return buildSet {
+        if (userAppears) add(ImageReferenceSubject.USER)
+        if (assistantAppears) add(ImageReferenceSubject.ASSISTANT)
+    }
+}
+
+private fun readImageDimensions(bytes: ByteArray): Pair<Int, Int>? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    return options.outWidth.takeIf { it > 0 }?.let { width ->
+        options.outHeight.takeIf { it > 0 }?.let { height -> width to height }
+    }
 }

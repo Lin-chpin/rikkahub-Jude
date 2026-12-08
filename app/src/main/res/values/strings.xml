@@ -1373,5 +1373,8 @@
   <string name="diagnostic_bundle_export_confirm">Export</string>
   <string name="diagnostic_bundle_export_cancel">Cancel</string>
   <string name="diagnostic_bundle_export_failed">Could not export diagnostic bundle.</string>
+  <string name="chat_photo_stack_all_photos">%1$d Photos</string>
+  <string name="chat_hide_tool_thinking_cards">Hide tool and thinking cards</string>
+  <string name="chat_show_tool_thinking_cards">Show tool and thinking cards</string>
 </resources>
 

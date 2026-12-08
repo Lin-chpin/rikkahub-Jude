@@ -14,7 +14,11 @@ private val visualReference = Regex(
 )
 
 private val latestVisualReference = Regex(
-    """上图|上一张|前一张|刚才那张|前面那张|最近那张|\b(?:previous|last)\s+(?:image|screenshot|photo|picture)\b""",
+    """这张(?:图|图片|照片)?|那张(?:图|图片|照片)?|上图|上面那张(?:图|图片|照片)?|上一张(?:图|图片|照片)?|前一张(?:图|图片|照片)?|刚才那张(?:图|图片|照片)?|前面那张(?:图|图片|照片)?|最近那张(?:图|图片|照片)?|\b(?:this|that|previous|last)\s+(?:image|screenshot|photo|picture)\b""",
+    RegexOption.IGNORE_CASE,
+)
+private val highDetailVisualReference = Regex(
+    """原图|高清|高分辨率|放大|细节|细部|看清|更清楚|读出.{0,8}(?:字|文字)|辨认|\b(?:zoom|closer|high[ -]?res(?:olution)?|details?|read.{0,12}text)\b""",
     RegexOption.IGNORE_CASE,
 )
 private val multipleVisualReferences = Regex(
@@ -29,9 +33,10 @@ internal data class HistoricalImageProjection(
     val thumbnailBytes: Int = 0,
     val replacedImages: Int = 0,
     val omittedImages: Int = 0,
+    val supplementedImages: Int = 0,
 )
 
-private data class HistoricalImagePosition(val message: Int, val part: Int)
+private data class HistoricalImagePosition(val message: Int, val part: Int, val toolOutputPart: Int? = null)
 private data class HistoricalImageSlot(
     val position: HistoricalImagePosition,
     val image: UIMessagePart.Image,
@@ -43,7 +48,8 @@ internal fun historicalImageCandidates(
     protectReferencedImages: Boolean = true,
 ): List<HistoricalImageCandidate> {
     val candidates = linkedMapOf<String, HistoricalImageCandidate>()
-    for (slot in messages.historicalImageSlots(protectReferencedImages)) {
+    val supplementUrl = messages.historicalImageSupplementUrl(protectReferencedImages)
+    for (slot in messages.historicalImageSlots().asReversed()) {
         val url = slot.image.url
         if (!url.startsWith("file://")) continue
         val previous = candidates[url]
@@ -51,7 +57,7 @@ internal fun historicalImageCandidates(
         candidates[url] = HistoricalImageCandidate(
             url,
             useOcr = slot.useOcr || previous?.useOcr == true,
-            needsThumbnail = !slot.useOcr || previous?.needsThumbnail == true,
+            needsThumbnail = !slot.useOcr || previous?.needsThumbnail == true || url == supplementUrl,
         )
     }
     return candidates.values.toList()
@@ -60,14 +66,15 @@ internal fun historicalImageCandidates(
 internal fun List<UIMessage>.projectHistoricalImages(
     previews: Map<String, HistoricalImagePreview>,
     protectReferencedImages: Boolean = true,
+    supplementImageUrl: String? = historicalImageSupplementUrl(protectReferencedImages),
 ): HistoricalImageProjection {
-    val slots = historicalImageSlots(protectReferencedImages)
+    val slots = historicalImageSlots()
     if (slots.isEmpty()) return HistoricalImageProjection(this)
     var remaining = HISTORICAL_IMAGE_BASE64_BUDGET
     var replacedImages = 0
     var omittedImages = 0
-    val replacements = mutableMapOf<Int, MutableList<UIMessagePart>>()
-    for (slot in slots) {
+    val replacements = mutableMapOf<HistoricalImagePosition, UIMessagePart>()
+    for (slot in slots.asReversed()) {
         val preview = previews[slot.image.url]
         val transcript = preview?.transcript?.takeIf { slot.useOcr && it.isNotBlank() }
         val thumbnail = preview?.thumbnailBase64?.takeIf { it.isNotEmpty() && it.length <= remaining }
@@ -85,48 +92,110 @@ internal fun List<UIMessage>.projectHistoricalImages(
                 UIMessagePart.Text(HISTORICAL_IMAGE_OMITTED, slot.image.metadata)
             }
         }
-        replacements.getOrPut(slot.position.message) { this[slot.position.message].parts.toMutableList() }[slot.position.part] = part
+        replacements[slot.position] = part
     }
-    val projected = mapIndexed { index, message ->
-        replacements[index]?.let { message.copy(parts = it) } ?: message
+    val projected = mapIndexed { messageIndex, message ->
+        val messageReplacements = replacements.filterKeys { it.message == messageIndex }
+        if (messageReplacements.isEmpty()) return@mapIndexed message
+        message.copy(
+            parts = message.parts.mapIndexed { partIndex, part ->
+                messageReplacements[HistoricalImagePosition(messageIndex, partIndex)]
+                    ?: if (part is UIMessagePart.Tool) {
+                        val output = part.output.mapIndexed { outputIndex, outputPart ->
+                            messageReplacements[HistoricalImagePosition(messageIndex, partIndex, outputIndex)] ?: outputPart
+                        }
+                        if (output == part.output) part else part.copy(output = output)
+                    } else {
+                        part
+                    }
+            },
+        )
+    }.toMutableList()
+
+    val supplement = slots.firstOrNull { it.image.url == supplementImageUrl }
+    val supplementThumbnail = supplementImageUrl?.let { previews[it]?.thumbnailBase64 }
+        ?.takeIf { it.isNotEmpty() && it.length <= remaining }
+    val boundary = lastUserRequestIndex()
+    var supplementedImages = 0
+    if (supplement != null && supplementThumbnail != null && boundary >= 0) {
+        remaining -= supplementThumbnail.length
+        projected[boundary] = projected[boundary].copy(
+            parts = projected[boundary].parts + supplement.image.copy(geminiThumbnailBase64 = supplementThumbnail),
+        )
+        supplementedImages = 1
     }
-    return HistoricalImageProjection(projected, HISTORICAL_IMAGE_BASE64_BUDGET - remaining, replacedImages, omittedImages)
+    return HistoricalImageProjection(
+        messages = projected,
+        thumbnailBytes = HISTORICAL_IMAGE_BASE64_BUDGET - remaining,
+        replacedImages = replacedImages,
+        omittedImages = omittedImages,
+        supplementedImages = supplementedImages,
+    )
 }
 
-private fun List<UIMessage>.historicalImageSlots(protectReferencedImages: Boolean): List<HistoricalImageSlot> {
-    val boundary = indexOfLast { message ->
-        message.role == MessageRole.USER && message.parts.any {
-            it is UIMessagePart.Text && it.text.isNotBlank() ||
-                it is UIMessagePart.Image || it is UIMessagePart.Audio ||
-                it is UIMessagePart.Video || it is UIMessagePart.Document
-        }
-    }
-    if (boundary <= 0) return emptyList()
-    val latest = this[boundary].parts
-    val text = latest.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
-    val referencesImage = protectReferencedImages && visualReference.containsMatchIn(text)
-    val referencesLatestOnly = referencesImage && latestVisualReference.containsMatchIn(text) && !multipleVisualReferences.containsMatchIn(text) &&
-        latest.none { it is UIMessagePart.Image }
-    // An ambiguous reference may point to any prior image in this request.
-    if (referencesImage && !referencesLatestOnly) return emptyList()
+private fun List<UIMessage>.historicalImageSlots(): List<HistoricalImageSlot> {
+    val boundary = lastUserRequestIndex()
+    if (isEmpty()) return emptyList()
+    val messageIndices = indices
     return buildList {
-        var keepLatest = referencesLatestOnly
-        for (messageIndex in boundary - 1 downTo 0) {
+        for (messageIndex in messageIndices) {
             val message = this@historicalImageSlots[messageIndex]
-            if (message.role != MessageRole.USER && message.role != MessageRole.ASSISTANT) continue
-            for (partIndex in message.parts.indices.reversed()) {
-                val image = message.parts[partIndex] as? UIMessagePart.Image ?: continue
-                if (keepLatest) {
-                    keepLatest = false
-                    continue
+            if (messageIndex == boundary && message.role == MessageRole.USER) continue
+            for (partIndex in message.parts.indices) {
+                when (val part = message.parts[partIndex]) {
+                    is UIMessagePart.Image -> addHistoricalImageSlot(messageIndex, partIndex, null, part, message.role)
+                    is UIMessagePart.Tool -> part.output.forEachIndexed { outputIndex, outputPart ->
+                        if (outputPart is UIMessagePart.Image) {
+                            addHistoricalImageSlot(messageIndex, partIndex, outputIndex, outputPart, message.role)
+                        }
+                    }
+                    else -> Unit
                 }
-                add(HistoricalImageSlot(
-                    HistoricalImagePosition(messageIndex, partIndex),
-                    image,
-                    useOcr = message.role == MessageRole.USER && image.metadata.isNullOrEmpty() && image.url.startsWith("file://"),
-                ))
             }
         }
+    }
+}
+
+private fun MutableList<HistoricalImageSlot>.addHistoricalImageSlot(
+    messageIndex: Int,
+    partIndex: Int,
+    outputIndex: Int?,
+    image: UIMessagePart.Image,
+    role: MessageRole,
+) {
+    if (role != MessageRole.USER && role != MessageRole.ASSISTANT) return
+    add(
+        HistoricalImageSlot(
+            HistoricalImagePosition(messageIndex, partIndex, outputIndex),
+            image,
+            useOcr = role == MessageRole.USER && image.metadata.isNullOrEmpty() && image.url.startsWith("file://"),
+        ),
+    )
+}
+
+internal fun List<UIMessage>.historicalImageSupplementUrl(protectReferencedImages: Boolean = true): String? {
+    if (!protectReferencedImages) return null
+    val boundary = lastUserRequestIndex()
+    if (boundary <= 0) return null
+    val request = this[boundary]
+    if (request.parts.any { it is UIMessagePart.Image }) return null
+    val text = request.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+    if (!visualReference.containsMatchIn(text) ||
+        !latestVisualReference.containsMatchIn(text) ||
+        !highDetailVisualReference.containsMatchIn(text) ||
+        multipleVisualReferences.containsMatchIn(text)
+    ) return null
+    return historicalImageSlots()
+        .asReversed()
+        .firstOrNull { it.image.url.startsWith("file://") }
+        ?.image?.url
+}
+
+private fun List<UIMessage>.lastUserRequestIndex(): Int = indexOfLast { message ->
+    message.role == MessageRole.USER && message.parts.any {
+        it is UIMessagePart.Text && it.text.isNotBlank() ||
+            it is UIMessagePart.Image || it is UIMessagePart.Audio ||
+            it is UIMessagePart.Video || it is UIMessagePart.Document
     }
 }
 

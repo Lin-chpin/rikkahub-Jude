@@ -101,7 +101,7 @@ import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 import me.rerere.rikkahub.utils.openUrl
 import org.koin.compose.koinInject
 
-private object ToolNames {
+internal object ToolNames {
     const val MEMORY = "memory_tool"
     const val SEARCH_WEB = "search_web"
     const val SCRAPE_WEB = "scrape_web"
@@ -111,6 +111,7 @@ private object ToolNames {
     const val ASK_USER = "ask_user"
     const val USE_SKILL = "use_skill"
     const val GENERATE_IMAGE = "generate_image"
+    const val POST_MOMENT = "post_moment"
 }
 
 private object MemoryActions {
@@ -144,6 +145,13 @@ private fun getToolIcon(toolName: String, action: String?) = when (toolName) {
 
 private fun JsonElement?.getStringContent(key: String): String? =
     this?.jsonObjectOrNull?.get(key)?.jsonPrimitiveOrNull?.contentOrNull
+
+internal fun imageReferenceWarningMessage(toolName: String, content: JsonElement?): String? =
+    if (toolName == ToolNames.GENERATE_IMAGE || toolName == ToolNames.POST_MOMENT) {
+        content.getStringContent("warning")
+    } else {
+        null
+    }
 
 @Composable
 fun ChainOfThoughtScope.ChatMessageToolStep(
@@ -181,6 +189,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         null
     }
     val toolFailure = content.toolExecutionFailureMessage()
+    val imageGenerationWarning = imageReferenceWarningMessage(tool.toolName, content)
     val hasImages = tool.output.any { it is UIMessagePart.Image }
     val imagesRemoved = tool.toolName == ToolNames.GENERATE_IMAGE &&
         (tool.output.singleOrNull() as? UIMessagePart.Text)?.text == IMAGE_TOOL_OUTPUT_REMOVED
@@ -229,7 +238,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         ToolNames.SCRAPE_WEB -> arguments.getStringContent("url") != null
         ToolNames.TTS -> arguments.getStringContent("text") != null || voiceReplyError != null
         else -> false
-    } || isDenied || hasImages || imagesRemoved || toolFailure != null
+    } || isDenied || hasImages || imagesRemoved || toolFailure != null || imageGenerationWarning != null
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
@@ -299,6 +308,13 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                     toolFailure?.let { failure ->
                         Text(
                             text = failure,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    imageGenerationWarning?.let { warning ->
+                        Text(
+                            text = warning,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                         )

@@ -334,14 +334,19 @@ private fun AddSkillDialog(
                 supportingText = {
                     if (nameError) Text(
                         stringResource(R.string.skills_page_name_error),
-                        color = MaterialTheme.colorScheme.error
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                    ) else if (name.isNotBlank()) Text(
+                        stringResource(R.string.skills_page_skill_name, name),
+                        maxLines = 1,
+                    ) else Text(
+                        stringResource(R.string.skills_page_paste_hint),
+                        maxLines = 1,
                     )
-                    else if (name.isNotBlank()) Text(stringResource(R.string.skills_page_skill_name, name))
-                    else Text(stringResource(R.string.skills_page_paste_hint))
                 },
                 isError = nameError,
                 minLines = 8,
-                maxLines = 14,
+                maxLines = 8,
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth(),
             )

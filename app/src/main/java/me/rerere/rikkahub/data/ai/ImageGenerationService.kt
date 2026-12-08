@@ -1,17 +1,23 @@
 package me.rerere.rikkahub.data.ai
 
+import android.graphics.BitmapFactory
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.ImageEditParams
 import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.ai.provider.ImageReferenceUnsupportedException
+import me.rerere.ai.provider.GoogleAuthType
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.ImageGenerationResult
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.ImageReferenceConfig
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.files.FilesManager
@@ -25,6 +31,50 @@ internal data class ImageGenerationTarget(
 
 class ImageGenerationUnavailableException(message: String) : IllegalStateException(message)
 
+internal data class ImageGenerationExecution(
+    val result: ImageGenerationResult,
+    val referenceSubjectsUsed: Set<ImageReferenceSubject>,
+    val endpoint: String,
+    val warning: String? = null,
+)
+
+internal class ImageGenerationRequestException(
+    val endpoint: String,
+    val referenceSubjectsUsed: Set<ImageReferenceSubject>,
+    val warning: String?,
+    cause: Throwable,
+) : IllegalStateException("Image generation request failed.", cause)
+
+internal suspend fun <T> executeImageGenerationRequest(
+    endpoint: String,
+    referenceSubjectsUsed: Set<ImageReferenceSubject>,
+    warning: String?,
+    request: suspend () -> T,
+): T = try {
+    request()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (error: Exception) {
+    throw ImageGenerationRequestException(endpoint, referenceSubjectsUsed, warning, error)
+}
+
+internal fun imageReferenceWarning(
+    requestedSubjects: Set<ImageReferenceSubject>,
+    config: ImageReferenceConfig,
+    resolvedReference: ResolvedImageReference?,
+): String? {
+    if (requestedSubjects.isEmpty()) return null
+    if (!config.enabled) return "生图参考总开关已关闭，本次未附带身份参考图。"
+
+    val usedSubjects = resolvedReference?.subjects.orEmpty()
+    val missingSubjects = requestedSubjects - usedSubjects
+    if (missingSubjects.isEmpty()) return null
+    if (usedSubjects.isEmpty()) return "当前助手未配置生图参考图，本次未启用锁脸。"
+
+    val used = usedSubjects.joinToString { it.name.lowercase() }
+    return "部分主体没有已启用的参考图；实际附带：$used。"
+}
+
 internal const val IMAGE_REFERENCE_UNAVAILABLE =
     "生图参考图已不可用，请在生图参考设置中重新选择图片。"
 
@@ -32,6 +82,8 @@ internal class ImageReferenceUnavailableException : IllegalStateException(IMAGE_
 
 internal const val IMAGE_MODEL_REQUIRED =
     "仅支持使用专门的生图模型，不支持使用聊天模型生图。请前往「设置 → 模型 → 生图模型」选择专门的生图模型或配置独立生图 API。"
+
+private const val IMAGE_GENERATION_LOG_TAG = "ImageGenerationService"
 
 internal fun resolveImageGenerationTarget(settings: Settings): ImageGenerationTarget {
     val imageApi = settings.imageGenerationOpenAIConfig
@@ -74,6 +126,21 @@ internal fun resolveImageGenerationTarget(settings: Settings): ImageGenerationTa
     return ImageGenerationTarget(providerSetting = providerSetting, model = model)
 }
 
+internal fun unsupportedImageReferenceModelName(target: ImageGenerationTarget): String? {
+    val modelId = target.model.modelId.substringAfterLast('/').lowercase()
+    val supportsReferenceImages = when (val provider = target.providerSetting) {
+        is ProviderSetting.Google -> modelId.startsWith("gemini-")
+        is ProviderSetting.OpenAI -> modelId != "dall-e-3" && !modelId.startsWith("dall-e-3-")
+        is ProviderSetting.Claude -> false
+    }
+    return target.model.displayName.takeUnless { supportsReferenceImages }
+}
+
+internal fun unsupportedImageReferenceModelName(settings: Settings): String? =
+    runCatching { resolveImageGenerationTarget(settings) }
+        .getOrNull()
+        ?.let(::unsupportedImageReferenceModelName)
+
 class ImageGenerationService(
     private val providerManager: ProviderManager,
     private val filesManager: FilesManager,
@@ -84,17 +151,48 @@ class ImageGenerationService(
         settings: Settings,
         assistant: Assistant,
         referenceSubjects: Set<ImageReferenceSubject>,
-    ): ImageGenerationResult {
+    ): ImageGenerationExecution {
         if (target.model.type != ModelType.IMAGE || params.model.type != ModelType.IMAGE) {
             throw ImageGenerationUnavailableException(IMAGE_MODEL_REQUIRED)
         }
         val reference = resolveReferences(settings, assistant, referenceSubjects)
+        val unsupportedModelName = reference?.let { unsupportedImageReferenceModelName(target) }
+        if (unsupportedModelName != null) {
+            throw ImageReferenceUnsupportedException(
+                message = "所选生图模型 $unsupportedModelName 不支持参考图锁脸，请切换到支持图生图/编辑的 GPT Image 或 Gemini 原生生图模型。",
+            )
+        }
+        val endpoint = imageGenerationEndpoint(target, hasReferences = reference != null)
+        val referenceDimensions = if (reference == null) "[]" else imageReferenceDimensionSummary(reference.paths)
+        runCatching {
+            Log.i(
+                IMAGE_GENERATION_LOG_TAG,
+                "request endpoint=$endpoint referenceCount=${reference?.paths?.size ?: 0} referenceDimensions=$referenceDimensions",
+            )
+        }
         val request = if (reference == null) params else params.copy(
             prompt = "${reference.promptPrefix}\n\n${params.prompt}",
             referenceImages = reference.paths,
         )
-        return providerManager.getProviderByType(target.providerSetting)
-            .generateImage(target.providerSetting, request)
+        val warning = imageReferenceWarning(
+            requestedSubjects = referenceSubjects,
+            config = settings.imageReferenceConfig,
+            resolvedReference = reference,
+        )
+        val result = executeImageGenerationRequest(
+            endpoint = endpoint,
+            referenceSubjectsUsed = reference?.subjects.orEmpty(),
+            warning = warning,
+        ) {
+            providerManager.getProviderByType(target.providerSetting)
+                .generateImage(target.providerSetting, request)
+        }
+        return ImageGenerationExecution(
+            result = result,
+            referenceSubjectsUsed = reference?.subjects.orEmpty(),
+            endpoint = endpoint,
+            warning = warning,
+        )
     }
 
     internal suspend fun edit(
@@ -141,5 +239,30 @@ class ImageGenerationService(
                     ?: throw ImageReferenceUnavailableException()
             })
         }
+    }
+}
+
+private fun imageGenerationEndpoint(target: ImageGenerationTarget, hasReferences: Boolean): String =
+    when (val provider = target.providerSetting) {
+        is ProviderSetting.OpenAI -> if (hasReferences) "images/edits" else "images/generations"
+        is ProviderSetting.Google -> when {
+            provider.authType == GoogleAuthType.GEMINI_SUBSCRIPTION -> "v1internal:generateContent"
+            target.model.modelId.startsWith("gemini-", ignoreCase = true) -> "generateContent"
+            else -> "predict"
+        }
+        is ProviderSetting.Claude -> "unsupported"
+    }
+
+private suspend fun imageReferenceDimensionSummary(paths: List<String>): String = withContext(Dispatchers.IO) {
+    paths.joinToString(prefix = "[", postfix = "]") { path ->
+        runCatching {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, options)
+            if (options.outWidth > 0 && options.outHeight > 0) {
+                "${options.outWidth}x${options.outHeight}"
+            } else {
+                "unknown"
+            }
+        }.getOrDefault("unknown")
     }
 }

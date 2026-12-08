@@ -17,10 +17,22 @@ internal fun projectMessageImageStack(blocks: List<MessagePartBlock>): MessageIm
                 is MessagePartBlock.ThinkingBlock -> block.steps
                     .filterIsInstance<ThinkingStep.ToolStep>()
                     .flatMap { it.tool.output.filterIsInstance<UIMessagePart.Image>() }
+                is MessagePartBlock.NoticeBlock -> emptyList()
             }
             if (firstImageBlock == -1 && blockImages.isNotEmpty()) firstImageBlock = index
             addAll(blockImages.filter { shownUrls.add(it.url) })
         }
     }
     return if (firstImageBlock >= 0) MessageImageStack(firstImageBlock, images) else null
+}
+
+internal fun projectMessageImageStackInsertionIndex(
+    blocks: List<MessagePartBlock>,
+    imageStack: MessageImageStack?,
+    hideThinkingAndToolCards: Boolean,
+): Int? {
+    val stack = imageStack ?: return null
+    if (blocks.getOrNull(stack.blockIndex) == null) return null
+    return blocks.take(stack.blockIndex + 1)
+        .sumOf { listOf(it).forChatDisplay(hideThinkingAndToolCards).size }
 }

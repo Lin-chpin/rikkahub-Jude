@@ -137,6 +137,7 @@ fun AssistantExtensionsPage(id: String) {
                                 ModeInjectionsContent(
                                     modifier = Modifier.weight(1f),
                                     modeInjections = settings.modeInjections,
+                                    folders = settings.modeInjectionFolders,
                                     selectedIds = assistant.modeInjectionIds,
                                     onToggle = { injId, checked ->
                                         val newIds = if (checked) assistant.modeInjectionIds + injId

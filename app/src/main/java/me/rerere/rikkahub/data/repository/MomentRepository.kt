@@ -101,6 +101,8 @@ class MomentRepository(
         assistantId: Uuid,
         content: String,
         contextNote: String,
+        imageUris: List<String> = emptyList(),
+        imageDescription: String = "",
         createdAt: Long = System.currentTimeMillis(),
     ): Uuid {
         val id = Uuid.random()
@@ -111,8 +113,8 @@ class MomentRepository(
                 author = MomentAuthor.ASSISTANT.value,
                 content = content.trim(),
                 contextNote = contextNote.trim(),
-                imageDescription = "",
-                images = JsonInstant.encodeToString(emptyList<String>()),
+                imageDescription = imageDescription.trim(),
+                images = JsonInstant.encodeToString(imageUris.take(1)),
                 replyDueAt = createdAt,
                 replyStatus = MomentReplyStatus.DONE.value,
                 aiLiked = false,

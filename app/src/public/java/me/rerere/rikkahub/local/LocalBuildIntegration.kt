@@ -3,6 +3,7 @@ package me.rerere.rikkahub.local
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +26,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatConfigStore
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatForegroundService
@@ -34,9 +36,11 @@ import me.rerere.rikkahub.personal.heartbeat.HeartbeatScheduler
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatSettingsActivity
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatUserActivity
 import me.rerere.rikkahub.personal.heartbeat.SentinelReadiness
+import me.rerere.rikkahub.personal.heartbeat.cleanupLegacySentinelImages
 import me.rerere.rikkahub.ui.components.ui.CardGroupScope
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.icons.HeartIcon
+import org.koin.core.context.GlobalContext
 import kotlin.uuid.Uuid
 
 /**
@@ -132,6 +136,11 @@ object LocalBuildIntegration {
         SentinelReadiness.beginRebindGrace()
         SentinelReadiness.restorePendingNotice(application)
         heartbeatScope.launch {
+            runCatching {
+                cleanupLegacySentinelImages(application, GlobalContext.get().get<AppDatabase>())
+            }.onFailure {
+                Log.e("SentinelImageCleanup", "Legacy screenshot cleanup failed; it will retry later")
+            }
             // Application can be created by a broadcast before Android allows a service start.
             HeartbeatScheduler.sync(application, recoverOverdue = false)
             SentinelReadiness.checkAllAssistantsAsync(application)
