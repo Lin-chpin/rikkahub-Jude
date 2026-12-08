@@ -47,8 +47,14 @@ class HeartbeatSentinelReplyTest {
         assertSame(failure, thrown)
         val receipt = requireNotNull(delivered)
         assertNotNull(receipt.finishedAt)
-        assertEquals(listOf(observed), receipt.parts.filterIsInstance<UIMessagePart.Tool>())
+        assertTrue(receipt.parts.filterIsInstance<UIMessagePart.Tool>().isEmpty())
         assertEquals(listOf(screenshot), receipt.parts.filterIsInstance<UIMessagePart.Image>())
+        assertEquals(
+            listOf(observed.copy(metadata = null)),
+            receipt.annotations.filterIsInstance<me.rerere.ai.ui.UIMessageAnnotation.HeartbeatToolCalls>()
+                .single().calls,
+        )
+        assertTrue(receipt.getTools().isEmpty())
         assertTrue(receipt.toText().contains("系统回执"))
         assertTrue(receipt.toText().contains("截图：成功"))
         assertTrue(receipt.toText().contains("识图：成功"))
@@ -119,39 +125,13 @@ class HeartbeatSentinelReplyTest {
             }
         }.exceptionOrNull()
         assertTrue(thrown is TimeoutCancellationException)
-        assertEquals(listOf(observed, screenshot), requireNotNull(delivered).parts.drop(1))
+        val receipt = requireNotNull(delivered)
+        assertEquals(listOf(screenshot), receipt.parts.drop(1))
+        assertEquals(
+            listOf(observed.copy(metadata = null)),
+            receipt.annotations.filterIsInstance<me.rerere.ai.ui.UIMessageAnnotation.HeartbeatToolCalls>()
+                .single().calls,
+        )
     }
 
-    @Test fun sentinelReplyEvidenceInheritsParallelTurnThoughtSignature() {
-        val leadingTimeTool = UIMessagePart.Tool(
-            toolCallId = "call_time",
-            toolName = "get_time_info",
-            input = "{}",
-            output = listOf(UIMessagePart.Text("15:26")),
-            metadata = kotlinx.serialization.json.buildJsonObject {
-                put("google_function_call_id", kotlinx.serialization.json.JsonPrimitive("call_time"))
-                put("thoughtSignature", kotlinx.serialization.json.JsonPrimitive("sig_parallel_0"))
-            },
-        )
-        val unsignedSentinel = observed.copy(
-            toolCallId = "call_sentinel",
-            metadata = kotlinx.serialization.json.buildJsonObject {
-                put("google_function_call_id", kotlinx.serialization.json.JsonPrimitive("call_sentinel"))
-            },
-        )
-        val stepMessages = listOf(
-            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(leadingTimeTool, unsignedSentinel)),
-        )
-        val evidence = sentinelReplyEvidence(stepMessages, screenshot = null)
-        val preserved = evidence.single() as UIMessagePart.Tool
-        assertEquals("sentinel_observe", preserved.toolName)
-        assertEquals(
-            kotlinx.serialization.json.JsonPrimitive("sig_parallel_0"),
-            preserved.metadata?.get("thoughtSignature"),
-        )
-        assertEquals(
-            kotlinx.serialization.json.JsonPrimitive("call_sentinel"),
-            preserved.metadata?.get("google_function_call_id"),
-        )
-    }
 }

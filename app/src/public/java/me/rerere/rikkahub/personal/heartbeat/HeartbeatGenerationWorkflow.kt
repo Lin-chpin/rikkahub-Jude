@@ -316,7 +316,7 @@ class HeartbeatGenerationWorkflow(
             }
 
             val responseMessages = generatedMessages.drop(requestMessages.size)
-            val toolCalls = heartbeatToolCalls(responseMessages)
+            val toolCalls = heartbeatToolCalls(responseMessages, includeSentinel = true)
             if (isLiveRun && generatedReply != null) {
                 val callTool = generatedReply.parts.filterIsInstance<UIMessagePart.Tool>().firstOrNull {
                     it.toolName == REQUEST_VOICE_CALL_TOOL_NAME && it.isPending
@@ -325,9 +325,7 @@ class HeartbeatGenerationWorkflow(
                     return publishIncomingCall(
                         conversationId, assistant, generatedReply, callTool, activityAtStart,
                         createIfMissing = storedConversation == null,
-                        sentinelEvidence = sentinelReplyEvidence(
-                            generatedMessages.drop(requestMessages.size), sentinelRun?.replyScreenshotPart(),
-                        ),
+                        sentinelEvidence = listOfNotNull(sentinelRun?.replyScreenshotPart()),
                         toolCalls = toolCalls,
                         onSaved = { sentinelRun?.markReplyScreenshotDelivered() },
                     )
@@ -404,7 +402,7 @@ class HeartbeatGenerationWorkflow(
             val message = requireNotNull(generatedReply).heartbeatDeliveryMessage(
                 text = generatedText,
                 voiceReply = voiceReply,
-                sentinelEvidence = sentinelReplyEvidence(responseMessages, sentinelRun?.replyScreenshotPart()),
+                sentinelEvidence = listOfNotNull(sentinelRun?.replyScreenshotPart()),
                 toolCalls = toolCalls,
             )
             val savedConversationId = appendReply(
@@ -667,7 +665,8 @@ class HeartbeatGenerationWorkflow(
             put(HEARTBEAT_VOICE_CALL_METADATA, true)
         })
         val message = reply.copy(
-            parts = reply.parts.filterNot { it is UIMessagePart.Tool } + pending + sentinelEvidence,
+            parts = reply.parts.filterNot { it is UIMessagePart.Tool } + pending +
+                sentinelEvidence.filterNot { it is UIMessagePart.Tool },
             annotations = listOfNotNull(toolCalls),
         )
         val saved = appendMessage(conversationId, assistant, message, activityAtStart, createIfMissing)

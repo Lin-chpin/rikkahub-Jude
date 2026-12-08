@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.data.ai.gemini
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
@@ -12,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 class HistoricalImageOcrTest {
     private val oldImage = UIMessagePart.Image("file:///history.jpg")
@@ -33,7 +40,13 @@ class HistoricalImageOcrTest {
         )
         val outgoing = projection.messages
 
-        assertEquals(listOf(HistoricalImageCandidate(oldImage.url, useOcr = true, needsThumbnail = true)), historicalImageCandidates(messages))
+        assertEquals(
+            listOf(
+                HistoricalImageCandidate(oldImage.url, useOcr = true, needsThumbnail = true),
+                HistoricalImageCandidate(newImage.url, useOcr = true, needsThumbnail = false),
+            ),
+            historicalImageCandidates(messages),
+        )
         assertEquals(listOf(UIMessagePart.Text("OCR"), UIMessagePart.Text("original caption")), outgoing.first().parts)
         assertSame(oldImage, history.parts.first())
         assertEquals(oldImage.copy(geminiThumbnailBase64 = "YWJj"), outgoing[1].parts.single())
@@ -101,7 +114,7 @@ class HistoricalImageOcrTest {
     }
 
     @Test
-    fun `byte budget keeps the newest thumbnails and permits exact fit`() {
+    fun `byte budget keeps the oldest thumbnails and permits exact fit`() {
         val images = List(9) { index -> UIMessagePart.Image("file:///history-${index}.jpg") }
         val messages = images.map { UIMessage(role = MessageRole.ASSISTANT, parts = listOf(it)) } +
             UIMessage(role = MessageRole.USER, parts = listOf(newImage))
@@ -111,9 +124,104 @@ class HistoricalImageOcrTest {
 
         assertEquals(800_000, projection.thumbnailBytes)
         assertEquals(1, projection.omittedImages)
-        assertTrue(projection.messages.first().parts.single() is UIMessagePart.Text)
-        assertTrue(projection.messages.subList(1, 9).all { it.parts.single() is UIMessagePart.Image })
+        assertTrue(projection.messages.subList(0, 8).all { it.parts.single() is UIMessagePart.Image })
+        assertTrue(projection.messages[8].parts.single() is UIMessagePart.Text)
         assertSame(newImage, projection.messages.last().parts.single())
+    }
+
+    @Test
+    fun `later no-OCR images and OCR completion never displace the old prefix thumbnail`() {
+        val oldImages = List(2) { index -> UIMessagePart.Image("file:///old-$index.png") }
+        val newImages = List(3) { index -> UIMessagePart.Image("file:///new-$index.png") }
+        val oldPreviews = oldImages.associate { image ->
+            image.url to HistoricalImagePreview(thumbnailBase64 = "O".repeat(HISTORICAL_IMAGE_BASE64_BUDGET / 2))
+        }
+        val newPreviews = newImages.associate { image ->
+            image.url to HistoricalImagePreview(thumbnailBase64 = "N".repeat(200_000))
+        }
+        val prefix = listOf(
+            UIMessage(role = MessageRole.USER, parts = oldImages),
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("旧回复"))),
+            UIMessage.user("继续"),
+        )
+        val baseline = prefix.projectHistoricalImages(oldPreviews)
+        val firstAddedImage = prefix + listOf(
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("新回合"))),
+            UIMessage(role = MessageRole.USER, parts = listOf(newImages[0])),
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("新回复"))),
+            UIMessage.user("继续"),
+        )
+        val firstAddedProjection = firstAddedImage.projectHistoricalImages(
+            oldPreviews + (newImages[0].url to newPreviews.getValue(newImages[0].url)),
+        )
+        val secondAddedImage = firstAddedImage + listOf(
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("新回合"))),
+            UIMessage(role = MessageRole.USER, parts = listOf(newImages[1])),
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("新回复"))),
+            UIMessage.user("继续"),
+        )
+        val secondAddedProjection = secondAddedImage.projectHistoricalImages(
+            oldPreviews + newPreviews.filterKeys {
+                it != newImages[2].url
+            },
+        )
+        val thirdAddedImage = secondAddedImage + listOf(
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("新回合"))),
+            UIMessage(role = MessageRole.USER, parts = listOf(newImages[2])),
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("新回复"))),
+            UIMessage.user("继续"),
+        )
+        val thirdAddedProjection = thirdAddedImage.projectHistoricalImages(
+            oldPreviews + newPreviews,
+        )
+        val afterOcrCompletes = thirdAddedImage.projectHistoricalImages(
+            oldPreviews + newPreviews + (newImages[2].url to HistoricalImagePreview(transcript = "新图 OCR 完成")),
+        )
+
+        assertEquals(baseline.messages, firstAddedProjection.messages.take(prefix.size))
+        assertEquals(baseline.messages, secondAddedProjection.messages.take(prefix.size))
+        assertEquals(baseline.messages, thirdAddedProjection.messages.take(prefix.size))
+        assertEquals(baseline.messages, afterOcrCompletes.messages.take(prefix.size))
+        assertTrue(thirdAddedProjection.messages[12].parts.single() is UIMessagePart.Text)
+        assertEquals(listOf(UIMessagePart.Text("新图 OCR 完成")), afterOcrCompletes.messages[12].parts)
+    }
+
+    @Test
+    fun `current boundary images are warmed without changing the current request projection`() {
+        val currentImage = UIMessagePart.Image("file:///boundary.png")
+        val generatedImage = UIMessagePart.Image("file:///generated.png")
+        val generatedTool = UIMessagePart.Tool(
+            toolCallId = "image-call",
+            toolName = "generate_image",
+            input = "{}",
+            output = listOf(generatedImage),
+        )
+        val messages = listOf(
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(generatedTool)),
+            UIMessage(role = MessageRole.USER, parts = listOf(currentImage)),
+        )
+
+        assertEquals(
+            listOf(
+                HistoricalImageCandidate(generatedImage.url, useOcr = false, needsThumbnail = true),
+                HistoricalImageCandidate(currentImage.url, useOcr = true, needsThumbnail = false),
+            ),
+            historicalImageCandidates(messages),
+        )
+        val projection = messages.projectHistoricalImages(emptyMap())
+        assertSame(messages.last(), projection.messages.last())
+        assertEquals(1, projection.omittedImages)
+
+        val repeatedImage = UIMessagePart.Image("file:///same.png")
+        assertEquals(
+            listOf(HistoricalImageCandidate(repeatedImage.url, useOcr = true, needsThumbnail = true)),
+            historicalImageCandidates(
+                listOf(
+                    UIMessage(role = MessageRole.ASSISTANT, parts = listOf(repeatedImage)),
+                    UIMessage(role = MessageRole.USER, parts = listOf(repeatedImage)),
+                ),
+            ),
+        )
     }
 
     @Test
@@ -128,6 +236,109 @@ class HistoricalImageOcrTest {
         assertFalse(candidates.any { it.url == images.first().url })
         assertTrue(candidates.any { it.url == images.last().url })
         assertEquals(images.last().url, messages.historicalImageSupplementUrl())
+    }
+
+    @Test
+    fun `warm queue retains new candidates and merges repeated URLs while busy`() {
+        val queue = HistoricalImageWarmQueue()
+        val active = HistoricalImageCandidate("file:///active.png", useOcr = false, needsThumbnail = true)
+        val waiting = HistoricalImageCandidate("file:///waiting.png", useOcr = false, needsThumbnail = true)
+        val boundary = HistoricalImageCandidate("file:///boundary.png", useOcr = true, needsThumbnail = false)
+        val generated = HistoricalImageCandidate("file:///generated.png", useOcr = false, needsThumbnail = true)
+
+        queue.enqueue(listOf(waiting, active))
+        assertEquals(active, queue.takeNext())
+        queue.enqueue(listOf(waiting.copy(useOcr = true, needsThumbnail = false), generated, boundary))
+
+        assertEquals(boundary, queue.takeNext())
+        assertEquals(generated, queue.takeNext())
+        assertEquals(waiting.copy(useOcr = true), queue.takeNext())
+        assertTrue(queue.isEmpty())
+    }
+
+    @Test
+    fun `warm coordinator waits briefly and drains candidates added while its worker is busy`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val first = HistoricalImageCandidate("file:///first.png", useOcr = false, needsThumbnail = true)
+        val second = HistoricalImageCandidate("file:///second.png", useOcr = false, needsThumbnail = true)
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val activeWorkers = AtomicInteger()
+        val maxActiveWorkers = AtomicInteger()
+        val processed = mutableListOf<String>()
+        val coordinator = HistoricalImageWarmCoordinator(
+            scope = scope,
+            dispatcher = Dispatchers.Unconfined,
+            queue = HistoricalImageWarmQueue(),
+            process = { candidate ->
+                val active = activeWorkers.incrementAndGet()
+                maxActiveWorkers.updateAndGet { maxOf(it, active) }
+                try {
+                    if (candidate.url == first.url) {
+                        firstStarted.complete(Unit)
+                        releaseFirst.await()
+                    }
+                    processed += candidate.url
+                } finally {
+                    activeWorkers.decrementAndGet()
+                }
+            },
+        )
+
+        try {
+            coordinator.enqueue(listOf(first))
+            firstStarted.await()
+            coordinator.enqueue(listOf(second))
+
+            assertFalse(coordinator.awaitRecentCache(timeoutMs = 25L))
+            releaseFirst.complete(Unit)
+
+            assertTrue(coordinator.awaitRecentCache(timeoutMs = 1_000L))
+            assertEquals(listOf(first.url, second.url), processed)
+            assertEquals(1, maxActiveWorkers.get())
+        } finally {
+            releaseFirst.complete(Unit)
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `warm coordinator restarts when a candidate arrives after the empty check`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val first = HistoricalImageCandidate("file:///drained.png", useOcr = false, needsThumbnail = true)
+        val queuedAtCompletion = HistoricalImageCandidate("file:///completion-race.png", useOcr = false, needsThumbnail = true)
+        val queueObservedEmpty = CompletableDeferred<Unit>()
+        val allowWorkerCompletion = CompletableDeferred<Unit>()
+        val emptyChecks = AtomicInteger()
+        val processed = mutableListOf<String>()
+        val coordinator = HistoricalImageWarmCoordinator(
+            scope = scope,
+            dispatcher = Dispatchers.Unconfined,
+            queue = HistoricalImageWarmQueue(),
+            process = { processed += it.url },
+            onQueueObservedEmpty = {
+                if (emptyChecks.incrementAndGet() == 1) {
+                    queueObservedEmpty.complete(Unit)
+                    allowWorkerCompletion.await()
+                }
+            },
+        )
+
+        try {
+            coordinator.enqueue(listOf(first))
+            queueObservedEmpty.await()
+            coordinator.enqueue(listOf(queuedAtCompletion))
+            assertEquals(1, emptyChecks.get())
+
+            allowWorkerCompletion.complete(Unit)
+
+            assertTrue(coordinator.awaitRecentCache(timeoutMs = 1_000L))
+            assertEquals(listOf(first.url, queuedAtCompletion.url), processed)
+            assertEquals(2, emptyChecks.get())
+        } finally {
+            allowWorkerCompletion.complete(Unit)
+            scope.cancel()
+        }
     }
 
     @Test
@@ -149,6 +360,34 @@ class HistoricalImageOcrTest {
             listOf(UIMessagePart.Text("放大刚才那张照片，看看细节。"), photo.copy(geminiThumbnailBase64 = "YWJj")),
             projection.messages.last().parts,
         )
+        assertEquals(1, projection.supplementedImages)
+    }
+
+    @Test
+    fun `supplement is appended to the latest user request before tool continuation`() {
+        val photo = UIMessagePart.Image("file:///recent-photo.jpg")
+        val request = UIMessage.user("放大刚才那张照片，看看细节。")
+        val toolContinuation = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Tool("call", "lookup", "{}", output = listOf(UIMessagePart.Text("tool output")))),
+        )
+        val messages = listOf(
+            UIMessage(role = MessageRole.USER, parts = listOf(oldImage)),
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(photo)),
+            request,
+            toolContinuation,
+        )
+        val preview = HistoricalImagePreview(thumbnailBase64 = "YWJj")
+
+        val projection = messages.projectHistoricalImages(
+            mapOf(oldImage.url to preview, photo.url to preview),
+        )
+
+        assertEquals(
+            listOf(UIMessagePart.Text("放大刚才那张照片，看看细节。"), photo.copy(geminiThumbnailBase64 = "YWJj")),
+            projection.messages[2].parts,
+        )
+        assertSame(toolContinuation, projection.messages[3])
         assertEquals(1, projection.supplementedImages)
     }
 

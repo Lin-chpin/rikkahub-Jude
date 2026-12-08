@@ -81,6 +81,8 @@ import kotlin.uuid.Uuid
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val TAG = "GenerationHandler"
+// The implementation lives in the public source set, so the shared generation layer matches its wire name.
+private const val SENTINEL_OBSERVE_TOOL_NAME = "sentinel_observe"
 
 internal fun contextMessagesForGeneration(
     assistant: Assistant,
@@ -91,6 +93,65 @@ internal fun contextMessagesForGeneration(
 } else {
     messages
 }
+
+internal fun List<UIMessage>.withoutUnavailableHeartbeatSentinelHistory(
+    availableToolNames: Set<String>,
+    requestSource: String,
+    preserveTailFromIndex: Int = size,
+): List<UIMessage> {
+    if (!requestSource.equals("Normal", ignoreCase = true) || SENTINEL_OBSERVE_TOOL_NAME in availableToolNames) {
+        return this
+    }
+
+    // Keep this request's continuation tail so the model can see corrective tool results from the current turn.
+    val splitIndex = preserveTailFromIndex.coerceIn(0, size)
+    val historicalMessages = take(splitIndex).mapNotNull { message ->
+        var removedSentinelProtocol = false
+        val parts = message.parts.mapNotNull { part ->
+            when (part) {
+                is UIMessagePart.Tool -> {
+                    if (part.toolName == SENTINEL_OBSERVE_TOOL_NAME) {
+                        removedSentinelProtocol = true
+                        null
+                    } else {
+                        val output = part.output.filterNot { it.isHeartbeatSentinelProtocol() }
+                        if (output.size != part.output.size) {
+                            removedSentinelProtocol = true
+                            part.copy(output = output)
+                        } else {
+                            part
+                        }
+                    }
+                }
+                else -> if (part.isHeartbeatSentinelProtocol()) {
+                    removedSentinelProtocol = true
+                    null
+                } else {
+                    part
+                }
+            }
+        }
+        when {
+            !removedSentinelProtocol -> message
+            parts.isEmpty() -> null
+            else -> message.copy(parts = parts)
+        }
+    }
+    return historicalMessages + drop(splitIndex)
+}
+
+private fun UIMessagePart.isHeartbeatSentinelProtocol(): Boolean = when (this) {
+    is UIMessagePart.ToolCall -> toolName == SENTINEL_OBSERVE_TOOL_NAME
+    is UIMessagePart.ToolResult -> toolName == SENTINEL_OBSERVE_TOOL_NAME
+    else -> false
+}
+
+internal fun unavailableHeartbeatSentinelMessage(requestSource: String, toolName: String): String? =
+    if (requestSource.equals("Normal", ignoreCase = true) && toolName == SENTINEL_OBSERVE_TOOL_NAME) {
+        "当前是用户主动发起的正常聊天，不是后台心跳。sentinel_observe 在此模式不可用；请直接自然回复用户，不要模仿心跳汇报或再次尝试调用该工具。"
+    } else {
+        null
+    }
 
 internal fun generationStepContextMessages(
     stablePrefix: List<UIMessage>,
@@ -264,6 +325,12 @@ class GenerationHandler(
                     execute = { error("Tool unavailable in the current voice-call state") },
                 ) else tool
             }
+            val requestContextMessages = (projectedHistory?.messages ?: contextMessages)
+                .withoutUnavailableHeartbeatSentinelHistory(
+                    availableToolNames = toolsInternal.mapTo(mutableSetOf()) { it.name },
+                    requestSource = requestSource,
+                    preserveTailFromIndex = stablePrefix.size,
+                )
 
             // Check if we have tool calls ready to continue after user interaction.
             val pendingTools = messages.lastOrNull()?.getTools()?.filter {
@@ -279,7 +346,7 @@ class GenerationHandler(
                         assistant = assistant,
                         settings = settings,
                         messages = messages,
-                        contextMessages = projectedHistory?.messages ?: contextMessages,
+                        contextMessages = requestContextMessages,
                         onUpdateMessages = {
                             timing.markOnce("output_transforms_started")
                             timing.firstText("text_before_transforms", it.lastOrNull())
@@ -321,7 +388,7 @@ class GenerationHandler(
                         conversationLorebookIds = conversationLorebookIds,
                         extraSystemPrompt = extraSystemPrompt,
                         dynamicToolPrompt = if (stepLimit.allowsDynamicToolPrompt(stepIndex)) {
-                            dynamicSession?.dynamicPrompt(contextMessages)
+                            dynamicSession?.dynamicPrompt(requestContextMessages)
                         } else {
                             null
                         },
@@ -514,8 +581,17 @@ class GenerationHandler(
                                 .take(4)
                                 .joinToString(">") { cause -> cause::class.simpleName ?: "Throwable" }
                             Log.e(TAG, "Tool failed name=${tool.toolName} stage=$failureStage causes=$causeTypes")
+                            val sentinelUnavailableMessage = if (failureStage == "resolution") {
+                                unavailableHeartbeatSentinelMessage(requestSource, tool.toolName)
+                            } else {
+                                null
+                            }
                             executedTools += tool.copy(
-                                output = listOf(UIMessagePart.Text(toolExecutionFailure(failureStage, it)))
+                                output = listOf(
+                                    UIMessagePart.Text(
+                                        sentinelUnavailableMessage ?: toolExecutionFailure(failureStage, it),
+                                    ),
+                                ),
                             )
                         }
                     }

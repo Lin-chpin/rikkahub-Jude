@@ -36,6 +36,41 @@ internal data class HistoricalImageProjection(
     val supplementedImages: Int = 0,
 )
 
+internal class HistoricalImageWarmQueue {
+    private val queued = linkedMapOf<String, HistoricalImageCandidate>()
+
+    @Synchronized
+    fun enqueue(candidates: List<HistoricalImageCandidate>) {
+        val prioritized = linkedMapOf<String, HistoricalImageCandidate>()
+        // Callers preserve message order, so reversing it keeps recent requests ahead of older work.
+        for (candidate in candidates.asReversed()) {
+            val previous = prioritized[candidate.url] ?: queued.remove(candidate.url)
+            prioritized[candidate.url] = merge(previous, candidate)
+        }
+        queued.forEach { (url, candidate) -> prioritized.putIfAbsent(url, candidate) }
+        queued.clear()
+        queued.putAll(prioritized)
+    }
+
+    @Synchronized
+    fun takeNext(): HistoricalImageCandidate? {
+        val url = queued.keys.firstOrNull() ?: return null
+        return queued.remove(url)
+    }
+
+    @Synchronized
+    fun isEmpty(): Boolean = queued.isEmpty()
+
+    private fun merge(
+        previous: HistoricalImageCandidate?,
+        incoming: HistoricalImageCandidate,
+    ): HistoricalImageCandidate = HistoricalImageCandidate(
+        url = incoming.url,
+        useOcr = previous?.useOcr == true || incoming.useOcr,
+        needsThumbnail = previous?.needsThumbnail == true || incoming.needsThumbnail,
+    )
+}
+
 private data class HistoricalImagePosition(val message: Int, val part: Int, val toolOutputPart: Int? = null)
 private data class HistoricalImageSlot(
     val position: HistoricalImagePosition,
@@ -49,7 +84,7 @@ internal fun historicalImageCandidates(
 ): List<HistoricalImageCandidate> {
     val candidates = linkedMapOf<String, HistoricalImageCandidate>()
     val supplementUrl = messages.historicalImageSupplementUrl(protectReferencedImages)
-    for (slot in messages.historicalImageSlots().asReversed()) {
+    for (slot in messages.historicalImageSlots(includeBoundaryUserImages = true).asReversed()) {
         val url = slot.image.url
         if (!url.startsWith("file://")) continue
         val previous = candidates[url]
@@ -60,7 +95,7 @@ internal fun historicalImageCandidates(
             needsThumbnail = !slot.useOcr || previous?.needsThumbnail == true || url == supplementUrl,
         )
     }
-    return candidates.values.toList()
+    return candidates.values.toList().asReversed()
 }
 
 internal fun List<UIMessage>.projectHistoricalImages(
@@ -74,7 +109,8 @@ internal fun List<UIMessage>.projectHistoricalImages(
     var replacedImages = 0
     var omittedImages = 0
     val replacements = mutableMapOf<HistoricalImagePosition, UIMessagePart>()
-    for (slot in slots.asReversed()) {
+    // Older messages keep their allocation when later images or OCR results arrive.
+    for (slot in slots) {
         val preview = previews[slot.image.url]
         val transcript = preview?.transcript?.takeIf { slot.useOcr && it.isNotBlank() }
         val thumbnail = preview?.thumbnailBase64?.takeIf { it.isNotEmpty() && it.length <= remaining }
@@ -133,14 +169,29 @@ internal fun List<UIMessage>.projectHistoricalImages(
     )
 }
 
-private fun List<UIMessage>.historicalImageSlots(): List<HistoricalImageSlot> {
+internal fun historicalImageProjectionUrls(messages: List<UIMessage>): Set<String> =
+    messages.historicalImageSlots().mapTo(mutableSetOf()) { it.image.url }
+
+private fun List<UIMessage>.historicalImageSlots(
+    includeBoundaryUserImages: Boolean = false,
+): List<HistoricalImageSlot> {
     val boundary = lastUserRequestIndex()
     if (isEmpty()) return emptyList()
     val messageIndices = indices
     return buildList {
         for (messageIndex in messageIndices) {
             val message = this@historicalImageSlots[messageIndex]
-            if (messageIndex == boundary && message.role == MessageRole.USER) continue
+            if (messageIndex == boundary && message.role == MessageRole.USER) {
+                if (includeBoundaryUserImages) {
+                    // Warm current attachments for the next turn without projecting over this request.
+                    message.parts.forEachIndexed { partIndex, part ->
+                        if (part is UIMessagePart.Image) {
+                            addHistoricalImageSlot(messageIndex, partIndex, null, part, message.role)
+                        }
+                    }
+                }
+                continue
+            }
             for (partIndex in message.parts.indices) {
                 when (val part = message.parts[partIndex]) {
                     is UIMessagePart.Image -> addHistoricalImageSlot(messageIndex, partIndex, null, part, message.role)

@@ -44,17 +44,23 @@ internal fun UIMessage.heartbeatDeliveryMessage(
     sentinelEvidence: List<UIMessagePart>,
     toolCalls: UIMessageAnnotation.HeartbeatToolCalls? = null,
 ): UIMessage = copy(
-    parts = listOf(UIMessagePart.Text(text)) + sentinelEvidence,
-    // Keep ordinary tool records out of message parts so providers do not replay the synthetic turn.
+    parts = listOf(UIMessagePart.Text(text)) + sentinelEvidence.filterNot { it is UIMessagePart.Tool },
+    // Tool cards stay local to this annotation so providers do not replay the synthetic turn.
     annotations = listOfNotNull(voiceReply?.chatVoiceReply(), toolCalls) +
         annotations.filterIsInstance<UIMessageAnnotation.StreamOutputStopped>(),
 )
 
-internal fun heartbeatToolCalls(messages: List<UIMessage>): UIMessageAnnotation.HeartbeatToolCalls? {
+internal fun heartbeatToolCalls(
+    messages: List<UIMessage>,
+    includeSentinel: Boolean = false,
+): UIMessageAnnotation.HeartbeatToolCalls? {
     val calls = messages.asSequence()
         .filter { it.role == MessageRole.ASSISTANT }
         .flatMap { it.getTools().asSequence() }
-        .filter { it.isExecuted && it.toolName !in dedicatedHeartbeatTools }
+        .filter {
+            it.isExecuted && (it.toolName !in dedicatedHeartbeatTools ||
+                (includeSentinel && it.toolName == SentinelRun.NAME))
+        }
         .mapNotNull { tool ->
             val output = tool.output.filterIsInstance<UIMessagePart.Text>().map { UIMessagePart.Text(it.text) }
             tool.copy(output = output, metadata = null).takeIf { it.isExecuted }

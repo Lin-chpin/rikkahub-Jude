@@ -13,9 +13,14 @@ import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
@@ -31,7 +36,6 @@ import org.koin.core.component.get
 import java.io.File
 import java.security.MessageDigest
 import java.util.Collections
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -44,7 +48,9 @@ internal object HistoricalImageOcr : KoinComponent {
     private const val PREVIEW_CACHE_CAPACITY = 96
     private const val RESULT_CACHE_MS = 3L * 24 * 60 * 60 * 1_000
     private const val FAILURE_CACHE_MS = 5L * 60 * 1_000
-    private val warming = AtomicBoolean()
+    private const val MAX_WARM_CACHE_WAIT_MS = 500L
+    private val warmCoordinatorLock = Any()
+    private var warmCoordinatorInstance: HistoricalImageWarmCoordinator? = null
     private val ocrExtensions = setOf("png", "jpg", "jpeg")
     private val recognizer by lazy { TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()) }
 
@@ -121,12 +127,18 @@ internal object HistoricalImageOcr : KoinComponent {
     suspend fun prepare(context: Context, messages: List<UIMessage>, protectReferencedImages: Boolean): Projection {
         val candidates = historicalImageCandidates(messages, protectReferencedImages)
         if (candidates.isEmpty()) return Projection()
+        awaitRecentWarmCache()
+        val projectableUrls = historicalImageProjectionUrls(messages)
         val appContext = context.applicationContext
         return withContext(Dispatchers.IO) {
             val caches = caches(appContext)
             val previews = mutableMapOf<String, HistoricalImagePreview>()
             val missing = mutableListOf<HistoricalImageCandidate>()
             for (candidate in candidates) {
+                if (candidate.url !in projectableUrls) {
+                    missing += candidate
+                    continue
+                }
                 val image = resolveAttachment(appContext, candidate.url) ?: continue
                 val identity = image.version.cacheKey
                 val storedKey = caches.keys.get(identity)
@@ -159,29 +171,43 @@ internal object HistoricalImageOcr : KoinComponent {
 
     fun warm(context: Context, candidates: List<HistoricalImageCandidate>) {
         if (candidates.isEmpty()) return
-        if (!warming.compareAndSet(false, true)) return
-        val appContext = context.applicationContext
-        get<AppScope>().launch(Dispatchers.IO) {
-            val caches = caches(appContext)
-            for (candidate in candidates) {
-                val image = resolveAttachment(appContext, candidate.url) ?: continue
-                val identity = image.version.cacheKey
-                val storedKey = caches.keys.get(identity)
-                val key = keyFor(appContext, candidate, image, storedKey) ?: continue
-                val storedOcr = caches.recognized.get(key)?.takeIf { it.expiresAt > System.currentTimeMillis() }
-                val ocr = storedOcr ?: if (image.shouldRecognize(candidate)) recognizeForCache(image.file) else null
-                val storedThumbnail = caches.thumbnails.get(key)
-                val thumbnail = storedThumbnail ?: if (candidate.needsThumbnail || ocr?.transcript.isNullOrBlank()) {
-                    runCatching { encodeHistoricalImageThumbnail(image.file) }.getOrNull().orEmpty()
-                } else null
-                if (resolveAttachment(appContext, candidate.url)?.version != image.version) continue
-                val now = System.currentTimeMillis()
-                if (storedOcr == null && ocr != null) caches.recognized.put(key, ocr, ocr.expiresAt - now)
-                val thumbnailTtl = if (thumbnail == "") FAILURE_CACHE_MS else RESULT_CACHE_MS
-                if (storedThumbnail == null && thumbnail != null) caches.thumbnails.put(key, thumbnail, thumbnailTtl)
-                if (storedKey == null) caches.keys.put(identity, key)
-            }
-        }.invokeOnCompletion { warming.set(false) }
+        warmCoordinator(context.applicationContext).enqueue(candidates)
+    }
+
+    private suspend fun awaitRecentWarmCache() {
+        synchronized(warmCoordinatorLock) { warmCoordinatorInstance }
+            ?.awaitRecentCache(MAX_WARM_CACHE_WAIT_MS)
+    }
+
+    private fun warmCoordinator(context: Context): HistoricalImageWarmCoordinator = synchronized(warmCoordinatorLock) {
+        warmCoordinatorInstance ?: HistoricalImageWarmCoordinator(
+            scope = get<AppScope>(),
+            dispatcher = Dispatchers.IO,
+            queue = HistoricalImageWarmQueue(),
+            process = { candidate ->
+                warmCandidate(context, candidate, caches(context))
+            },
+            onFailure = { failure -> Log.w(TAG, "warm_failed=${failure::class.simpleName}") },
+        ).also { warmCoordinatorInstance = it }
+    }
+
+    private suspend fun warmCandidate(context: Context, candidate: HistoricalImageCandidate, caches: ImageCaches) {
+        val image = resolveAttachment(context, candidate.url) ?: return
+        val identity = image.version.cacheKey
+        val storedKey = caches.keys.get(identity)
+        val key = keyFor(context, candidate, image, storedKey) ?: return
+        val storedOcr = caches.recognized.get(key)?.takeIf { it.expiresAt > System.currentTimeMillis() }
+        val ocr = storedOcr ?: if (image.shouldRecognize(candidate)) recognizeForCache(image.file) else null
+        val storedThumbnail = caches.thumbnails.get(key)
+        val thumbnail = storedThumbnail ?: if (candidate.needsThumbnail || ocr?.transcript.isNullOrBlank()) {
+            runCatching { encodeHistoricalImageThumbnail(image.file) }.getOrNull().orEmpty()
+        } else null
+        if (resolveAttachment(context, candidate.url)?.version != image.version) return
+        val now = System.currentTimeMillis()
+        if (storedOcr == null && ocr != null) caches.recognized.put(key, ocr, ocr.expiresAt - now)
+        val thumbnailTtl = if (thumbnail == "") FAILURE_CACHE_MS else RESULT_CACHE_MS
+        if (storedThumbnail == null && thumbnail != null) caches.thumbnails.put(key, thumbnail, thumbnailTtl)
+        if (storedKey == null) caches.keys.put(identity, key)
     }
 
     private fun keyFor(
@@ -290,5 +316,73 @@ internal object HistoricalImageOcr : KoinComponent {
             }
         }
         return historicalImageOcrTranscript(lines, width, height)
+    }
+}
+
+internal class HistoricalImageWarmCoordinator(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher,
+    private val queue: HistoricalImageWarmQueue,
+    private val process: suspend (HistoricalImageCandidate) -> Unit,
+    private val onFailure: (Exception) -> Unit = {},
+    // Lets a unit test interleave an enqueue after the empty check and before job completion.
+    private val onQueueObservedEmpty: suspend () -> Unit = {},
+) {
+    private val lock = Any()
+    private var worker: Job? = null
+
+    fun enqueue(candidates: List<HistoricalImageCandidate>) {
+        if (candidates.isEmpty()) return
+        synchronized(lock) {
+            queue.enqueue(candidates)
+            if (worker?.isActive != true) startWorkerLocked()
+        }
+    }
+
+    suspend fun awaitRecentCache(timeoutMs: Long): Boolean {
+        val deadlineNanos = System.nanoTime() + timeoutMs.coerceAtLeast(0L) * 1_000_000
+        while (true) {
+            val activeWorker = synchronized(lock) {
+                if (worker?.isActive != true) {
+                    worker = null
+                    if (!queue.isEmpty()) startWorkerLocked()
+                }
+                worker
+            } ?: return true
+            val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000
+            if (remainingMs <= 0) return false
+            val completed = withTimeoutOrNull(remainingMs) {
+                activeWorker.join()
+                true
+            } ?: false
+            if (!completed) return false
+        }
+    }
+
+    private fun startWorkerLocked() {
+        val job = scope.launch(dispatcher, start = CoroutineStart.LAZY) {
+            while (true) {
+                val candidate = synchronized(lock) { queue.takeNext() }
+                if (candidate == null) {
+                    onQueueObservedEmpty()
+                    break
+                }
+                try {
+                    process(candidate)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    onFailure(failure)
+                }
+            }
+        }
+        worker = job
+        job.invokeOnCompletion { failure ->
+            synchronized(lock) {
+                if (worker === job) worker = null
+                if (failure == null && !queue.isEmpty() && worker?.isActive != true) startWorkerLocked()
+            }
+        }
+        job.start()
     }
 }

@@ -69,4 +69,59 @@ class HeartbeatReplyContentTest {
         assertEquals(listOf(textPart, evidence), fallback.parts)
         assertNull(fallback.chatVoiceReply())
     }
+
+    @Test
+    fun keepsExecutedSentinelCardInAnnotationForNormalVoiceAndNoBodyReplies() {
+        val sentinel = UIMessagePart.Tool(
+            toolCallId = "sentinel-call",
+            toolName = SentinelRun.NAME,
+            input = "{}",
+            output = listOf(UIMessagePart.Text("{\"status\":\"observed\"}")),
+        )
+        val sentinelTurn = UIMessage.assistant("").copy(parts = listOf(sentinel))
+        val screenshot = UIMessagePart.Image("file:///images/heartbeat-sentinel.jpg")
+        val calls = heartbeatToolCalls(listOf(sentinelTurn), includeSentinel = true)
+
+        val normal = UIMessage.assistant("I saw the screen.").heartbeatDeliveryMessage(
+            text = "I saw the screen.",
+            voiceReply = null,
+            sentinelEvidence = listOf(sentinel, screenshot),
+            toolCalls = calls,
+        )
+        assertEquals(listOf(UIMessagePart.Text("I saw the screen."), screenshot), normal.parts)
+        assertEquals(listOf(sentinel.copy(metadata = null)), normal.annotations
+            .filterIsInstance<UIMessageAnnotation.HeartbeatToolCalls>().single().calls)
+        assertTrue(normal.getTools().isEmpty())
+
+        val voiceReply = voiceOnly.copy(annotations = listOf(UIMessageAnnotation.ChatVoiceReply(listOf(
+            ChatVoiceReplySegment(
+                ChatVoiceReplySegmentType.VOICE,
+                spokenText,
+                listOf(ChatVoiceAudioSegment(spokenText, "file:///upload/heartbeat.mp3", "MP3", 24_000)),
+            ),
+        ))))
+        val voice = voiceOnly.heartbeatDeliveryMessage(
+            text = spokenText,
+            voiceReply = voiceReply,
+            sentinelEvidence = listOf(sentinel, screenshot),
+            toolCalls = calls,
+        )
+        assertEquals(listOf(UIMessagePart.Text(spokenText), screenshot), voice.parts)
+        assertEquals(sentinel.toolCallId, voice.annotations
+            .filterIsInstance<UIMessageAnnotation.HeartbeatToolCalls>().single().calls.single().toolCallId)
+        assertNotNull(voice.chatVoiceReply())
+
+        val noBodyText = sentinelNoBodyReceipt(explicitPass = false, finalResponseRequestedTool = true)
+        val noBody = sentinelTurn.heartbeatDeliveryMessage(
+            text = noBodyText,
+            voiceReply = null,
+            sentinelEvidence = listOf(sentinel, screenshot),
+            toolCalls = calls,
+        )
+        assertEquals(noBodyText, noBody.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+        assertEquals(listOf(screenshot), noBody.parts.filterIsInstance<UIMessagePart.Image>())
+        assertEquals(sentinel.toolCallId, noBody.annotations
+            .filterIsInstance<UIMessageAnnotation.HeartbeatToolCalls>().single().calls.single().toolCallId)
+        assertTrue(noBody.getTools().isEmpty())
+    }
 }

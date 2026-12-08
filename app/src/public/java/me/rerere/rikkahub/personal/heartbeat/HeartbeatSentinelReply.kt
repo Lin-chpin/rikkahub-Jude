@@ -6,10 +6,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -50,52 +47,16 @@ internal suspend fun preserveSentinelReplyOnFailure(
     throw error
 }
 
-internal fun sentinelReplyEvidence(
-    messages: List<UIMessage>,
-    screenshot: UIMessagePart.Image?,
-): List<UIMessagePart> = buildList {
-    messages.asSequence()
-        .filter { it.role == MessageRole.ASSISTANT }
-        .forEach { message ->
-            val turnSignature = message.turnThoughtSignature()
-            message.parts.asSequence()
-                .filterIsInstance<UIMessagePart.Tool>()
-                .filter { it.toolName == SentinelRun.NAME && it.isExecuted }
-                .forEach { tool ->
-                    add(tool.withTurnThoughtSignature(turnSignature))
-                }
-        }
-    screenshot?.let { add(it) }
-}
-
-private fun UIMessage.turnThoughtSignature(): JsonElement? =
-    parts.asSequence()
-        .filterIsInstance<UIMessagePart.Tool>()
-        .mapNotNull { it.metadata?.get("thoughtSignature")?.takeUnless { sig -> sig is JsonNull } }
-        .firstOrNull()
-        ?: parts.asSequence()
-            .mapNotNull { it.metadata?.get("thoughtSignature")?.takeUnless { sig -> sig is JsonNull } }
-            .firstOrNull()
-
-private fun UIMessagePart.Tool.withTurnThoughtSignature(turnSignature: JsonElement?): UIMessagePart.Tool {
-    val existing = metadata?.get("thoughtSignature")?.takeUnless { it is JsonNull }
-    if (existing != null || turnSignature == null) return this
-    return copy(
-        metadata = buildJsonObject {
-            metadata?.forEach { (key, value) -> put(key, value) }
-            put("thoughtSignature", turnSignature)
-        },
-    )
-}
-
 /** A completed observation survives failure of the subsequent model request. */
 internal fun sentinelFailureReply(
     messages: List<UIMessage>,
     screenshot: UIMessagePart.Image?,
     error: Throwable,
 ): UIMessage? {
-    val evidence = sentinelReplyEvidence(messages, screenshot)
-    val tool = evidence.filterIsInstance<UIMessagePart.Tool>().lastOrNull() ?: return null
+    val tool = heartbeatToolCalls(messages, includeSentinel = true)
+        ?.calls
+        ?.lastOrNull { it.toolName == SentinelRun.NAME }
+        ?: return null
     val result = tool.output.filterIsInstance<UIMessagePart.Text>().firstNotNullOfOrNull {
         runCatching { Json.parseToJsonElement(it.text).jsonObject }.getOrNull()
     }
@@ -129,8 +90,8 @@ internal fun sentinelFailureReply(
             if (captured && screenshot == null) appendLine("截图附件未能保存。")
             appendLine("识图：${if (recognized) "成功" else "未完成（$status）"}。")
             append("后续回复：续轮失败。$reason。未取得完整的 AI 回复。实际工具结果见随附卡片。")
-        })) + evidence,
-        annotations = listOfNotNull(heartbeatToolCalls(messages)),
+        })) + listOfNotNull(screenshot),
+        annotations = listOfNotNull(heartbeatToolCalls(messages, includeSentinel = true)),
     )
     return receipt.copy(finishedAt = receipt.createdAt)
 }
