@@ -36,26 +36,137 @@ internal data class ImageGenerationExecution(
     val referenceSubjectsUsed: Set<ImageReferenceSubject>,
     val endpoint: String,
     val warning: String? = null,
+    val referenceSkippedReason: String? = null,
 )
+
+internal const val IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV = "no_face_or_pov"
+
+internal data class ImageReferencePromptGuard(
+    val referenceSubjects: Set<ImageReferenceSubject>,
+    val skippedReason: String? = null,
+)
+
+private val explicitNoFacePrompt = Regex(
+    """(?ix)
+        \bno\s+(?:visible|shown)\s+faces?\b(?!\s+(?:in|on)\s+(?:the\s+)?background\b)
+        | \bno\s+faces?\s+(?:are\s+)?(?:visible|shown|in\s+frame)\b(?!\s+(?:in|on)\s+(?:the\s+)?background\b)
+        | \bface\s+(?:is\s+)?not\s+visible\b
+        | \bface\s+(?:is\s+)?not\s+shown\b
+        | \bface\s+(?:is\s+)?not\s+in\s+frame\b
+        | \bwithout\s+(?:showing\s+)?(?:(?:any|a|my|your|his|her|their|the)\s+)?face\b
+        | \b(?:do\s+not|don't|dont|never)\s+(?:show|display|reveal|include|depict)\s+(?:(?:my|your|his|her|their|the)\s+)?face\b
+        | \bnot\s+showing\s+(?:the\s+)?face\b
+        | \bface\s+(?:is\s+)?(?:covered|obscured|hidden|blocked)\b
+        | \b(?:covered|obscured|hidden|blocked)\s+face\b
+        | \bphone\b.{0,40}\b(?:cover(?:ing|s)?|hide|hiding|block(?:ing|s)?)\b.{0,24}\bface\b
+        | \barm\b.{0,50}\bacross\b.{0,30}\b(?:his|her|their|the)\s+eyes\b
+        | \b(?:hands?|feet|arms?|legs?|collarbone)\s+only\b
+        | \b(?:close[- ]up|detail shot|cropped? to)\b.{0,30}\b(?:hands?|feet|arms?|legs?|collarbone|back)\b
+        | \bback view\b
+        | 不露脸|不要露脸|别露脸|不拍脸|不要拍脸|别拍脸|不拍面部|不出现脸|脸部不可见|面部不可见|看不到脸|脸被遮挡|脸被手机遮住|脸被手臂遮住|遮脸|遮住脸|遮挡脸|挡住脸|背影
+        | (?:只|仅)(?:拍|展示|显示|呈现)(?:到)?(?:手|手部|锁骨|背影|脚|脚部|腿|胳膊)(?:部)?(?:特写|近景)?
+        | (?:手部|锁骨|背影|脚部|腿部)(?:特写|近景|局部)
+    """.trimIndent(),
+)
+private val firstPersonLocalViewPrompt = Regex(
+    """(?ix)
+        \bfirst[- ]person(?:\s+(?:perspective|view|point\s+of\s+view|shot))?\b
+        | \bpov\b.{0,50}\b(?:look(?:ing)?\s+down|downward\s+view)\b
+        | 第一人称(?:视角|角度)?|第一视角|主观视角|\bPOV\b.{0,20}(?:低头|俯视|向下看|看向下方)|低头看
+    """.trimIndent(),
+)
+private val explicitVisibleFacePrompt = Regex(
+    """(?ix)
+        \b(?:face|facial features)\b.{0,35}\b(?:clearly\s+)?(?:visible|shown|in frame)\b
+        | \b(?:show(?:ing)?|visible)\s+(?:the\s+)?face\b
+        | \bfront[- ]facing\b.{0,30}\b(?:face|portrait|selfie)\b
+        | 露脸|露出.{0,6}(?:脸|面部)|正脸|(?:脸|面部)部?(?:特征)?清晰可见|脸部清楚可见
+    """.trimIndent(),
+)
+
+internal fun guardImageReferenceSubjects(
+    prompt: String,
+    requestedSubjects: Set<ImageReferenceSubject>,
+): ImageReferencePromptGuard {
+    val isExplicitlyNoFace = explicitNoFacePrompt.containsMatchIn(prompt)
+    val isAmbiguousFirstPersonView = firstPersonLocalViewPrompt.containsMatchIn(prompt) &&
+        !explicitVisibleFacePrompt.containsMatchIn(prompt)
+    return if (isExplicitlyNoFace || isAmbiguousFirstPersonView) {
+        ImageReferencePromptGuard(
+            referenceSubjects = emptySet(),
+            skippedReason = IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV,
+        )
+    } else {
+        ImageReferencePromptGuard(requestedSubjects)
+    }
+}
+
+internal data class ImageGenerationRequestPlan(
+    val endpoint: String,
+    val params: ImageGenerationParams,
+    val referenceSubjectsUsed: Set<ImageReferenceSubject>,
+    val referenceCount: Int,
+    val warning: String?,
+    val referenceSkippedReason: String?,
+)
+
+internal fun createImageGenerationRequestPlan(
+    target: ImageGenerationTarget,
+    params: ImageGenerationParams,
+    settings: Settings,
+    guardedSubjects: ImageReferencePromptGuard,
+    resolvedReference: ResolvedImageReference?,
+): ImageGenerationRequestPlan {
+    val reference = resolvedReference.takeIf { guardedSubjects.skippedReason == null }
+    val requestParams = when {
+        guardedSubjects.skippedReason != null -> params.copy(referenceImages = emptyList())
+        reference != null -> params.copy(
+            prompt = "${reference.promptPrefix}\n\n${params.prompt}",
+            referenceImages = reference.paths,
+        )
+        else -> params
+    }
+    val warning = imageReferenceWarning(
+        requestedSubjects = guardedSubjects.referenceSubjects,
+        config = settings.imageReferenceConfig,
+        resolvedReference = reference,
+    )
+    return ImageGenerationRequestPlan(
+        endpoint = imageGenerationEndpoint(target, hasReferences = reference != null),
+        params = requestParams,
+        referenceSubjectsUsed = reference?.subjects.orEmpty(),
+        referenceCount = reference?.paths?.size ?: 0,
+        warning = warning,
+        referenceSkippedReason = guardedSubjects.skippedReason,
+    )
+}
 
 internal class ImageGenerationRequestException(
     val endpoint: String,
     val referenceSubjectsUsed: Set<ImageReferenceSubject>,
     val warning: String?,
     cause: Throwable,
+    val referenceSkippedReason: String? = null,
 ) : IllegalStateException("Image generation request failed.", cause)
 
 internal suspend fun <T> executeImageGenerationRequest(
     endpoint: String,
     referenceSubjectsUsed: Set<ImageReferenceSubject>,
     warning: String?,
+    referenceSkippedReason: String? = null,
     request: suspend () -> T,
 ): T = try {
     request()
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (error: Exception) {
-    throw ImageGenerationRequestException(endpoint, referenceSubjectsUsed, warning, error)
+    throw ImageGenerationRequestException(
+        endpoint,
+        referenceSubjectsUsed,
+        warning,
+        error,
+        referenceSkippedReason,
+    )
 }
 
 internal fun imageReferenceWarning(
@@ -155,43 +266,47 @@ class ImageGenerationService(
         if (target.model.type != ModelType.IMAGE || params.model.type != ModelType.IMAGE) {
             throw ImageGenerationUnavailableException(IMAGE_MODEL_REQUIRED)
         }
-        val reference = resolveReferences(settings, assistant, referenceSubjects)
+        val guardedSubjects = guardImageReferenceSubjects(params.prompt, referenceSubjects)
+        val reference = if (guardedSubjects.skippedReason == null) {
+            resolveReferences(settings, assistant, guardedSubjects.referenceSubjects)
+        } else {
+            null
+        }
         val unsupportedModelName = reference?.let { unsupportedImageReferenceModelName(target) }
         if (unsupportedModelName != null) {
             throw ImageReferenceUnsupportedException(
                 message = "所选生图模型 $unsupportedModelName 不支持参考图锁脸，请切换到支持图生图/编辑的 GPT Image 或 Gemini 原生生图模型。",
             )
         }
-        val endpoint = imageGenerationEndpoint(target, hasReferences = reference != null)
-        val referenceDimensions = if (reference == null) "[]" else imageReferenceDimensionSummary(reference.paths)
+        val plan = createImageGenerationRequestPlan(
+            target = target,
+            params = params,
+            settings = settings,
+            guardedSubjects = guardedSubjects,
+            resolvedReference = reference,
+        )
+        val referenceDimensions = if (plan.referenceCount == 0) "[]" else imageReferenceDimensionSummary(plan.params.referenceImages)
         runCatching {
             Log.i(
                 IMAGE_GENERATION_LOG_TAG,
-                "request endpoint=$endpoint referenceCount=${reference?.paths?.size ?: 0} referenceDimensions=$referenceDimensions",
+                "request endpoint=${plan.endpoint} referenceCount=${plan.referenceCount} referenceDimensions=$referenceDimensions",
             )
         }
-        val request = if (reference == null) params else params.copy(
-            prompt = "${reference.promptPrefix}\n\n${params.prompt}",
-            referenceImages = reference.paths,
-        )
-        val warning = imageReferenceWarning(
-            requestedSubjects = referenceSubjects,
-            config = settings.imageReferenceConfig,
-            resolvedReference = reference,
-        )
         val result = executeImageGenerationRequest(
-            endpoint = endpoint,
-            referenceSubjectsUsed = reference?.subjects.orEmpty(),
-            warning = warning,
+            endpoint = plan.endpoint,
+            referenceSubjectsUsed = plan.referenceSubjectsUsed,
+            warning = plan.warning,
+            referenceSkippedReason = plan.referenceSkippedReason,
         ) {
             providerManager.getProviderByType(target.providerSetting)
-                .generateImage(target.providerSetting, request)
+                .generateImage(target.providerSetting, plan.params)
         }
         return ImageGenerationExecution(
             result = result,
-            referenceSubjectsUsed = reference?.subjects.orEmpty(),
-            endpoint = endpoint,
-            warning = warning,
+            referenceSubjectsUsed = plan.referenceSubjectsUsed,
+            endpoint = plan.endpoint,
+            warning = plan.warning,
+            referenceSkippedReason = plan.referenceSkippedReason,
         )
     }
 
@@ -242,7 +357,7 @@ class ImageGenerationService(
     }
 }
 
-private fun imageGenerationEndpoint(target: ImageGenerationTarget, hasReferences: Boolean): String =
+internal fun imageGenerationEndpoint(target: ImageGenerationTarget, hasReferences: Boolean): String =
     when (val provider = target.providerSetting) {
         is ProviderSetting.OpenAI -> if (hasReferences) "images/edits" else "images/generations"
         is ProviderSetting.Google -> when {

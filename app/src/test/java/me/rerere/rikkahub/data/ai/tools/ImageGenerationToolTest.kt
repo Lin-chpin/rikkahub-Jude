@@ -21,10 +21,13 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.ImageAspectRatio
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.ImageReferenceSubject
+import me.rerere.rikkahub.data.ai.IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV
 import me.rerere.rikkahub.data.ai.ImageGenerationTarget
 import me.rerere.rikkahub.data.ai.ImageGenerationRequestException
 import me.rerere.rikkahub.data.ai.ToolExecutionException
+import me.rerere.rikkahub.data.ai.guardImageReferenceSubjects
 import me.rerere.ai.util.HttpException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -191,6 +194,95 @@ class ImageGenerationToolTest {
         assertEquals(setOf(ImageReferenceSubject.ASSISTANT), slots[0].referenceSubjects)
         assertEquals(ImageAspectRatio.LANDSCAPE, slots[1].aspectRatio)
         assertTrue(slots[1].referenceSubjects.isEmpty())
+    }
+
+    @Test
+    fun firstPersonHandsAndCupSlotDropsMistakenAssistantReference() {
+        val slots = parseImageGenerationSlots(buildJsonObject {
+            put("images", buildJsonArray {
+                add(buildJsonObject {
+                    put("prompt", "First-person perspective, POV looking down at hands holding a cup.")
+                    put("reference_subjects", buildJsonArray { add("assistant") })
+                })
+            })
+        })
+
+        assertTrue(slots.single().referenceSubjects.isEmpty())
+        assertEquals(IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV, slots.single().referenceSkippedReason)
+    }
+
+    @Test
+    fun explicitNoFacePhrasesDropMistakenIdentityReferences() {
+        val prompts = listOf(
+            "no face visible, a hand holding a cup",
+            "no visible face, phone covering face",
+            "face not visible, arm stretched across her eyes",
+            "No face visible; empty room in the background.",
+            "don't show my face, hands holding a cup",
+            "Do not show my face, looking down at a table",
+            "without showing my face, first-person view",
+            "don't include my face, hands holding a cup",
+            "no face visible, a hand holding a cup",
+            "First-person shot looking down at my hands and a cup",
+            "Without face, just a hand holding the cup",
+            "不露脸，手拿着杯子",
+            "不要露脸，手拿着杯子",
+            "画我但不要露脸，只拍手和杯子",
+            "只拍手部和杯子，不拍脸",
+        )
+
+        prompts.forEach { prompt ->
+            val guarded = guardImageReferenceSubjects(
+                prompt,
+                setOf(ImageReferenceSubject.ASSISTANT),
+            )
+            assertTrue("$prompt must skip identity references", guarded.referenceSubjects.isEmpty())
+            assertEquals(IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV, guarded.skippedReason)
+        }
+    }
+
+    @Test
+    fun clearFaceRequestIsNotSuppressedByASeparateBackgroundNoFaceClause() {
+        listOf(
+            "A front-facing selfie with my face clearly visible; no faces are visible in the background.",
+            "A front-facing selfie with my face clearly visible; no visible faces in the background.",
+            "A front-facing selfie with my face clearly visible; no other faces in the background.",
+        ).forEach { prompt ->
+            val guarded = guardImageReferenceSubjects(prompt, setOf(ImageReferenceSubject.USER))
+
+            assertEquals(prompt, setOf(ImageReferenceSubject.USER), guarded.referenceSubjects)
+            assertNull(prompt, guarded.skippedReason)
+        }
+    }
+
+    @Test
+    fun explicitVisibleFaceInPovKeepsIdentityReference() {
+        val guarded = guardImageReferenceSubjects(
+            "First-person perspective looking into a mirror; my face is clearly visible in the reflection.",
+            setOf(ImageReferenceSubject.USER),
+        )
+
+        assertEquals(setOf(ImageReferenceSubject.USER), guarded.referenceSubjects)
+        assertNull(guarded.skippedReason)
+    }
+
+    @Test
+    fun noFaceSkipReasonIsRecordedWithoutAUserWarning() {
+        val slot = StoredImageGenerationSlot(
+            index = 0,
+            execution = null,
+            image = UIMessagePart.Image("content://generated/1"),
+            error = null,
+            requestedReferenceSkippedReason = IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV,
+        )
+
+        val summary = slot.toSummaryJson()
+
+        assertEquals(
+            IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV,
+            summary.getValue("reference_skipped_reason").jsonPrimitive.contentOrNull,
+        )
+        assertEquals(JsonNull, summary.getValue("warning"))
     }
 
     @Test

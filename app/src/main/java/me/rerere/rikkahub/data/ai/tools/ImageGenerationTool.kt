@@ -29,6 +29,7 @@ import me.rerere.rikkahub.data.ai.ImageGenerationTarget
 import me.rerere.rikkahub.data.ai.ImageGenerationUnavailableException
 import me.rerere.rikkahub.data.ai.ImageReferenceSubject
 import me.rerere.rikkahub.data.ai.ImageReferenceUnavailableException
+import me.rerere.rikkahub.data.ai.guardImageReferenceSubjects
 import me.rerere.rikkahub.data.ai.resolveImageGenerationTarget
 import me.rerere.rikkahub.data.ai.ToolExecutionException
 import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
@@ -44,6 +45,7 @@ internal data class ImageGenerationSlot(
     val prompt: String,
     val aspectRatio: ImageAspectRatio,
     val referenceSubjects: Set<ImageReferenceSubject>,
+    val referenceSkippedReason: String? = null,
 )
 
 internal data class ImageGenerationSlotCallResult<T>(
@@ -57,6 +59,7 @@ internal data class StoredImageGenerationSlot(
     val execution: ImageGenerationExecution?,
     val image: UIMessagePart.Image?,
     val error: Exception?,
+    val requestedReferenceSkippedReason: String? = null,
 ) {
     val succeeded: Boolean get() = image != null
     private val requestFailure: ImageGenerationRequestException?
@@ -67,6 +70,10 @@ internal data class StoredImageGenerationSlot(
         get() = execution?.endpoint ?: requestFailure?.endpoint ?: "not_sent"
     val warning: String?
         get() = execution?.warning ?: requestFailure?.warning
+    val referenceSkippedReason: String?
+        get() = execution?.referenceSkippedReason
+            ?: requestFailure?.referenceSkippedReason
+            ?: requestedReferenceSkippedReason
     val errorCode: String?
         get() = when {
             error == null -> null
@@ -95,6 +102,7 @@ internal fun StoredImageGenerationSlot.toSummaryJson(): JsonObject = buildJsonOb
     put("reference_subjects_used", buildJsonArray {
         referenceSubjectsUsed.sortedBy { it.name }.forEach { add(it.name.lowercase()) }
     })
+    put("reference_skipped_reason", referenceSkippedReason?.let(::JsonPrimitive) ?: JsonNull)
     put("endpoint", endpoint)
     put("warning", warning?.let(::JsonPrimitive) ?: JsonNull)
     put("error_code", errorCode?.let(::JsonPrimitive) ?: JsonNull)
@@ -127,7 +135,10 @@ internal fun imageGenerationToolParameters(): InputSchema.Obj {
                         add("user")
                     })
                 })
-                put("description", "Required. Include each person shown: assistant, user, or both. Use [] for scenes with no person.")
+                put(
+                    "description",
+                    "Required. Include assistant and/or user only when that person's face must be clearly visible in the photo. Use [] when no face is visible: first-person POV looking down at hands or objects, hands/body-part close-ups, back/feet views, face covered by a phone or arm, and landscapes, food, or still life.",
+                )
             })
         })
         put("required", buildJsonArray {
@@ -156,7 +167,7 @@ internal fun parseImageGenerationSlots(arguments: JsonObject): List<ImageGenerat
             ?.takeIf(String::isNotBlank)
             ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
         return listOf(
-            ImageGenerationSlot(
+            imageGenerationSlot(
                 prompt = prompt,
                 aspectRatio = parseImageAspectRatio(arguments["aspect_ratio"]),
                 referenceSubjects = parseImageReferenceSubjects(arguments["reference_subjects"], prompt),
@@ -178,12 +189,26 @@ internal fun parseImageGenerationSlots(arguments: JsonObject): List<ImageGenerat
             ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
         val referenceSubjects = image["reference_subjects"] as? JsonArray
             ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
-        ImageGenerationSlot(
+        imageGenerationSlot(
             prompt = prompt,
             aspectRatio = parseImageAspectRatio(image["aspect_ratio"]),
             referenceSubjects = parseImageReferenceSubjects(referenceSubjects, prompt),
         )
     }
+}
+
+private fun imageGenerationSlot(
+    prompt: String,
+    aspectRatio: ImageAspectRatio,
+    referenceSubjects: Set<ImageReferenceSubject>,
+): ImageGenerationSlot {
+    val guardedSubjects = guardImageReferenceSubjects(prompt, referenceSubjects)
+    return ImageGenerationSlot(
+        prompt = prompt,
+        aspectRatio = aspectRatio,
+        referenceSubjects = guardedSubjects.referenceSubjects,
+        referenceSkippedReason = guardedSubjects.skippedReason,
+    )
 }
 
 internal fun ImageGenerationSlot.toParams(target: ImageGenerationTarget): ImageGenerationParams =
@@ -247,11 +272,11 @@ internal fun createImageGenerationTool(
     filesManager: FilesManager,
 ): Tool = Tool(
     name = IMAGE_GENERATION_TOOL_NAME,
-    description = "Generate 1 to 4 independent photos in one call by filling one images slot per photo. Never combine multiple photos, panels, storyboards, or a collage in a single slot.",
+    description = "Generate 1 to 4 independent photos in one call by filling one images slot per photo. Never combine multiple photos, panels, storyboards, or a collage in a single slot. Use identity references only when a person's face should be clearly visible; use [] for first-person/body-part views or any hidden/covered face.",
     parameters = { imageGenerationToolParameters() },
     systemPrompt = { _, _ ->
         """
-            When the user explicitly asks for N photos (1 to 4), call `$IMAGE_GENERATION_TOOL_NAME` once with N entries in `images`; do not split one request into multiple tool calls. Each entry must describe exactly one standalone photo. Never put multiple photos, panels, storyboards, a split screen, or a top/bottom collage into one slot. Set `reference_subjects` independently for every slot: include "assistant" and/or "user" whenever that person appears, even in a group scene or when the framing is not a selfie; use [] for a landscape, food, object, or any scene with no person. Do not call this tool to analyze or describe an existing image. If generation fails, tell the user clearly and do not claim an image was created.
+            When the user explicitly asks for N photos (1 to 4), call `$IMAGE_GENERATION_TOOL_NAME` once with N entries in `images`; do not split one request into multiple tool calls. Each entry must describe exactly one standalone photo. Never put multiple photos, panels, storyboards, a split screen, or a top/bottom collage into one slot. Set `reference_subjects` independently for every slot, and include "assistant" and/or "user" only when that person's face must be clearly visible, such as a face-visible selfie, portrait, or group photo. Explicitly use [] for first-person POV looking down at hands or objects; hand, collarbone, back, feet, or other body-part-only framing; a face hidden or covered by a phone or arm; and landscapes, food, or still life. Never attach a face reference to a no-face-visible prompt. Do not call this tool to analyze or describe an existing image. If generation fails, tell the user clearly and do not claim an image was created.
         """.trimIndent()
     },
     execute = { arguments ->
@@ -272,7 +297,13 @@ internal fun createImageGenerationTool(
             val storedSlots = generatedSlots.map { generated ->
                 val execution = generated.value
                 if (execution == null) {
-                    StoredImageGenerationSlot(generated.index, null, null, generated.error)
+                    StoredImageGenerationSlot(
+                        index = generated.index,
+                        execution = null,
+                        image = null,
+                        error = generated.error,
+                        requestedReferenceSkippedReason = slots[generated.index].referenceSkippedReason,
+                    )
                 } else {
                     try {
                         val item = execution.result.items.firstOrNull()
@@ -297,11 +328,18 @@ internal fun createImageGenerationTool(
                             execution = execution,
                             image = UIMessagePart.Image(uri.toString()),
                             error = null,
+                            requestedReferenceSkippedReason = slots[generated.index].referenceSkippedReason,
                         )
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        StoredImageGenerationSlot(generated.index, execution, null, error)
+                        StoredImageGenerationSlot(
+                            index = generated.index,
+                            execution = execution,
+                            image = null,
+                            error = error,
+                            requestedReferenceSkippedReason = slots[generated.index].referenceSkippedReason,
+                        )
                     }
                 }
             }

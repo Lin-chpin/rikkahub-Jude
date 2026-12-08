@@ -7,12 +7,16 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.rikkahub.data.datastore.AssistantImageReference
 import me.rerere.rikkahub.data.datastore.ImageGenerationOpenAIConfig
 import me.rerere.rikkahub.data.datastore.ImageReferenceConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ImageGenerationServiceTest {
@@ -98,6 +102,68 @@ class ImageGenerationServiceTest {
                 resolvedReference = resolved,
             ),
         )
+    }
+
+    @Test
+    fun `first person hands and cup ignores a mistaken assistant reference`() {
+        val assistantId = "assistant-id"
+        val prompt = "First-person perspective, POV looking down at my hands holding a cup of coffee."
+        val config = ImageReferenceConfig(
+            enabled = true,
+            assistantRefs = listOf(AssistantImageReference(assistantId, "assistant.png")),
+        )
+        val requestSettings = settings.copy(imageReferenceConfig = config)
+        val guarded = guardImageReferenceSubjects(prompt, setOf(ImageReferenceSubject.ASSISTANT))
+        val resolvedReference = if (guarded.skippedReason == null) {
+            resolveImageReference(config, assistantId, "Rikka", guarded.referenceSubjects)
+        } else {
+            null
+        }
+
+        val plan = createImageGenerationRequestPlan(
+            target = ImageGenerationTarget(provider, image),
+            params = ImageGenerationParams(model = image, prompt = prompt),
+            settings = requestSettings,
+            guardedSubjects = guarded,
+            resolvedReference = resolvedReference,
+        )
+
+        assertEquals(emptySet<ImageReferenceSubject>(), guarded.referenceSubjects)
+        assertEquals(IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV, guarded.skippedReason)
+        assertEquals("images/generations", plan.endpoint)
+        assertEquals(0, plan.referenceCount)
+        assertTrue(plan.params.referenceImages.isEmpty())
+        assertEquals(prompt, plan.params.prompt)
+        assertNull(plan.warning)
+        assertEquals(IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV, plan.referenceSkippedReason)
+    }
+
+    @Test
+    fun `face visible assistant selfie keeps identity reference edits`() {
+        val assistantId = "assistant-id"
+        val prompt = "A clear front-facing selfie of the assistant with her face clearly visible."
+        val config = ImageReferenceConfig(
+            enabled = true,
+            assistantRefs = listOf(AssistantImageReference(assistantId, "assistant.png")),
+        )
+        val guarded = guardImageReferenceSubjects(prompt, setOf(ImageReferenceSubject.ASSISTANT))
+        val resolvedReference = resolveImageReference(config, assistantId, "Rikka", guarded.referenceSubjects)
+
+        val plan = createImageGenerationRequestPlan(
+            target = ImageGenerationTarget(provider, image),
+            params = ImageGenerationParams(model = image, prompt = prompt),
+            settings = settings.copy(imageReferenceConfig = config),
+            guardedSubjects = guarded,
+            resolvedReference = resolvedReference,
+        )
+
+        assertEquals(setOf(ImageReferenceSubject.ASSISTANT), guarded.referenceSubjects)
+        assertNull(guarded.skippedReason)
+        assertEquals("images/edits", plan.endpoint)
+        assertEquals(1, plan.referenceCount)
+        assertEquals(listOf("assistant.png"), plan.params.referenceImages)
+        assertTrue(plan.params.prompt.contains("exact facial features"))
+        assertNull(plan.referenceSkippedReason)
     }
 
     @Test
