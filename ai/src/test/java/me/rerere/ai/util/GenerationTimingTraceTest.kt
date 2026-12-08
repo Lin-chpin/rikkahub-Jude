@@ -1,5 +1,8 @@
 package me.rerere.ai.util
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import me.rerere.ai.core.TokenUsage
 import me.rerere.common.android.DiagnosticField
 import me.rerere.common.android.DiagnosticValue
 import me.rerere.ai.core.MessageRole
@@ -11,6 +14,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerationTimingTraceTest {
+    @Test
+    fun generationSummaryKeepsReportedZeroAndCountsWithoutRetainingContent() {
+        val summaries = mutableListOf<Map<DiagnosticField, DiagnosticValue>>()
+        val trace = GenerationTimingTrace(
+            scope = "test",
+            recordSummary = { summaries.add(it) },
+            request = GenerationRequestCorrelation("0123456789abcdef01234567", turn = 12, toolContinuationIndex = 1),
+        )
+        trace.requestPrepared(Json.parseToJsonElement("""{"instructions":"private rules","input":"private text"}""").jsonObject)
+        trace.tokenUsage(TokenUsage(promptTokens = 40000, cachedTokens = 0, cachedTokensReported = true))
+        trace.tokenUsage(TokenUsage(completionTokens = 150))
+        trace.finish("Normal", "model", "success")
+
+        val fields = summaries.single()
+        assertEquals(DiagnosticValue.NumberValue(40000), fields[DiagnosticField.INPUT_TOKENS])
+        assertEquals(DiagnosticValue.NumberValue(0), fields[DiagnosticField.CACHED_TOKENS])
+        assertEquals(DiagnosticValue.NumberValue(15), fields[DiagnosticField.SYSTEM_PROMPT_BYTES])
+        assertEquals(DiagnosticValue.NumberValue(14), fields[DiagnosticField.HISTORY_TEXT_BYTES])
+        assertEquals(DiagnosticValue.NumberValue(12), fields[DiagnosticField.TURN])
+        assertEquals(DiagnosticValue.NumberValue(1), fields[DiagnosticField.TOOL_CONTINUATION_INDEX])
+        assertEquals(DiagnosticValue.ConversationTagValue("0123456789abcdef01234567"), fields[DiagnosticField.CONVERSATION_TAG])
+    }
+
+    @Test
+    fun failedGenerationBeforeSerializationDistinguishesMissingUsageAndComposition() {
+        val summaries = mutableListOf<Map<DiagnosticField, DiagnosticValue>>()
+        val trace = GenerationTimingTrace(
+            scope = "test",
+            recordSummary = { summaries.add(it) },
+            request = GenerationRequestCorrelation(null, turn = 12, toolContinuationIndex = 0),
+        )
+        trace.finish("Normal", "model", "failure")
+
+        val fields = summaries.single()
+        assertEquals(DiagnosticValue.NotReported, fields[DiagnosticField.INPUT_TOKENS])
+        assertEquals(DiagnosticValue.NotReported, fields[DiagnosticField.CACHED_TOKENS])
+        assertFalse(DiagnosticField.CONVERSATION_TAG in fields)
+        assertFalse(DiagnosticField.SYSTEM_PROMPT_BYTES in fields)
+    }
+
     @Test
     fun earlierAsrEventAndLaterStagesUseTheSameMonotonicOrigin() {
         val logs = mutableListOf<String>()

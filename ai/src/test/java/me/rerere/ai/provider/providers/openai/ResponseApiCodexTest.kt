@@ -3,6 +3,7 @@ package me.rerere.ai.provider.providers.openai
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -12,6 +13,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -243,22 +245,26 @@ class ResponseApiCodexTest {
             authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION,
             useResponseApi = true,
         )
-        val model = Model(modelId = "gpt-6.2-astra")
-            .withCodexImageGenerationCapability(setting)
-        val body = ResponseAPI(okhttp3.OkHttpClient()).buildRequestBody(
-            providerSetting = setting,
-            messages = listOf(UIMessage.user("draw a small red fox")),
-            params = TextGenerationParams(model),
-            stream = true,
-        )
+        val api = ResponseAPI(okhttp3.OkHttpClient())
+        for (modelId in listOf("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.1-terra")) {
+            val model = Model(modelId = modelId, tools = ModelRegistry.MODEL_BUILT_IN_TOOLS.getData(modelId))
+            val body = api.buildRequestBody(
+                providerSetting = setting,
+                messages = listOf(UIMessage.user("draw a small red fox")),
+                params = TextGenerationParams(
+                    model,
+                    customBody = listOf(CustomBody("store", JsonPrimitive(true)), CustomBody("instructions", JsonPrimitive(" "))),
+                ),
+                stream = true,
+            )
 
-        val imageTool = body["tools"]!!.jsonArray.single().jsonObject
-        assertEquals("image_generation", imageTool["type"]?.jsonPrimitive?.content)
-        assertEquals("gpt-image-2", imageTool["model"]?.jsonPrimitive?.content)
-        assertEquals(
-            "image_generation",
-            body["tool_choice"]!!.jsonObject["type"]?.jsonPrimitive?.content,
-        )
+            val imageTool = body["tools"]!!.jsonArray.single().jsonObject
+            assertEquals("image_generation", imageTool["type"]?.jsonPrimitive?.content)
+            assertEquals("gpt-image-2", imageTool["model"]?.jsonPrimitive?.content)
+            assertEquals("image_generation", body["tool_choice"]!!.jsonObject["type"]?.jsonPrimitive?.content)
+            assertEquals(JsonPrimitive(false), body["store"])
+            assertEquals("You are a helpful assistant.", body["instructions"]?.jsonPrimitive?.content)
+        }
     }
 
     @Test

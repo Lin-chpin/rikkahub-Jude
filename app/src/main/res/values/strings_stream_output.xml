@@ -1,0 +1,3 @@
+<resources>
+    <string name="generation_repetition_stopped">Abnormal repetitive output detected. Generation stopped automatically.</string>
+</resources>

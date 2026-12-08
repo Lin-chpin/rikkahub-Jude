@@ -85,6 +85,13 @@ data class ImageGenerationParams(
     val aspectRatio: ImageAspectRatio = ImageAspectRatio.SQUARE,
     val customHeaders: List<CustomHeader> = emptyList(),
     val customBody: List<CustomBody> = emptyList(),
+    // App-private absolute paths in prompt reference order.
+    @Transient val referenceImages: List<String> = emptyList(),
+)
+
+class ImageReferenceUnsupportedException(cause: Throwable? = null) : UnsupportedOperationException(
+    "当前所选生图模型或接口不支持参考图锁脸，请更换支持参考图的模型或关闭生图参考。",
+    cause,
 )
 
 @Serializable

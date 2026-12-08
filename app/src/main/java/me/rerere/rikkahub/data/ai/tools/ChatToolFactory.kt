@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.coroutines.flow.first
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
@@ -7,6 +8,7 @@ import me.rerere.rikkahub.data.ai.ImageGenerationService
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.buildMcpTools
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.model.Assistant
@@ -18,6 +20,7 @@ class ChatToolFactory(
     private val mcpManager: McpManager,
     private val skillManager: SkillManager,
     private val imageGenerationService: ImageGenerationService,
+    private val settingsStore: SettingsStore,
     private val filesManager: FilesManager,
 ) {
     fun createTools(
@@ -36,7 +39,12 @@ class ChatToolFactory(
         voiceCallActive: Boolean = false,
         legacyToolNames: Set<String> = emptySet(),
     ): List<Tool> {
-        val imageGenerationTool = createImageGenerationTool(settings, model, imageGenerationService, filesManager)
+        val imageGenerationTool = createImageGenerationTool(
+            readSettings = { settingsStore.settingsFlowRaw.first() },
+            assistant = assistant,
+            imageGenerationService = imageGenerationService,
+            filesManager = filesManager,
+        )
         val searchTools = if (
             shouldCreateSearchTools(
                 globalEnabled = settings.enableWebSearch,

@@ -852,7 +852,7 @@
   <string name="setting_model_page_compress_model_desc">用于压缩对话历史的模型</string>
   <string name="setting_model_page_compress_prompt_vars">变量：{content}、{target_tokens}、{additional_context}</string>
   <string name="setting_model_page_image_generation_model">生图模型</string>
-  <string name="setting_model_page_image_generation_model_desc">选择支持生图的模型；可以使用已有聊天模型，或配置独立生图 API。</string>
+  <string name="setting_model_page_image_generation_model_desc">选择专门的生图模型或配置独立生图 API。</string>
   <string name="setting_model_page_image_generation_api_title">生图专用 API</string>
   <string name="setting_model_page_image_generation_api_desc">DeepSeek 官方 API Key 不提供生图。</string>
   <string name="setting_model_page_image_generation_api_toggle">单独使用生图 API</string>

@@ -16,16 +16,12 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.merge
 import me.rerere.ai.provider.ImageGenerationParams
@@ -34,8 +30,6 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.ui.ImageAspectRatio
-import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.ImageGenerationResult
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
@@ -44,7 +38,6 @@ import me.rerere.ai.ui.handleMessageChunk
 import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.ai.util.json
-import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.safeFailureDiagnostic
@@ -189,6 +182,7 @@ internal class GeminiOAuthProvider(
                     put("request", request)
                 }
             }
+            runCatching { params.onRequestPrepared?.invoke(requestBody) }
             val body = timing.measure(DiagnosticField.SERIALIZE_MS) {
                 json.encodeToString(requestBody).toRequestBody(JSON_MEDIA_TYPE).withoutAutomaticReplay()
             }
@@ -222,32 +216,10 @@ internal class GeminiOAuthProvider(
 
     suspend fun generateImage(params: ImageGenerationParams): ImageGenerationResult = withContext(Dispatchers.IO) {
         require(params.numOfImages in 1..4) { "Gemini subscription supports requesting 1 to 4 images" }
+        val nativeRequest = params.toGeminiImageRequest()
         val credentials = tokenProvider.getCredentials()
         val items = buildList {
             repeat(params.numOfImages) {
-                val nativeRequest = buildJsonObject {
-                    put("contents", buildJsonArray {
-                        add(buildJsonObject {
-                            put("role", "user")
-                            put("parts", buildJsonArray {
-                                add(buildJsonObject { put("text", params.prompt) })
-                            })
-                        })
-                    })
-                    put("generationConfig", buildJsonObject {
-                        putJsonArray("responseModalities") { add(JsonPrimitive("IMAGE")) }
-                        putJsonObject("imageConfig") {
-                            put(
-                                "aspectRatio",
-                                when (params.aspectRatio) {
-                                    ImageAspectRatio.SQUARE -> "1:1"
-                                    ImageAspectRatio.LANDSCAPE -> "16:9"
-                                    ImageAspectRatio.PORTRAIT -> "9:16"
-                                },
-                            )
-                        }
-                    })
-                }.mergeCustomBody(params.customBody)
                 val envelope = buildJsonObject {
                     put("project", credentials.projectId)
                     put("model", params.model.modelId)
@@ -274,7 +246,7 @@ internal class GeminiOAuthProvider(
                             )
                         }
                     val nativeResponse = body["response"] as? JsonObject ?: body
-                    addAll(parseGeneratedImages(nativeResponse))
+                    addAll(parseGeminiGeneratedImages(nativeResponse))
                 }
             }
         }
@@ -285,28 +257,6 @@ internal class GeminiOAuthProvider(
             )
         }
         ImageGenerationResult(items)
-    }
-
-    private fun parseGeneratedImages(response: JsonObject): List<ImageGenerationItem> {
-        val candidates = response["candidates"] as? JsonArray ?: return emptyList()
-        return candidates.flatMap { candidate ->
-            val parts = (candidate as? JsonObject)
-                ?.get("content")?.jsonObject?.get("parts") as? JsonArray
-                ?: return@flatMap emptyList()
-            parts.mapNotNull { part ->
-                val inlineData = (part as? JsonObject)?.let { partObject ->
-                    (partObject["inlineData"] ?: partObject["inline_data"]) as? JsonObject
-                } ?: return@mapNotNull null
-                val data = inlineData["data"]?.jsonPrimitive?.contentOrNull
-                    ?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                ImageGenerationItem(
-                    data = data,
-                    mimeType = inlineData["mimeType"]?.jsonPrimitive?.contentOrNull
-                        ?: inlineData["mime_type"]?.jsonPrimitive?.contentOrNull
-                        ?: "image/png",
-                )
-            }
-        }
     }
 
     private fun isHiddenModelId(modelId: String): Boolean =

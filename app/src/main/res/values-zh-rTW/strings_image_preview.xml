@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="image_preview_all">全部（%1$d）</string>
+    <string name="image_preview_image_number">第 %1$d 張圖片</string>
+    <string name="image_preview_close">關閉預覽</string>
+    <string name="image_preview_next">下一張圖片</string>
+    <string name="image_preview_previous">上一張圖片</string>
+    <string name="image_preview_save">儲存圖片</string>
+    <string name="image_preview_saving">正在儲存圖片…</string>
+</resources>

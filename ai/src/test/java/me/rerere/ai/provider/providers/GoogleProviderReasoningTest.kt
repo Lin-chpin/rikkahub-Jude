@@ -86,12 +86,20 @@ class GoogleProviderReasoningTest {
                 {"name":"[relay]gemini-3.8-flash","displayName":"Relay Gemini","supportedGenerationMethods":null},
                 {"name":"claude-sonnet","displayName":"Claude","supportedGenerationMethods":null},
                 {"name":"gemini-embedding-001","displayName":"Gemini Embedding","supportedGenerationMethods":null},
+                {"name":"models/gemini-3-pro-image","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/imagen-4.0-generate-001","supportedGenerationMethods":["predict"]},
                 {"name":"embed-only","displayName":"Embedding","supportedGenerationMethods":["embedContent"]}
             ]}"""
         ).jsonObject)
 
-        assertEquals(listOf("gemini-3.8-flash", "[relay]gemini-3.8-flash", "embed-only"), models.map { it.modelId })
-        assertEquals(listOf(ModelType.CHAT, ModelType.CHAT, ModelType.EMBEDDING), models.map { it.type })
+        assertEquals(
+            listOf("gemini-3.8-flash", "[relay]gemini-3.8-flash", "gemini-3-pro-image", "imagen-4.0-generate-001", "embed-only"),
+            models.map { it.modelId },
+        )
+        assertEquals(
+            listOf(ModelType.CHAT, ModelType.CHAT, ModelType.IMAGE, ModelType.IMAGE, ModelType.EMBEDDING),
+            models.map { it.type },
+        )
     }
 
     @Test

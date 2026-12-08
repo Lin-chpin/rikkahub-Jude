@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.ai.AILoggingManager
 import me.rerere.rikkahub.data.ai.ImageGenerationService
 import me.rerere.rikkahub.data.ai.tools.LocalTools
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.datastore.ImageReferenceStore
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyAudioGenerator
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
@@ -43,8 +44,10 @@ val appModule = module {
         LocalTools(get(), get(), get(), get(), get(), get())
     }
 
+    singleOf(::ImageReferenceStore)
+
     single {
-        ImageGenerationService(get())
+        ImageGenerationService(get(), get())
     }
 
     single {
@@ -53,6 +56,7 @@ val appModule = module {
             mcpManager = get(),
             skillManager = get(),
             imageGenerationService = get(),
+            settingsStore = get(),
             filesManager = get(),
         )
     }

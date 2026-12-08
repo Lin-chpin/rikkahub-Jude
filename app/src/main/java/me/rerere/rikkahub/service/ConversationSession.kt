@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.repository.PersistedConversationNodes
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
 
@@ -30,16 +30,18 @@ class ConversationSession(
     private val persistenceMutex = Mutex()
     private val stateLock = Any()
     @Volatile
-    private var persistedMessageNodes: List<MessageNode>? = null
+    private var persistedMessageNodes: PersistedConversationNodes? = null
 
-    internal fun recordPersistedNodes(conversation: Conversation) {
-        persistedMessageNodes = conversation.messageNodes
+    internal fun recordPersistedNodes(baseline: PersistedConversationNodes?) {
+        persistedMessageNodes = baseline
     }
 
-    internal fun hasPersistedNodes(conversation: Conversation): Boolean =
-        persistedMessageNodes === conversation.messageNodes
+    internal fun persistedNodes(): PersistedConversationNodes? = persistedMessageNodes
 
-    internal fun rollbackAppend(expected: Conversation, previous: Conversation) = synchronized(stateLock) {
+    internal fun persistedNodesOf(conversation: Conversation): PersistedConversationNodes? =
+        persistedMessageNodes?.takeIf { it.nodes === conversation.messageNodes }
+
+    internal fun rollbackUncommittedState(expected: Conversation, previous: Conversation) = synchronized(stateLock) {
         if (state.value === expected) state.value = previous
     }
 
@@ -49,9 +51,9 @@ class ConversationSession(
 
     fun markDeleted() = synchronized(stateLock) { deleted = true }
 
-    internal fun restoreState(conversation: Conversation) = synchronized(stateLock) {
+    internal fun restoreState(conversation: Conversation, baseline: PersistedConversationNodes? = null) = synchronized(stateLock) {
         deleted = false
-        recordPersistedNodes(conversation)
+        recordPersistedNodes(baseline)
         state.value = conversation
         stateInitialized = true
     }

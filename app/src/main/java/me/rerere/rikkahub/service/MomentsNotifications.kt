@@ -3,6 +3,8 @@ package me.rerere.rikkahub.service
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -30,11 +32,20 @@ class MomentsNotifications(private val context: Context) {
     private val manager = NotificationManagerCompat.from(context)
 
     fun createChannels() {
+        // Android preserves the alert settings of existing channels, so create the replacement first.
         manager.createNotificationChannel(
-            NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_HIGH)
-                .setName(context.getString(R.string.notification_channel_moments_replies))
-                .build(),
+            NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.notification_channel_moments_replies),
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setShowBadge(true)
+            },
         )
+        manager.deleteNotificationChannel("moments_replies")
+        manager.deleteNotificationChannel("moments_replies_v2")
         manager.createNotificationChannel(
             NotificationChannelCompat.Builder(PROCESSING_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
                 .setName(context.getString(R.string.notification_channel_moments_processing))
@@ -48,6 +59,7 @@ class MomentsNotifications(private val context: Context) {
             .setSmallIcon(R.drawable.small_icon)
             .setContentTitle(context.getString(R.string.notification_moments_processing))
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setGroup(PROCESSING_CHANNEL_ID)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
@@ -99,6 +111,13 @@ class MomentsNotifications(private val context: Context) {
                 .setContentText(content())
                 .setContentIntent(openMomentsIntent(scopeId, conversationId, tag, notificationId))
                 .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setOnlyAlertOnce(false)
+                .setGroup("rikkahub_moments_$tag")
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
                 .build()
             manager.notify(tag, notificationId, notification)
         }.onFailure {
@@ -141,8 +160,7 @@ class MomentsNotifications(private val context: Context) {
 
     private companion object {
         const val TAG = "MomentsNotifications"
-        // Android keeps the importance of the original channel on existing installs.
-        const val CHANNEL_ID = "moments_replies_v2"
+        const val CHANNEL_ID = "moments_replies_v3"
         const val PROCESSING_CHANNEL_ID = "moments_processing"
         const val NOTIFICATION_ID_BASE = 47200
     }

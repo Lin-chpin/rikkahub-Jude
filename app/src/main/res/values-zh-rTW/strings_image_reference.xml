@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="image_reference_title">生圖參考</string>
+    <string name="image_reference_disabled">未啟用</string>
+    <string name="image_reference_user_unset">使用者未設定</string>
+    <string name="image_reference_user_set">使用者已設定</string>
+    <string name="image_reference_summary">已啟用 · %1$s · %2$d 個助理已綁定</string>
+    <string name="image_reference_enable">啟用生圖參考</string>
+    <string name="image_reference_isolation">生圖只使用目前助理的參考圖，各助理的參考圖互不通用。每位助理僅支援綁定一張參考圖。</string>
+    <string name="image_reference_user">使用者參考圖</string>
+    <string name="image_reference_add_user">新增使用者參考圖</string>
+    <string name="image_reference_assistants">助理參考圖</string>
+    <string name="image_reference_add_assistant">新增助理欄位</string>
+    <string name="image_reference_choose_assistant">選擇助理</string>
+    <string name="image_reference_bound">已綁定</string>
+    <string name="image_reference_already_bound">該助理已綁定參考圖，每位助理只能設定一張圖片，請直接更換或刪除原圖。</string>
+    <string name="image_reference_assistant_unavailable">該助理或參考圖已無法使用。</string>
+    <string name="image_reference_update_failed">無法更新參考圖，請重試或選擇其他圖片。</string>
+    <string name="image_reference_slot_enable">使用此參考圖</string>
+    <string name="image_reference_replace">更換</string>
+    <string name="image_reference_delete">刪除</string>
+    <string name="chat_message_image_preview">開啟圖片預覽</string>
+    <string name="chat_image_generated">圖片已產生</string>
+    <string name="chat_tool_returned_image">已回傳圖片</string>
+</resources>

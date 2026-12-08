@@ -91,6 +91,7 @@ import me.rerere.rikkahub.ui.hooks.readStringPreference
 import me.rerere.rikkahub.ui.hooks.rememberCustomAsrState
 import me.rerere.rikkahub.ui.hooks.rememberCustomTtsState
 import me.rerere.rikkahub.ui.pages.assistant.AssistantPage
+import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantAlbumPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantBasicPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantDetailPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantExtensionsPage
@@ -124,6 +125,7 @@ import me.rerere.rikkahub.ui.pages.setting.SettingThemePage
 import me.rerere.rikkahub.ui.pages.setting.SettingLiquidGlassPage
 import me.rerere.rikkahub.ui.pages.setting.SettingFilesPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMcpPage
+import me.rerere.rikkahub.ui.pages.setting.SettingImageReferencePage
 import me.rerere.rikkahub.ui.pages.setting.SettingModelPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPage
 import me.rerere.rikkahub.ui.pages.setting.SettingProviderDetailPage
@@ -347,8 +349,11 @@ class RouteActivity : ComponentActivity() {
         val startupNotice by AppStartupNoticeRegistry.notice.collectAsStateWithLifecycle()
 
         val startScreen = remember {
+            val callConversationId = intent?.data?.takeIf {
+                it.scheme == "rikkahub" && it.host == "heartbeat-call" && it.pathSegments.firstOrNull() == "open"
+            }?.let { intent?.getStringExtra("conversationId") }?.let(Uuid::parseOrNull)
             pendingMomentsRoute?.chatScreen() ?: Screen.Chat(
-                id = if (readBooleanPreference("create_new_conversation_on_start", true)) {
+                id = callConversationId?.toString() ?: if (readBooleanPreference("create_new_conversation_on_start", true)) {
                     Uuid.random().toString()
                 } else {
                     readStringPreference("lastConversationId") ?: Uuid.random().toString()
@@ -368,7 +373,7 @@ class RouteActivity : ComponentActivity() {
             val conversationId = invitation.conversationId
             val existingChat = backStack.indexOfLast { (it as? Screen.Chat)?.id == conversationId }
             if (existingChat < 0) {
-                backStack.add(Screen.Chat(conversationId, initialAssistantId = invitation.heartbeatCaller?.assistantId))
+                backStack.add(Screen.Chat(conversationId, initialAssistantId = invitation.caller?.assistantId))
             } else {
                 repeat(backStack.lastIndex - existingChat) { backStack.removeLastOrNull() }
             }
@@ -494,6 +499,10 @@ class RouteActivity : ComponentActivity() {
                                 AssistantDetailPage(key.id)
                             }
 
+                            entry<Screen.AssistantAlbum> { key ->
+                                AssistantAlbumPage(key.id)
+                            }
+
                             entry<Screen.AssistantBasic> { key ->
                                 AssistantBasicPage(key.id)
                             }
@@ -577,6 +586,10 @@ class RouteActivity : ComponentActivity() {
                             entry<Screen.SettingProviderDetail> { key ->
                                 val id = Uuid.parse(key.providerId)
                                 SettingProviderDetailPage(id = id)
+                            }
+
+                            entry<Screen.SettingImageReference> {
+                                SettingImageReferencePage()
                             }
 
                             entry<Screen.SettingModels> {
@@ -701,7 +714,7 @@ class RouteActivity : ComponentActivity() {
                             }
                         }
                     )
-                    currentHeartbeatInvite?.takeUnless { it.id == requestedAnswer }?.let { invitation ->
+                    currentHeartbeatInvite?.takeIf { it.heartbeatCaller != null && it.id != requestedAnswer }?.let { invitation ->
                         HeartbeatIncomingCallBanner(
                             invitation = invitation,
                             onAnswer = { requestHeartbeatVoiceCallAnswer(invitation.id) },
@@ -806,6 +819,9 @@ sealed interface Screen : NavKey {
     data class AssistantDetail(val id: String) : Screen
 
     @Serializable
+    data class AssistantAlbum(val id: String) : Screen
+
+    @Serializable
     data class AssistantBasic(val id: String) : Screen
 
     @Serializable
@@ -867,6 +883,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data class SettingProviderDetail(val providerId: String) : Screen
+
+    @Serializable
+    data object SettingImageReference : Screen
 
     @Serializable
     data object SettingModels : Screen

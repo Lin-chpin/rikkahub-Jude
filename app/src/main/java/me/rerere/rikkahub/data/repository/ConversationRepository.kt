@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.repository
 
+import android.net.Uri
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.db.AppDatabase
+import me.rerere.rikkahub.data.db.fts.MessageFtsChanges
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.FavoriteDAO
@@ -32,6 +34,8 @@ class ConversationRepository(
     private val filesManager: FilesManager,
     private val messageFtsManager: MessageFtsManager,
 ) {
+    private var replacementToken: Any = Any()
+
     companion object {
         private const val PAGE_SIZE = 20
         private const val INITIAL_LOAD_SIZE = 40
@@ -44,7 +48,7 @@ class ConversationRepository(
             limit = limit
         ).map { entity ->
             val nodes = loadMessageNodes(entity.id)
-            conversationEntityToConversation(entity, nodes)
+            conversationEntityToConversation(entity, nodes.nodes)
         }
     }
 
@@ -194,23 +198,34 @@ class ConversationRepository(
         val entity = conversationDAO.getConversationById(uuid.toString())
         return if (entity != null) {
             val nodes = loadMessageNodes(entity.id)
-            conversationEntityToConversation(entity, nodes)
+            conversationEntityToConversation(entity, nodes.nodes)
         } else null
     }
+
+    internal suspend fun getPersistedConversation(uuid: Uuid): Pair<Conversation, PersistedConversationNodes?>? =
+        database.withTransaction {
+            val entity = conversationDAO.getConversationById(uuid.toString()) ?: return@withTransaction null
+            val stored = loadMessageNodes(entity.id)
+            val conversation = conversationEntityToConversation(entity, stored.nodes)
+            val baseline = persistedNodes(conversation).takeIf {
+                stored.hasCanonicalOrder && conversation.messageNodes.size == stored.nodes.size
+            }
+            conversation to baseline
+        }
 
     suspend fun existsConversationById(uuid: Uuid): Boolean {
         return conversationDAO.existsById(uuid.toString())
     }
 
-    suspend fun insertConversation(conversation: Conversation) {
+    internal suspend fun insertConversation(conversation: Conversation): PersistedConversationNodes =
         database.withTransaction {
             conversationDAO.insert(
                 conversationToConversationEntity(conversation)
             )
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
+            messageFtsManager.enqueueConversation(conversation.id.toString())
+            persistedNodes(conversation)
         }
-        messageFtsManager.indexConversation(conversation)
-    }
 
     suspend fun replaceAllConversations(conversations: List<Conversation>) {
         database.withTransaction {
@@ -219,50 +234,99 @@ class ConversationRepository(
                 conversationDAO.insert(conversationToConversationEntity(conversation))
                 saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
             }
-        }
-        messageFtsManager.deleteAll()
-        conversations.forEach { conversation ->
-            messageFtsManager.indexConversation(conversation)
+            messageFtsManager.enqueueAll()
+            // A session that predates a bulk import cannot reuse its old node snapshot.
+            replacementToken = Any()
         }
     }
 
-    suspend fun updateConversation(conversation: Conversation) {
-        val conversationId = conversation.id.toString()
-        val syncPlan = database.withTransaction {
-            val updatedConversationEntity = conversationToConversationEntity(conversation)
-            val updatedNodes = messageNodesToEntities(conversationId, conversation.messageNodes)
-            val currentNodes = messageNodeDAO.getNodesOfConversation(conversationId)
-            val plan = createMessageNodeSyncPlan(
-                currentNodes = currentNodes,
-                updatedNodes = updatedNodes,
-            )
+    internal suspend fun updateConversation(
+        conversation: Conversation,
+        baseline: PersistedConversationNodes?,
+    ): PersistedConversationNodes = database.withTransaction {
+        updateConversationInTransaction(conversation, baseline)
+        persistedNodes(conversation)
+    }
 
-            conversationDAO.update(updatedConversationEntity)
-            plan.deletes.chunked(NODE_DELETE_BATCH_SIZE).forEach { nodeIds ->
-                messageNodeDAO.deleteByIds(nodeIds)
-            }
-            if (plan.updates.isNotEmpty()) {
-                messageNodeDAO.updateAll(plan.updates)
-            }
-            if (plan.inserts.isNotEmpty()) {
-                messageNodeDAO.insertNewAll(plan.inserts)
-            }
-            plan
+    internal suspend fun updateAlbumConversation(
+        conversation: Conversation,
+        baseline: PersistedConversationNodes?,
+        image: AssistantAlbumImage,
+    ): PersistedConversationNodes? = database.withTransaction {
+        val conversationId = image.conversationId.toString()
+        val stored = conversationDAO.getConversationById(conversationId) ?: return@withTransaction null
+        if (stored.assistantId != image.assistantId.toString()) return@withTransaction null
+        if (baseline != null && baseline.replacementToken !== replacementToken) return@withTransaction null
+        val node = messageNodeDAO.getNodesByIds(conversationId, listOf(image.nodeId.toString())).singleOrNull()
+            ?: return@withTransaction null
+        val message = decodeAlbumMessages(node.messages).getOrNull(image.variantIndex)
+        if (message?.matchesAlbumImage(image) != true) return@withTransaction null
+
+        updateConversationInTransaction(conversation, baseline)
+        persistedNodes(conversation)
+    }
+
+    internal suspend fun deleteAlbumFileIfUnreferenced(imageUrl: String, delete: suspend () -> Unit) {
+        val uri = Uri.parse(imageUrl)
+        if (uri.scheme != "file" && !imageUrl.startsWith('/')) return
+        val name = uri.lastPathSegment?.takeIf(String::isNotBlank) ?: return
+        val encodedName = uri.encodedPath?.substringAfterLast('/')?.takeIf(String::isNotBlank) ?: name
+        // Match the file name conservatively so alternate encodings or saved snapshots retain the file.
+        database.withTransaction {
+            if (!messageNodeDAO.hasAttachmentReference(encodedName, name)) delete()
         }
-        messageFtsManager.updateConversation(
-            conversation = conversation,
-            changedNodeIds = syncPlan.ftsNodeIds,
+    }
+
+    private suspend fun updateConversationInTransaction(
+        conversation: Conversation,
+        baseline: PersistedConversationNodes?,
+    ) {
+        val conversationId = conversation.id.toString()
+        val plan = if (baseline != null && baseline.replacementToken === replacementToken) {
+            createMessageNodeSyncPlan(baseline.nodes, conversation.messageNodes) { index, node ->
+                messageNodeToEntity(conversationId, index, node)
+            }
+        } else {
+            createMessageNodeSyncPlan(
+                currentNodes = messageNodeDAO.getNodesOfConversation(conversationId),
+                updatedNodes = messageNodesToEntities(conversationId, conversation.messageNodes),
+            )
+        }
+
+        conversationDAO.update(conversationMetadataEntity(conversation))
+        plan.deletes.chunked(NODE_DELETE_BATCH_SIZE).forEach { messageNodeDAO.deleteByIds(it) }
+        if (plan.updates.isNotEmpty()) {
+            messageNodeDAO.updateAll(plan.updates)
+        }
+        if (plan.inserts.isNotEmpty()) {
+            messageNodeDAO.insertNewAll(plan.inserts)
+        }
+        val insertedIds = plan.inserts.mapTo(mutableSetOf(), MessageNodeEntity::id)
+        messageFtsManager.enqueueUpdate(
+            conversationId,
+            MessageFtsChanges(added = insertedIds, touched = plan.ftsNodeIds - insertedIds),
         )
     }
 
-    internal suspend fun appendMessageNode(conversation: Conversation, node: MessageNode) {
-        require(node.messages.none { it.hasBase64Part() })
-        database.withTransaction {
+    internal suspend fun appendMessageNode(
+        conversation: Conversation,
+        node: MessageNode,
+        baseline: PersistedConversationNodes,
+    ): PersistedConversationNodes = database.withTransaction {
+        if (baseline.replacementToken === replacementToken) {
+            val conversationId = conversation.id.toString()
+            val entity = messageNodeToEntity(conversationId, conversation.messageNodes.lastIndex, node)
             conversationDAO.update(conversationMetadataEntity(conversation))
-            messageNodeDAO.insertNewAll(listOf(messageNodeToEntity(conversation.id.toString(), conversation.messageNodes.lastIndex, node)))
-            messageFtsManager.indexAppendedNode(conversation, node)
+            messageNodeDAO.insertNewAll(listOf(entity))
+            messageFtsManager.enqueueUpdate(conversationId, MessageFtsChanges(added = setOf(entity.id)))
+        } else {
+            updateConversationInTransaction(conversation, baseline = null)
         }
+        persistedNodes(conversation)
     }
+
+    private fun persistedNodes(conversation: Conversation) =
+        PersistedConversationNodes(conversation.messageNodes, replacementToken)
 
     suspend fun deleteConversation(conversation: Conversation, deleteFiles: Boolean = true) {
         // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
@@ -271,30 +335,20 @@ class ConversationRepository(
         } else {
             conversation
         }
-        messageFtsManager.deleteConversation(conversation.id.toString())
         database.withTransaction {
             // message_node 会通过 CASCADE 自动删除
             conversationDAO.delete(
                 conversationToConversationEntity(conversation)
             )
+            messageFtsManager.enqueueConversation(conversation.id.toString())
         }
         if (deleteFiles) filesManager.deleteChatFiles(fullConversation.files)
     }
 
     suspend fun searchMessages(keyword: String) = messageFtsManager.search(keyword)
 
-    suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) {
-        messageFtsManager.deleteAll()
-        val allIds = conversationDAO.getAllIds()
-        val total = allIds.size
-        allIds.forEachIndexed { index, id ->
-            val entity = conversationDAO.getConversationById(id) ?: return@forEachIndexed
-            val nodes = loadMessageNodes(entity.id)
-            val conversation = conversationEntityToConversation(entity, nodes)
-            messageFtsManager.indexConversation(conversation)
-            onProgress(index + 1, total)
-        }
-    }
+    suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) =
+        messageFtsManager.rebuildAllIndexes(onProgress)
 
     suspend fun deleteConversationOfAssistant(assistantId: Uuid) {
         getConversationsOfAssistant(assistantId).first().forEach { conversation ->
@@ -378,7 +432,7 @@ class ConversationRepository(
         )
     }
 
-    private suspend fun loadMessageNodes(conversationId: String): List<MessageNode> {
+    private suspend fun loadMessageNodes(conversationId: String): LoadedMessageNodes {
         val favoriteNodeIds = favoriteDAO
             .getFavoriteNodeIdsOfConversation(conversationId)
             .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
@@ -386,6 +440,7 @@ class ConversationRepository(
 
         return database.withTransaction {
             val nodes = mutableListOf<MessageNode>()
+            var hasCanonicalOrder = true
             var offset = 0
             val pageSize = 64
             while (true) {
@@ -393,6 +448,7 @@ class ConversationRepository(
                 val page = messageNodeDAO.getNodesOfConversationPaged(conversationId, pageSize, offset)
                 if (page.isEmpty()) break
                 page.forEach { entity ->
+                    if (entity.nodeIndex != nodes.size) hasCanonicalOrder = false
                     val messages = JsonInstant.decodeFromString<List<UIMessage>>(entity.messages)
                     val nodeId = Uuid.parse(entity.id)
                     nodes.add(
@@ -406,7 +462,7 @@ class ConversationRepository(
                 }
                 offset += page.size
             }
-            nodes
+            LoadedMessageNodes(nodes, hasCanonicalOrder)
         }
     }
 
@@ -417,15 +473,21 @@ class ConversationRepository(
     private fun messageNodesToEntities(conversationId: String, nodes: List<MessageNode>): List<MessageNodeEntity> =
         nodes.mapIndexed { index, node -> messageNodeToEntity(conversationId, index, node) }
 
-    private fun messageNodeToEntity(conversationId: String, index: Int, node: MessageNode): MessageNodeEntity =
-        MessageNodeEntity(
+    private fun messageNodeToEntity(conversationId: String, index: Int, node: MessageNode): MessageNodeEntity {
+        require(node.messages.none(UIMessage::hasBase64Part))
+        return MessageNodeEntity(
             id = node.id.toString(),
             conversationId = conversationId,
             nodeIndex = index,
             messages = JsonInstant.encodeToString(node.messages),
             selectIndex = node.selectIndex,
         )
+    }
 }
+
+private data class LoadedMessageNodes(val nodes: List<MessageNode>, val hasCanonicalOrder: Boolean)
+
+internal data class PersistedConversationNodes(val nodes: List<MessageNode>, val replacementToken: Any)
 
 /**
  * 轻量级的会话查询结果，不包含 nodes 和 suggestions 字段

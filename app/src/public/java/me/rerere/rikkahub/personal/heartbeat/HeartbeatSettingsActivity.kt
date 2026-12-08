@@ -213,6 +213,20 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                                     LocalToolOption.VoiceCall in currentAssistant.localTools
                             },
+                            onOpenVivoCallSettings = if (
+                                LocalToolOption.VoiceCall in currentAssistant.localTools &&
+                                (Build.MANUFACTURER.equals("vivo", ignoreCase = true) ||
+                                    Build.BRAND.equals("iQOO", ignoreCase = true))
+                            ) {
+                                {
+                                    openCallPermissionSettings(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+                                        Intent(Settings.ACTION_SETTINGS),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             accessibilityReady = sentinelAccessibilityReady.takeIf {
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                             },

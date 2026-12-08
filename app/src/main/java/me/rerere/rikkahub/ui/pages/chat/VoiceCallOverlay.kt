@@ -91,6 +91,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.Locale
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.GenerationTimingTrace
 import me.rerere.common.android.DiagnosticLogStore
@@ -1410,6 +1411,13 @@ fun VoiceCallOverlay(
                                 if (index < displayItems.lastIndex) {
                                     Spacer(Modifier.height(10.dp))
                                 }
+                            }
+                            if (message.annotations.any { it is UIMessageAnnotation.StreamOutputStopped }) {
+                                Text(
+                                    text = stringResource(R.string.generation_repetition_stopped),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
                             }
                         }
                         item(

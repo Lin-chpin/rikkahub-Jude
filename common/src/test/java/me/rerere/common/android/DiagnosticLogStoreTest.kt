@@ -14,6 +14,30 @@ import java.nio.file.Files
 
 class DiagnosticLogStoreTest {
     @Test
+    fun generationSummaryPersistsOnlyTypedRequestStatistics() {
+        val fields = mapOf(
+            DiagnosticField.SOURCE to DiagnosticValue.EnumValue("Moments"),
+            DiagnosticField.INPUT_TOKENS to DiagnosticValue.NotReported,
+            DiagnosticField.CACHED_TOKENS to DiagnosticValue.NumberValue(0),
+            DiagnosticField.CONVERSATION_TAG to DiagnosticValue.ConversationTagValue("0123456789abcdef01234567"),
+            DiagnosticField.TURN to DiagnosticValue.NumberValue(8),
+            DiagnosticField.TOOL_CONTINUATION_INDEX to DiagnosticValue.NumberValue(1),
+            DiagnosticField.TOOL_RESULT_BYTES to DiagnosticValue.NumberValue(230),
+            DiagnosticField.HISTORY_TEXT_BYTES to DiagnosticValue.NumberValue(-1),
+        )
+        val sanitized = sanitizeFields(DiagnosticEventKind.GENERATION_STAGE, fields)
+        assertEquals(JsonPrimitive("Moments"), sanitized[DiagnosticField.SOURCE])
+        assertEquals(JsonPrimitive("未上报"), sanitized[DiagnosticField.INPUT_TOKENS])
+        assertEquals(JsonPrimitive(0L), sanitized[DiagnosticField.CACHED_TOKENS])
+        assertEquals(JsonPrimitive("0123456789abcdef01234567"), sanitized[DiagnosticField.CONVERSATION_TAG])
+        assertEquals(JsonPrimitive(8L), sanitized[DiagnosticField.TURN])
+        assertEquals(JsonPrimitive(1L), sanitized[DiagnosticField.TOOL_CONTINUATION_INDEX])
+        assertEquals(JsonPrimitive(230L), sanitized[DiagnosticField.TOOL_RESULT_BYTES])
+        assertFalse(DiagnosticField.HISTORY_TEXT_BYTES in sanitized)
+        assertEquals(setOf(DiagnosticField.SOURCE), sanitizeFields(DiagnosticEventKind.TEXT_LOG, fields).keys)
+    }
+
+    @Test
     fun sentinelAccessibilitySignalsRetainTypedBooleans() {
         val fields = mapOf(
             DiagnosticField.STATE to DiagnosticValue.EnumValue("unbound"),
@@ -321,7 +345,14 @@ class DiagnosticLogStoreTest {
                     sequence = 0,
                     timestampMillis = 3,
                     kind = DiagnosticEventKind.GENERATION_STAGE,
-                    fields = mapOf(DiagnosticField.STAGE to JsonPrimitive("generation_summary")),
+                    fields = sanitizeFields(
+                        DiagnosticEventKind.GENERATION_STAGE,
+                        mapOf(
+                            DiagnosticField.STAGE to DiagnosticValue.EnumValue("generation_summary"),
+                            DiagnosticField.INPUT_TOKENS to DiagnosticValue.NotReported,
+                            DiagnosticField.CACHED_TOKENS to DiagnosticValue.NumberValue(0),
+                        ),
+                    ),
                 ),
             )
             writer.flushSync()
@@ -332,6 +363,10 @@ class DiagnosticLogStoreTest {
             assertTrue(exported.contains("provider_first_chunk_consumed"))
             assertTrue(exported.contains("generation_summary"))
             assertEquals(2, exported.trim().lines().size)
+            val summary = Json.parseToJsonElement(exported.trim().lines().last()) as JsonObject
+            val fields = summary.getValue("fields") as JsonObject
+            assertEquals(JsonPrimitive("未上报"), fields["input_tokens"])
+            assertEquals(JsonPrimitive(0L), fields["cached_tokens"])
         } finally {
             writer.close()
             root.deleteRecursively()

@@ -2,6 +2,8 @@
   <string name="heartbeat_setup_call_overlay_title">Call banners over other apps</string>
   <string name="heartbeat_setup_call_overlay_missing">Show a call banner over other apps. When disabled, calls use system notifications.</string>
   <string name="heartbeat_setup_full_screen_call_title">Lock-screen calls</string>
+  <string name="heartbeat_setup_vivo_call_title">vivo and iQOO call permissions</string>
+  <string name="heartbeat_setup_vivo_call_detail">If the call screen or banner does not appear, open app settings and check lock-screen display and background pop-ups under Permissions.</string>
   <string name="heartbeat_setup_full_screen_call_missing">Let incoming calls wake the screen and show call controls while locked. If the call screen does not appear, check your phone’s app permissions for lock-screen display or background pop-ups.</string>
   <string name="heartbeat_setup_status_optional">Optional</string>
   <string name="heartbeat_setup_title">启用前检查</string>

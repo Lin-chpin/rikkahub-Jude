@@ -83,14 +83,40 @@ enum class SentinelAccessibilityState { CONNECTED, UNBOUND, DISABLED }
 internal data class SentinelAccessibilitySignals(
     val serviceReady: Boolean,
     val enabledByManager: Boolean,
-    val settingsSecureFound: Boolean?,
+    val settingsSecureFound: Boolean,
+    val settingsSecureReadable: Boolean,
+    val settingsAccessibilityEnabled: Boolean? = null,
 ) {
     fun state(inRebindGrace: Boolean): SentinelAccessibilityState = when {
         serviceReady -> SentinelAccessibilityState.CONNECTED
+        inRebindGrace -> SentinelAccessibilityState.UNBOUND
+        settingsAccessibilityEnabled == false -> SentinelAccessibilityState.DISABLED
         // An empty manager list can also mean that Android has yet to bind the service.
-        inRebindGrace || enabledByManager || settingsSecureFound != false -> SentinelAccessibilityState.UNBOUND
+        enabledByManager || !settingsSecureReadable || settingsSecureFound ->
+            SentinelAccessibilityState.UNBOUND
         else -> SentinelAccessibilityState.DISABLED
     }
+}
+
+internal fun readSentinelAccessibilitySignals(
+    serviceReady: Boolean,
+    enabledByManager: Boolean,
+    readServices: () -> String?,
+    readAccessibilityEnabled: () -> Int,
+    matchesService: (String) -> Boolean,
+): SentinelAccessibilitySignals {
+    val secure = runCatching {
+        val services = readServices()
+        val enabled = readAccessibilityEnabled() != 0
+        enabled to (enabled && !services.isNullOrBlank() && services.split(':').any(matchesService))
+    }
+    return SentinelAccessibilitySignals(
+        serviceReady = serviceReady,
+        enabledByManager = enabledByManager,
+        settingsSecureFound = secure.getOrNull()?.second == true,
+        settingsSecureReadable = secure.isSuccess,
+        settingsAccessibilityEnabled = secure.getOrNull()?.first,
+    )
 }
 
 /**
@@ -129,20 +155,25 @@ object SentinelReadiness {
         }.getOrDefault(false)
 
         val target = ComponentName(context, SentinelCaptureService::class.java)
-        val settingsSecureFound = runCatching {
-            AndroidSettings.Secure.getString(
-                context.contentResolver,
-                AndroidSettings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            )?.split(':')?.any { ComponentName.unflattenFromString(it) == target }
-        }.getOrNull()
-        return SentinelAccessibilitySignals(SentinelCaptureService.ready(), enabledByManager, settingsSecureFound)
+        val resolver = context.contentResolver
+        return readSentinelAccessibilitySignals(
+            serviceReady = SentinelCaptureService.ready(),
+            enabledByManager = enabledByManager,
+            readServices = {
+                AndroidSettings.Secure.getString(resolver, AndroidSettings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            },
+            readAccessibilityEnabled = {
+                AndroidSettings.Secure.getInt(resolver, AndroidSettings.Secure.ACCESSIBILITY_ENABLED, 0)
+            },
+            matchesService = { ComponentName.unflattenFromString(it) == target },
+        )
     }
 
     private fun accessibilityState(context: Context): SentinelAccessibilityState {
         val signals = readAccessibility(context)
         val state = signals.state(inRebindGrace = SystemClock.elapsedRealtime() < rebindGraceUntil)
-        val secureFound = signals.settingsSecureFound == true
-        val secureReadable = signals.settingsSecureFound != null
+        val secureFound = signals.settingsSecureFound
+        val secureReadable = signals.settingsSecureReadable
         Log.i(
             TAG,
             "accessibility=$state serviceReady=${signals.serviceReady} enabledByManager=${signals.enabledByManager} " +

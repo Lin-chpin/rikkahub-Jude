@@ -1,6 +1,8 @@
 package me.rerere.ai.util
 
 import android.util.Log
+import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.core.TokenUsage
 import me.rerere.common.android.DiagnosticEventKind
 import me.rerere.common.android.DiagnosticField
 import me.rerere.common.android.DiagnosticLogStore
@@ -19,11 +21,24 @@ class GenerationTimingTrace(
     private val recordSummary: (Map<DiagnosticField, DiagnosticValue>) -> Unit = { fields ->
         DiagnosticLogStore.record(DiagnosticEventKind.GENERATION_STAGE, fields)
     },
+    private val request: GenerationRequestCorrelation? = null,
 ) {
     private val traceId = startedAt.toString(16)
     private val recordedStages = ConcurrentHashMap.newKeySet<String>()
     private val firstTextAtMillis = AtomicLong(NO_FIRST_TEXT_MILLIS)
     private val finished = AtomicBoolean(false)
+    @Volatile private var composition: RequestComposition? = null
+    private var reportedInputTokens: Int? = null
+    private var reportedCachedTokens: Int? = null
+
+    fun requestPrepared(body: JsonObject) {
+        composition = body.requestComposition()
+    }
+
+    fun tokenUsage(usage: TokenUsage) {
+        if (usage.promptTokensReported && usage.promptTokens >= 0) reportedInputTokens = usage.promptTokens
+        if (usage.cachedTokensReported && usage.cachedTokens >= 0) reportedCachedTokens = usage.cachedTokens
+    }
 
     fun firstText(stage: String, message: UIMessage?) {
         if (stage in recordedStages) return
@@ -60,6 +75,25 @@ class GenerationTimingTrace(
                 put(DiagnosticField.MODEL_ID, DiagnosticValue.ModelIdValue(modelId))
                 put(DiagnosticField.DURATION_MS, DiagnosticValue.NumberValue(durationMillis))
                 put(DiagnosticField.RESULT, DiagnosticValue.EnumValue(result))
+                request?.let { correlation ->
+                    correlation.conversationTag?.let {
+                        put(DiagnosticField.CONVERSATION_TAG, DiagnosticValue.ConversationTagValue(it))
+                    }
+                    put(DiagnosticField.TURN, DiagnosticValue.NumberValue(correlation.turn.toLong()))
+                    put(
+                        DiagnosticField.TOOL_CONTINUATION_INDEX,
+                        DiagnosticValue.NumberValue(correlation.toolContinuationIndex.toLong()),
+                    )
+                    put(DiagnosticField.INPUT_TOKENS, reportedInputTokens.toDiagnosticTokenCount())
+                    put(DiagnosticField.CACHED_TOKENS, reportedCachedTokens.toDiagnosticTokenCount())
+                }
+                composition?.let { bytes ->
+                    put(DiagnosticField.SYSTEM_PROMPT_BYTES, DiagnosticValue.NumberValue(bytes.systemBytes))
+                    put(DiagnosticField.HISTORY_TEXT_BYTES, DiagnosticValue.NumberValue(bytes.historyTextBytes))
+                    put(DiagnosticField.IMAGE_BYTES, DiagnosticValue.NumberValue(bytes.imageBytes))
+                    put(DiagnosticField.TOOL_DEFINITION_BYTES, DiagnosticValue.NumberValue(bytes.toolDefinitionBytes))
+                    put(DiagnosticField.TOOL_RESULT_BYTES, DiagnosticValue.NumberValue(bytes.toolResultBytes))
+                }
                 firstTextAtMillis.get().takeIf { it >= 0 }?.let {
                     put(DiagnosticField.FIRST_TOKEN_MS, DiagnosticValue.NumberValue(it))
                 }
@@ -67,6 +101,15 @@ class GenerationTimingTrace(
         )
     }
 }
+
+data class GenerationRequestCorrelation(
+    val conversationTag: String?,
+    val turn: Int,
+    val toolContinuationIndex: Int,
+)
+
+private fun Int?.toDiagnosticTokenCount(): DiagnosticValue =
+    this?.let { DiagnosticValue.NumberValue(it.toLong()) } ?: DiagnosticValue.NotReported
 
 private const val NO_FIRST_TEXT_MILLIS = -1L
 

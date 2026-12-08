@@ -72,6 +72,13 @@ internal fun toolExecutionFailure(stage: String, error: Throwable? = null): Stri
             if (failure?.code == "mcp_one_of_validation_failed") {
                 failure.cause?.message?.take(240)?.let { put("details", it) }
             }
+            when (val cause = failure?.cause) {
+                is ImageGenerationUnavailableException,
+                is ImageReferenceUnavailableException,
+                is me.rerere.ai.provider.ImageReferenceUnsupportedException -> cause.message?.let {
+                    put("details", it)
+                }
+            }
             put("message", "Tool operation failed")
         })
     }.toString()
@@ -91,7 +98,11 @@ internal fun JsonElement?.toolExecutionFailureMessage(): String? {
         stage == "argument_parsing" -> "工具参数缺少必填项或格式无效。"
         stage == "response_parsing" -> "工具响应解析或格式校验失败。"
         stage == "configuration" && code == "image_generation_unavailable" ->
-            "没有配置生图模型，而且当前聊天模型也不支持生图。请在模型设置中配置生图模型，或选择支持生图的聊天模型。"
+            IMAGE_MODEL_REQUIRED
+        stage == "configuration" && code == "image_reference_unsupported" ->
+            "当前所选生图模型或接口不支持参考图锁脸，请更换支持参考图的模型或关闭生图参考。"
+        stage == "configuration" && code == "image_reference_missing" ->
+            IMAGE_REFERENCE_UNAVAILABLE
         providerCode in setOf("invalid_api_key", "authentication_error", "unauthorized") -> "第三方服务身份验证失败。"
         providerCode in setOf("payment_issue", "payment_required", "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached") ->
             "第三方服务要求检查账户付款状态或可用额度。"

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -84,12 +83,12 @@ import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.ai.toolExecutionFailureMessage
 import me.rerere.rikkahub.data.model.MemoryScope
+import me.rerere.rikkahub.data.repository.IMAGE_TOOL_OUTPUT_REMOVED
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.voice.chatVoiceReplyError
 import me.rerere.rikkahub.data.voice.userMessage
 import me.rerere.rikkahub.ui.components.richtext.HighlightCodeBlock
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
-import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.DotLoading
 import me.rerere.rikkahub.ui.components.ui.Favicon
@@ -182,7 +181,9 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         null
     }
     val toolFailure = content.toolExecutionFailureMessage()
-    val images = tool.output.filterIsInstance<UIMessagePart.Image>()
+    val hasImages = tool.output.any { it is UIMessagePart.Image }
+    val imagesRemoved = tool.toolName == ToolNames.GENERATE_IMAGE &&
+        (tool.output.singleOrNull() as? UIMessagePart.Text)?.text == IMAGE_TOOL_OUTPUT_REMOVED
 
     val title = when (tool.toolName) {
         ToolNames.MEMORY -> when (memoryAction) {
@@ -228,7 +229,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         ToolNames.SCRAPE_WEB -> arguments.getStringContent("url") != null
         ToolNames.TTS -> arguments.getStringContent("text") != null || voiceReplyError != null
         else -> false
-    } || isDenied || images.isNotEmpty() || toolFailure != null
+    } || isDenied || hasImages || imagesRemoved || toolFailure != null
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
@@ -287,7 +288,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         } else {
             null
         },
-        onClick = if (content != null || voiceReplyError != null || isPending || images.isNotEmpty()) {
+        onClick = if (content != null || voiceReplyError != null || isPending || hasImages) {
             { showResult = true }
         } else {
             null
@@ -388,21 +389,20 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                             }
                         }
                     }
-                    if (images.isNotEmpty()) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.wrapContentWidth(),
-                        ) {
-                            items(images) { image ->
-                                ZoomableAsyncImage(
-                                    model = image.url,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .height(64.dp)
-                                        .wrapContentWidth(),
-                                )
-                            }
-                        }
+                    if (hasImages && toolFailure == null) {
+                        Text(
+                            text = stringResource(
+                                if (tool.toolName == ToolNames.GENERATE_IMAGE) R.string.chat_image_generated
+                                else R.string.chat_tool_returned_image,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (imagesRemoved) {
+                        Text(
+                            text = stringResource(R.string.chat_tool_images_removed),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                     if (isDenied) {
                         val reason = (tool.approvalState as ToolApprovalState.Denied).reason
@@ -436,7 +436,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             memoryScope = memoryScope,
             arguments = arguments,
             content = content,
-            output = tool.output,
+            output = tool.output.filterNot { it is UIMessagePart.Image },
             onDismissRequest = { showResult = false }
         )
     }
@@ -717,12 +717,6 @@ private fun GenericToolPreview(
                                 }.getOrElse { part.text },
                                 language = "json",
                                 style = TextStyle(fontSize = 10.sp, lineHeight = 12.sp)
-                            )
-
-                            is UIMessagePart.Image -> ZoomableAsyncImage(
-                                model = part.url,
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxWidth(),
                             )
 
                             else -> {}

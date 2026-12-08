@@ -3,7 +3,6 @@ package me.rerere.rikkahub.data.datastore
 import android.content.Context
 import android.util.Log
 import androidx.datastore.core.IOException
-import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.SharedPreferencesMigration
@@ -15,11 +14,13 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import io.pebbletemplates.pebble.PebbleEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
@@ -39,6 +40,7 @@ import me.rerere.asr.ASRProviderSetting
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV1Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV2Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
+import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.InjectionPosition
@@ -76,7 +78,7 @@ private val Context.settingsStore by preferencesDataStore(
 )
 
 class SettingsStore(
-    context: Context,
+    private val context: Context,
     scope: AppScope,
 ) : KoinComponent {
     companion object {
@@ -104,6 +106,7 @@ class SettingsStore(
         val TRANSLATE_MODEL = stringPreferencesKey("translate_model")
         val SUGGESTION_MODEL = stringPreferencesKey("suggestion_model")
         val IMAGE_GENERATION_MODEL = stringPreferencesKey("image_generation_model")
+        val IMAGE_REFERENCE_CONFIG = stringPreferencesKey("image_reference_config")
         val IMAGE_GENERATION_OPENAI_CONFIG = stringPreferencesKey("image_generation_openai_config")
         val TITLE_PROMPT = stringPreferencesKey("title_prompt")
         val TRANSLATION_PROMPT = stringPreferencesKey("translation_prompt")
@@ -172,7 +175,7 @@ class SettingsStore(
 
         suspend fun restoreBeforeInitialization(context: Context, settings: Settings) {
             require(!settings.init) { "Cannot restore uninitialized settings" }
-            persistSettings(context.settingsStore, settings)
+            persistImportedSettings(context, settings)
         }
     }
 
@@ -195,6 +198,9 @@ class SettingsStore(
                 suggestionModelId = preferences[SUGGESTION_MODEL]?.let { Uuid.parse(it) }
                     ?: DEFAULT_AUTO_MODEL_ID,
                 imageGenerationModelId = preferences[IMAGE_GENERATION_MODEL]?.let { Uuid.parse(it) } ?: Uuid.random(),
+                imageReferenceConfig = preferences[IMAGE_REFERENCE_CONFIG]?.let {
+                    JsonInstant.decodeFromString<ImageReferenceConfig>(it)
+                } ?: ImageReferenceConfig(),
                 imageGenerationOpenAIConfig = preferences[IMAGE_GENERATION_OPENAI_CONFIG]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: ImageGenerationOpenAIConfig(),
@@ -428,6 +434,11 @@ class SettingsStore(
         }
     }
 
+    internal suspend fun replaceImportedSettings(settings: Settings) {
+        require(!settings.init) { "Cannot restore uninitialized settings" }
+        persistImportedSettings(context, settings)
+    }
+
     suspend fun updateAssistant(assistantId: Uuid) {
         dataStore.edit { preferences ->
             preferences[SELECT_ASSISTANT] = assistantId.toString()
@@ -504,11 +515,20 @@ class SettingsStore(
     }
 }
 
-private suspend fun persistSettings(dataStore: DataStore<Preferences>, settings: Settings) {
-    dataStore.edit { preferences ->
-        persistSettings(preferences, settings)
+private suspend fun persistImportedSettings(context: Context, settings: Settings) =
+    withContext(NonCancellable + Dispatchers.IO) {
+        var removedPaths = emptyList<String>()
+        context.settingsStore.edit { preferences ->
+            val localConfig = preferences[SettingsStore.IMAGE_REFERENCE_CONFIG]?.let {
+                JsonInstant.decodeFromString<ImageReferenceConfig>(it)
+            } ?: ImageReferenceConfig()
+            val importedAssistants = settings.assistants.mapTo(mutableSetOf()) { it.id.toString() }
+            val (retained, removed) = localConfig.assistantRefs.partition { it.assistantId in importedAssistants }
+            removedPaths = removed.map { it.imagePath }
+            persistSettings(preferences, settings.copy(imageReferenceConfig = localConfig.copy(assistantRefs = retained)))
+        }
+        removedPaths.forEach { FilesManager.deleteImageReferenceFile(context, it) }
     }
-}
 
 private fun persistSettings(preferences: MutablePreferences, settings: Settings) {
         preferences[SettingsStore.DYNAMIC_COLOR] = settings.dynamicColor
@@ -530,6 +550,7 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.TRANSLATE_MODEL] = settings.translateModeId.toString()
         preferences[SettingsStore.SUGGESTION_MODEL] = settings.suggestionModelId.toString()
         preferences[SettingsStore.IMAGE_GENERATION_MODEL] = settings.imageGenerationModelId.toString()
+        preferences[SettingsStore.IMAGE_REFERENCE_CONFIG] = JsonInstant.encodeToString(settings.imageReferenceConfig)
         preferences[SettingsStore.IMAGE_GENERATION_OPENAI_CONFIG] =
             JsonInstant.encodeToString(settings.imageGenerationOpenAIConfig)
         preferences[SettingsStore.TITLE_PROMPT] = settings.titlePrompt
@@ -615,6 +636,7 @@ data class Settings(
     val chatModelId: Uuid = Uuid.random(),
     val titleModelId: Uuid = Uuid.random(),
     val imageGenerationModelId: Uuid = Uuid.random(),
+    val imageReferenceConfig: ImageReferenceConfig = ImageReferenceConfig(),
     val imageGenerationOpenAIConfig: ImageGenerationOpenAIConfig = ImageGenerationOpenAIConfig(),
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
     val translateModeId: Uuid = Uuid.random(),

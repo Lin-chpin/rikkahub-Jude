@@ -261,6 +261,7 @@ internal class MomentsReplyGenerator(
             conversationId = conversation.id,
             sessionIdOverride = "moments-${conversation.id}",
             requestSource = "Moments",
+            diagnosticTurn = conversation.currentMessages.count { it.role == MessageRole.USER },
             messages = chatHistory + messages,
             inputTransformers = chatInputTransformers + templateTransformer,
             assistant = assistant.copy(streamOutput = false),

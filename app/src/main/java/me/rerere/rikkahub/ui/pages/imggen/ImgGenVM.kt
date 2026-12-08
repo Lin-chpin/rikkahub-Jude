@@ -22,6 +22,9 @@ import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.rikkahub.data.ai.ImageGenerationService
+import me.rerere.rikkahub.data.ai.ImageReferenceSubject
+import me.rerere.rikkahub.data.ai.resolveImageGenerationTarget
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.GenMediaEntity
 import me.rerere.rikkahub.data.files.FilesManager
@@ -137,8 +140,8 @@ class ImgGenVM(
                 _error.value = null
                 _currentGeneratedImages.value = emptyList()
 
-                val settings = settingsStore.settingsFlow.first()
-                val target = imageGenerationService.resolveTarget(settings)
+                val settings = settingsStore.settingsFlowRaw.first()
+                val target = resolveImageGenerationTarget(settings)
 
                 val params = ImageGenerationParams(
                     model = target.model,
@@ -149,7 +152,13 @@ class ImgGenVM(
                     customBody = target.model.customBodies + target.customBody,
                 )
 
-                val result = imageGenerationService.generate(target, params)
+                val result = imageGenerationService.generate(
+                    target = target,
+                    params = params,
+                    settings = settings,
+                    assistant = settings.getCurrentAssistant(),
+                    referenceSubjects = ImageReferenceSubject.entries.toSet(),
+                )
 
                 val newImages = mutableListOf<GeneratedImage>()
 
@@ -190,8 +199,8 @@ class ImgGenVM(
                 _error.value = null
                 _currentGeneratedImages.value = emptyList()
 
-                val settings = settingsStore.settingsFlow.first()
-                val target = imageGenerationService.resolveTarget(settings)
+                val settings = settingsStore.settingsFlowRaw.first()
+                val target = resolveImageGenerationTarget(settings)
 
                 val sourceImages = _referenceImages.value
                 val params = ImageEditParams(
@@ -204,7 +213,12 @@ class ImgGenVM(
                     customBody = target.model.customBodies + target.customBody,
                 )
 
-                val result = imageGenerationService.edit(target, params)
+                val result = imageGenerationService.edit(
+                    target = target,
+                    params = params,
+                    settings = settings,
+                    assistant = settings.getCurrentAssistant(),
+                )
 
                 val newImages = mutableListOf<GeneratedImage>()
 

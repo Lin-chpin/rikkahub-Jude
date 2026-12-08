@@ -1,0 +1,3 @@
+<resources>
+    <string name="generation_repetition_stopped">偵測到異常循環輸出，已自動停止。</string>
+</resources>

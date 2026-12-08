@@ -3,6 +3,8 @@
   <string name="heartbeat_setup_call_overlay_title">跨应用来电横幅</string>
   <string name="heartbeat_setup_call_overlay_missing">开启后可在其他应用上方显示来电横幅。关闭时由系统通知提醒。</string>
   <string name="heartbeat_setup_full_screen_call_title">锁屏来电</string>
+  <string name="heartbeat_setup_vivo_call_title">vivo 和 iQOO 来电权限</string>
+  <string name="heartbeat_setup_vivo_call_detail">如果锁屏来电界面或后台横幅没有出现，打开应用设置，在权限页检查「锁屏显示」和「后台弹出界面」。</string>
   <string name="heartbeat_setup_full_screen_call_missing">开启全屏通知后，息屏来电可亮屏并显示接听和挂断按钮。如果锁屏不显示来电界面，请在系统应用权限中检查「锁屏显示」或「后台弹出界面」。</string>
   <string name="heartbeat_setup_status_optional">可选</string>
 </resources>

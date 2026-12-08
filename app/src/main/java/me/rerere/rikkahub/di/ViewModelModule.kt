@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.di
 
 import me.rerere.rikkahub.ui.pages.assistant.AssistantVM
+import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantAlbumVM
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantDetailVM
 import me.rerere.rikkahub.ui.pages.backup.BackupVM
 import me.rerere.rikkahub.ui.pages.chat.ChatDrawerVM
@@ -18,6 +19,7 @@ import me.rerere.rikkahub.ui.pages.extensions.PromptVM
 import me.rerere.rikkahub.ui.pages.extensions.QuickMessagesVM
 import me.rerere.rikkahub.ui.pages.extensions.SkillDetailVM
 import me.rerere.rikkahub.ui.pages.extensions.SkillsVM
+import me.rerere.rikkahub.ui.pages.setting.SettingImageReferenceVM
 import me.rerere.rikkahub.ui.pages.setting.SettingVM
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerVM
 import me.rerere.rikkahub.ui.pages.translator.TranslatorVM
@@ -45,9 +47,13 @@ val viewModelModule = module {
     viewModelOf(::MomentsVM)
     viewModelOf(::AnonymousQuestionBoxVM)
     viewModelOf(::SettingVM)
+    viewModelOf(::SettingImageReferenceVM)
     viewModelOf(::DebugVM)
     viewModelOf(::HistoryVM)
     viewModelOf(::AssistantVM)
+    viewModel<AssistantAlbumVM> { params ->
+        AssistantAlbumVM(id = params.get(), repository = get(), chatService = get())
+    }
     viewModel<AssistantDetailVM> {
         AssistantDetailVM(
             id = it.get(),
@@ -55,6 +61,7 @@ val viewModelModule = module {
             memoryRepository = get(),
             filesManager = get(),
             skillManager = get(),
+            assistantAlbumRepository = get(),
         )
     }
     viewModelOf(::TranslatorVM)

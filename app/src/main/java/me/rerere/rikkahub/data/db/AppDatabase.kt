@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.db.dao.GenMediaDAO
 import me.rerere.rikkahub.data.db.dao.ManagedFileDAO
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
+import me.rerere.rikkahub.data.db.dao.MessageFtsPendingDAO
 import me.rerere.rikkahub.data.db.dao.MomentDAO
 import me.rerere.rikkahub.data.db.dao.AnonymousQuestionDAO
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
@@ -21,6 +22,7 @@ import me.rerere.rikkahub.data.db.entity.GenMediaEntity
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
+import me.rerere.rikkahub.data.db.entity.MessageFtsPendingEntity
 import me.rerere.rikkahub.data.db.entity.MomentCommentEntity
 import me.rerere.rikkahub.data.db.entity.MomentEntity
 import me.rerere.rikkahub.data.db.entity.MomentProfileEntity
@@ -33,7 +35,7 @@ import me.rerere.rikkahub.data.db.migrations.Migration_16_17
 import me.rerere.rikkahub.data.db.migrations.Migration_8_9
 import me.rerere.rikkahub.utils.JsonInstant
 
-const val APP_DATABASE_VERSION = 27
+const val APP_DATABASE_VERSION = 28
 
 @Database(
     entities = [
@@ -41,6 +43,7 @@ const val APP_DATABASE_VERSION = 27
         MemoryEntity::class,
         GenMediaEntity::class,
         MessageNodeEntity::class,
+        MessageFtsPendingEntity::class,
         ManagedFileEntity::class,
         FavoriteEntity::class,
         WorkspaceEntity::class,
@@ -70,6 +73,7 @@ const val APP_DATABASE_VERSION = 27
         AutoMigration(from = 20, to = 21),
         AutoMigration(from = 21, to = 22),
         AutoMigration(from = 22, to = 23),
+        AutoMigration(from = 27, to = 28),
     ]
 )
 @TypeConverters(TokenUsageConverter::class)
@@ -81,6 +85,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun genMediaDao(): GenMediaDAO
 
     abstract fun messageNodeDao(): MessageNodeDAO
+
+    abstract fun messageFtsPendingDao(): MessageFtsPendingDAO
 
     abstract fun managedFileDao(): ManagedFileDAO
 

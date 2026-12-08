@@ -771,10 +771,9 @@ private fun DefaultImageGenerationModelSetting(
                     )
                 } else {
                     ModelSelector(
-                        modelId = settings.findModelById(settings.imageGenerationModelId)?.id
-                            ?: settings.chatModelId,
+                        modelId = settings.findModelById(settings.imageGenerationModelId)
+                            ?.takeIf { it.type == ModelType.IMAGE }?.id,
                         type = ModelType.IMAGE,
-                        additionalTypes = setOf(ModelType.CHAT),
                         onSelect = { model ->
                             vm.updateSettings(settings.copy(imageGenerationModelId = model.id))
                         },

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_album_title">相册</string>
+    <string name="assistant_album_count">共 %1$d 张生成图片</string>
+    <string name="assistant_album_empty">此助手在聊天中生成的图片会显示在这里。</string>
+    <string name="assistant_album_month">%1$d年%2$d月</string>
+    <string name="assistant_album_date">%1$d年%2$d月%3$d日</string>
+    <string name="assistant_album_delete_title">删除图片？</string>
+    <string name="assistant_album_delete_message">删除后，对应聊天记录中的图片会一并移除，AI 上下文只保留删除记录。没有其他记录引用时，本地原图也会清理。</string>
+    <string name="assistant_album_delete">删除</string>
+    <string name="assistant_album_delete_failed">无法删除图片，图片可能已被移除。</string>
+    <string name="assistant_album_delete_busy">对应会话正在生成回复，请等回复结束后再删除图片。</string>
+    <string name="chat_tool_images_removed">图片已被用户删除。</string>
+</resources>

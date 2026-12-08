@@ -18,9 +18,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
@@ -29,24 +27,20 @@ import android.widget.TextView
 import androidx.annotation.MainThread
 import me.rerere.rikkahub.R
 import org.koin.core.context.GlobalContext
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal object HeartbeatIncomingCallBannerWindow {
     private const val TAG = "VoiceCallFlow"
     private var visible: Banner? = null
-    private var dismissedInvitationId: String? = null
     private var failedInvitationId: String? = null
 
-    /** A user-dismissed banner still handles presentation, so a refresh does not raise a second alert. */
     @MainThread
     fun show(context: Context, invitation: VoiceCallInviteDeadline, onPresentationLost: () -> Unit): Boolean {
         val id = invitation.id
-        if (dismissedInvitationId == id) return true
         if (failedInvitationId == id) return false
         if (visible?.invitationId == id) return true
         val appContext = context.applicationContext
-        if (invitation.heartbeatCaller == null || !isUnlockedAndInteractive(appContext)) return false
+        if (invitation.caller == null || !isUnlockedAndInteractive(appContext)) return false
         if (!Settings.canDrawOverlays(appContext)) return false
         visible?.let { hide(it.invitationId) }
         var banner: Banner? = null
@@ -80,12 +74,6 @@ internal object HeartbeatIncomingCallBannerWindow {
         banner.close()
     }
 
-    private fun dismiss(id: String) {
-        if (visible?.invitationId != id) return
-        dismissedInvitationId = id
-        hide(id)
-    }
-
     private class Banner(
         private val context: Context,
         private val windows: WindowManager,
@@ -97,11 +85,11 @@ internal object HeartbeatIncomingCallBannerWindow {
         private var configurationListenerRegistered = false
         private val view = heartbeatCallCard(
             context,
-            invitation.heartbeatCaller?.name.orEmpty(),
+            invitation.caller?.name.orEmpty(),
+            reason = invitation.caller?.reason.orEmpty(),
             expanded = false,
             onDecline = {
-                hide(invitation.id)
-                GlobalContext.getOrNull()?.get<ChatService>()?.declineHeartbeatVoiceCall(invitation.id)
+                GlobalContext.getOrNull()?.get<ChatService>()?.declineIncomingVoiceCall(invitation.id)
             },
             onAnswer = {
                 val intent = VoiceCallNotifications.heartbeatAnswerIntent(context, invitation)
@@ -115,10 +103,7 @@ internal object HeartbeatIncomingCallBannerWindow {
                     }
                 }
             },
-        ).apply {
-            setOnClickListener { dismiss(invitation.id) }
-            installUpwardDismissGesture()
-        }
+        )
         private val layout = WindowManager.LayoutParams(
             0,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -225,6 +210,7 @@ internal fun heartbeatCallCard(
     context: Context,
     caller: String,
     expanded: Boolean,
+    reason: String = "",
     onDecline: () -> Unit,
     onAnswer: () -> Unit,
 ): LinearLayout = LinearLayout(context).apply {
@@ -252,7 +238,7 @@ internal fun heartbeatCallCard(
         orientation = LinearLayout.VERTICAL
         if (expanded) gravity = Gravity.CENTER
         addView(TextView(context).apply {
-            text = caller
+            text = if (expanded) caller else context.getString(R.string.notification_voice_call_title, caller)
             textSize = if (expanded) 25f else 17f
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 2
@@ -261,7 +247,9 @@ internal fun heartbeatCallCard(
             if (expanded) gravity = Gravity.CENTER
         })
         addView(TextView(context).apply {
-            text = context.getText(R.string.notification_voice_call_default_reason)
+            text = reason.ifBlank { context.getString(R.string.notification_voice_call_default_reason) }
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
             textSize = if (expanded) 15f else 13f
             setTextColor(Color.rgb(201, 210, 229))
             if (expanded) gravity = Gravity.CENTER
@@ -314,26 +302,3 @@ private fun callShape(color: Int, radius: Float) = GradientDrawable().apply {
 }
 
 internal fun Context.heartbeatCallDp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
-
-private fun View.installUpwardDismissGesture() {
-    var startX = 0f
-    var startY = 0f
-    val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    val swipeDistance = context.heartbeatCallDp(24)
-    setOnTouchListener { view, event ->
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                startX = event.rawX
-                startY = event.rawY
-            }
-            MotionEvent.ACTION_UP -> {
-                val dx = abs(event.rawX - startX)
-                val dy = event.rawY - startY
-                if ((dx <= touchSlop && abs(dy) <= touchSlop) || (dy < -swipeDistance && abs(dy) > dx)) {
-                    view.performClick()
-                }
-            }
-        }
-        true
-    }
-}

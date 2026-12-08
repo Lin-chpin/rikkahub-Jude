@@ -23,8 +23,9 @@ import me.rerere.rikkahub.data.voice.VOICE_CALL_UNAVAILABLE_MESSAGE
 import org.koin.core.context.GlobalContext
 import kotlin.uuid.Uuid
 
-internal const val VOICE_CALL_INVITE_TIMEOUT_MILLIS = 30_000L
+internal const val VOICE_CALL_INVITE_TIMEOUT_MILLIS = 60_000L
 internal const val HEARTBEAT_VOICE_CALL_INVITE_TIMEOUT_MILLIS = 60_000L
+internal const val VOICE_CALL_TIMEOUT_REASON = "The voice call was not answered within 60 seconds."
 internal const val HEARTBEAT_VOICE_CALL_METADATA = "heartbeat_voice_invitation"
 
 internal fun UIMessagePart.Tool.isHeartbeatVoiceCall() =
@@ -40,7 +41,9 @@ data class VoiceCallInviteDeadline(
     val status: String = "pending",
     val heartbeatCaller: HeartbeatVoiceCallCaller? = null,
     val notificationAnswerToken: String? = null,
+    val chatCaller: HeartbeatVoiceCallCaller? = null,
 ) {
+    val caller get() = heartbeatCaller ?: chatCaller
     private val timeoutMillis get() = if (heartbeatCaller == null) VOICE_CALL_INVITE_TIMEOUT_MILLIS else HEARTBEAT_VOICE_CALL_INVITE_TIMEOUT_MILLIS
     val expiresAtMillis get() = initiatedAtMillis + timeoutMillis
     fun remainingMillis(now: Long) = (expiresAtMillis - now).coerceIn(0, timeoutMillis)
@@ -52,7 +55,7 @@ data class VoiceCallInviteDeadline(
         foreground: Boolean,
         now: Long,
     ): Boolean = !foreground && id == activeId && id != answerClaim &&
-        heartbeatCaller != null && !notificationAnswerToken.isNullOrBlank() && effectiveStatus(now) == "pending"
+        caller != null && !notificationAnswerToken.isNullOrBlank() && effectiveStatus(now) == "pending"
 }
 
 @Serializable
@@ -60,6 +63,7 @@ data class HeartbeatVoiceCallCaller(val assistantId: String, val name: String, v
 
 /** Invitation lifetime belongs to the call, never to the activity that displays it. */
 object VoiceCallInviteDeadlines {
+    private const val QUEUED_CHAT_INVITES_KEY = "queued_chat_invitations"
     private const val HEARTBEAT_INVITE_KEY = "heartbeat_active_invitation"
     private const val HEARTBEAT_RECEIPTS_KEY = "heartbeat_pending_receipts"
     private val json = Json { ignoreUnknownKeys = true }
@@ -75,49 +79,65 @@ object VoiceCallInviteDeadlines {
         preferences(context).getString("invite:$id", null)?.let { json.decodeFromString<VoiceCallInviteDeadline>(it) }
     }.getOrNull()
 
-    fun begin(context: Context, conversationId: String, toolCallId: String?): VoiceCallInviteDeadline = synchronized(lock) {
-        val id = toolCallId ?: Uuid.random().toString()
-        val invite = read(context, id) ?: VoiceCallInviteDeadline(id, conversationId, toolCallId, System.currentTimeMillis())
-        val prefs = preferences(context)
-        prefs.getString("latest:$conversationId", null)?.takeIf { it != id }?.let { oldId ->
-            read(context, oldId)?.takeIf { it.heartbeatCaller == null }?.let { old ->
-                save(context, old.copy(status = "superseded"))
-                if (old.toolCallId == null) prefs.edit().remove("invite:$oldId").apply()
-            }
-        }
-        save(context, invite)
-        prefs.edit().putString("latest:$conversationId", id).apply()
-        scheduleTimeout(context, invite)
-        invite
-    }
+    fun beginChat(
+        context: Context,
+        conversationId: String,
+        toolCallId: String,
+        caller: HeartbeatVoiceCallCaller,
+    ): VoiceCallInviteDeadline? = beginIncoming(context, conversationId, toolCallId, caller, heartbeat = false)
 
     fun beginHeartbeat(
         context: Context,
         conversationId: String,
         toolCallId: String,
         caller: HeartbeatVoiceCallCaller,
+    ): VoiceCallInviteDeadline? = beginIncoming(context, conversationId, toolCallId, caller, heartbeat = true)
+
+    private fun beginIncoming(
+        context: Context,
+        conversationId: String,
+        toolCallId: String,
+        caller: HeartbeatVoiceCallCaller,
+        heartbeat: Boolean,
     ): VoiceCallInviteDeadline? = synchronized(lock) {
         restoreHeartbeat(context)
-        if (mutableHeartbeatInvitation.value != null || read(context, toolCallId) != null) return null
+        if (read(context, toolCallId) != null) return null
+        val active = mutableHeartbeatInvitation.value
+        if (active != null && heartbeat) return null
         val invite = VoiceCallInviteDeadline(
             toolCallId, conversationId, toolCallId, System.currentTimeMillis(),
-            heartbeatCaller = caller, notificationAnswerToken = Uuid.random().toString(),
+            heartbeatCaller = caller.takeIf { heartbeat },
+            chatCaller = caller.takeUnless { heartbeat },
+            notificationAnswerToken = Uuid.random().toString(),
         )
-        val saved = preferences(context).edit()
+        val editor = preferences(context).edit()
             .putString("invite:$toolCallId", json.encodeToString(VoiceCallInviteDeadline.serializer(), invite))
             .putString("latest:$conversationId", toolCallId)
-            .putString(HEARTBEAT_INVITE_KEY, toolCallId)
-            .commit()
-        if (!saved) return null
-        mutableHeartbeatInvitation.value = invite
+        // Concurrent conversations keep their own deadlines. The newest chat can take the
+        // global background surface once an earlier chat invitation is resolved.
+        if (active == null) editor.putString(HEARTBEAT_INVITE_KEY, toolCallId)
+        else editor.putStringSet(
+            QUEUED_CHAT_INVITES_KEY,
+            preferences(context).getStringSet(QUEUED_CHAT_INVITES_KEY, emptySet()).orEmpty() + toolCallId,
+        )
+        if (!editor.commit()) return null
         scheduleTimeout(context, invite)
-        scheduleHeartbeatTimeout(context, invite)
+        if (active == null) {
+            mutableHeartbeatInvitation.value = invite
+            scheduleHeartbeatTimeout(context, invite)
+            showCurrentInvitation(context, invite)
+        }
+        invite
+    }
+
+    private fun showCurrentInvitation(context: Context, invite: VoiceCallInviteDeadline) {
         if (heartbeatForeground) {
-            HeartbeatIncomingCallVibration.update(context, invite, foreground = true)
+            if (invite.heartbeatCaller != null) {
+                HeartbeatIncomingCallVibration.update(context, invite, foreground = true)
+            }
         } else {
             VoiceCallNotifications.showHeartbeat(context, invite)
         }
-        invite
     }
 
     fun setHeartbeatForeground(context: Context, foreground: Boolean): VoiceCallInviteDeadline? = synchronized(lock) {
@@ -128,10 +148,12 @@ object VoiceCallInviteDeadlines {
         restoreHeartbeat(context)
         mutableHeartbeatInvitation.value?.let { invite ->
             if (heartbeatAnswerClaim == invite.id) {
+                HeartbeatIncomingCallVibration.stop(invite.id)
                 VoiceCallNotifications.cancelHeartbeat(context, invite.id)
             } else if (foreground) {
+                HeartbeatIncomingCallVibration.stop(invite.id)
                 VoiceCallNotifications.cancelHeartbeat(context, invite.id)
-                HeartbeatIncomingCallVibration.update(context, invite, foreground = true)
+                showCurrentInvitation(context, invite)
             } else {
                 VoiceCallNotifications.showHeartbeat(context, invite)
             }
@@ -147,6 +169,7 @@ object VoiceCallInviteDeadlines {
                 mutableHeartbeatInvitation.value = null
                 HeartbeatIncomingCallVibration.stop()
                 id?.let { VoiceCallNotifications.cancelHeartbeat(context, it) }
+                promoteQueuedChat(context)
             }
             invite.id == heartbeatAnswerClaim -> mutableHeartbeatInvitation.value = invite
             invite.effectiveStatus(System.currentTimeMillis()) == "missed" -> expire(context, invite.id)
@@ -155,6 +178,20 @@ object VoiceCallInviteDeadlines {
                 scheduleHeartbeatTimeout(context, invite)
             }
         }
+    }
+
+    private fun promoteQueuedChat(context: Context) {
+        val prefs = preferences(context)
+        val queued = prefs.getStringSet(QUEUED_CHAT_INVITES_KEY, emptySet()).orEmpty()
+        val next = queued.mapNotNull { read(context, it) }
+            .filter { it.effectiveStatus(System.currentTimeMillis()) == "pending" }
+            .maxByOrNull { it.initiatedAtMillis } ?: return
+        if (!prefs.edit().putString(HEARTBEAT_INVITE_KEY, next.id)
+                .putStringSet(QUEUED_CHAT_INVITES_KEY, queued - next.id).commit()
+        ) return
+        mutableHeartbeatInvitation.value = next
+        scheduleHeartbeatTimeout(context, next)
+        showCurrentInvitation(context, next)
     }
 
     internal fun <T> withBackgroundHeartbeatInvitation(
@@ -212,8 +249,59 @@ object VoiceCallInviteDeadlines {
             reason == VOICE_CALL_UNAVAILABLE_MESSAGE -> "failed"
             else -> "declined"
         }
-        save(context, invite.copy(status = status))
+        finishChat(context, invite, status)
         Log.i("VoiceCallFlow", "invitation resolved id=${invite.id} status=$status")
+    }
+
+    internal fun recordForegroundChatAnswer(context: Context, id: String): Boolean = synchronized(lock) {
+        val invite = read(context, id) ?: return true
+        if (invite.heartbeatCaller != null || invite.status != "pending" || heartbeatAnswerClaim == id) return false
+        if (invite.effectiveStatus(System.currentTimeMillis()) == "missed") {
+            expire(context, id)
+            return false
+        }
+        finishChat(context, invite, "answered")
+    }
+
+    private fun finishChat(
+        context: Context,
+        invite: VoiceCallInviteDeadline,
+        status: String,
+        queueReceipt: Boolean = false,
+    ): Boolean {
+        val prefs = preferences(context)
+        val active = prefs.getString(HEARTBEAT_INVITE_KEY, null) == invite.id
+        val editor = prefs.edit()
+            .putString("invite:${invite.id}", json.encodeToString(VoiceCallInviteDeadline.serializer(), invite.copy(status = status)))
+            .putStringSet(
+                QUEUED_CHAT_INVITES_KEY,
+                prefs.getStringSet(QUEUED_CHAT_INVITES_KEY, emptySet()).orEmpty() - invite.id,
+            )
+        if (active) editor.remove(HEARTBEAT_INVITE_KEY)
+        if (queueReceipt) {
+            editor.putStringSet(HEARTBEAT_RECEIPTS_KEY, prefs.getStringSet(HEARTBEAT_RECEIPTS_KEY, emptySet()).orEmpty() + invite.id)
+        }
+        if (!editor.commit()) return false
+        if (heartbeatAnswerClaim == invite.id) heartbeatAnswerClaim = null
+        HeartbeatIncomingCallVibration.stop(invite.id)
+        VoiceCallNotifications.cancelHeartbeat(context, invite.id)
+        if (active) {
+            mutableHeartbeatInvitation.value = null
+            heartbeatTimeout?.let(heartbeatTimeoutHandler::removeCallbacks)
+            heartbeatTimeout = null
+            promoteQueuedChat(context)
+        }
+        return true
+    }
+
+    internal fun dismissChat(context: Context, id: String): VoiceCallInviteDeadline? = synchronized(lock) {
+        val invite = read(context, id) ?: return null
+        if (invite.chatCaller == null || invite.status != "pending" || heartbeatAnswerClaim == id) return null
+        if (invite.effectiveStatus(System.currentTimeMillis()) == "missed") {
+            expire(context, id)
+            return null
+        }
+        invite.takeIf { finishChat(context, it, "declined", queueReceipt = true) }
     }
 
     fun resolveHeartbeat(context: Context, id: String, status: String): VoiceCallInviteDeadline? = synchronized(lock) {
@@ -228,7 +316,8 @@ object VoiceCallInviteDeadlines {
 
     fun claimHeartbeatAnswer(context: Context, id: String): Boolean = synchronized(lock) {
         val invite = read(context, id) ?: return false
-        if (heartbeatAnswerClaim != null || invite.heartbeatCaller == null || invite.status != "pending") return false
+        if (heartbeatAnswerClaim != null || invite.caller == null || invite.status != "pending" ||
+            preferences(context).getString(HEARTBEAT_INVITE_KEY, null) != id) return false
         if (invite.effectiveStatus(System.currentTimeMillis()) == "missed") {
             expire(context, id)
             return false
@@ -257,7 +346,9 @@ object VoiceCallInviteDeadlines {
     fun finishHeartbeatAnswer(context: Context, id: String, accepted: Boolean): VoiceCallInviteDeadline? = synchronized(lock) {
         if (heartbeatAnswerClaim != id) return null
         val invite = read(context, id) ?: return null
-        finishHeartbeat(context, invite, if (accepted) "answered" else "unavailable")
+        val status = if (accepted) "answered" else "unavailable"
+        if (invite.heartbeatCaller != null) finishHeartbeat(context, invite, status)
+        else if (finishChat(context, invite, status, queueReceipt = !accepted)) invite.copy(status = status) else null
     }
 
     private fun finishHeartbeat(context: Context, invite: VoiceCallInviteDeadline, status: String): VoiceCallInviteDeadline? {
@@ -279,6 +370,7 @@ object VoiceCallInviteDeadlines {
             heartbeatTimeout = null
         }
         VoiceCallNotifications.cancelHeartbeat(context, invite.id)
+        promoteQueuedChat(context)
         Log.i("VoiceCallFlow", "invitation resolved id=${invite.id} status=$status")
         return resolved
     }
@@ -301,21 +393,10 @@ object VoiceCallInviteDeadlines {
             val resolved = finishHeartbeat(context, invite, "missed") ?: return@synchronized null
             return@synchronized GlobalContext.getOrNull()?.get<ChatService>()?.recordHeartbeatVoiceCallOutcome(resolved)
         }
-        save(context, invite.copy(status = "missed"))
-        VoiceCallNotifications.cancel(context, invite.conversationId)
-        runCatching { invite.toolCallId?.let { toolId ->
-            val service = GlobalContext.get().get<ChatService>()
-            val conversationId = Uuid.parse(invite.conversationId)
-            val pending = service.getConversationFlow(conversationId).value.currentMessages.any { message ->
-                message.parts.any { it is UIMessagePart.Tool && it.toolName == "request_voice_call" && it.toolCallId == toolId && it.isPending }
-            }
-            if (pending) service.handleToolApproval(conversationId, toolId, false, "The voice call was not answered within 30 seconds.")
-        } }.onFailure { Log.w("VoiceCallFlow", "expiry receipt deferred id=$id error=${it::class.simpleName}") }
-        Log.i("VoiceCallFlow", "invitation expired id=$id")
-        null
+        if (!finishChat(context, invite, "missed", queueReceipt = true)) return@synchronized null
+        GlobalContext.getOrNull()?.get<ChatService>()?.recordIncomingVoiceCallOutcome(invite.copy(status = "missed"))
     }
-    private fun save(context: Context, invite: VoiceCallInviteDeadline): Boolean =
-        preferences(context).edit().putString("invite:${invite.id}", json.encodeToString(VoiceCallInviteDeadline.serializer(), invite)).commit()
+
 }
 
 class VoiceCallInviteTimeoutReceiver : BroadcastReceiver() {

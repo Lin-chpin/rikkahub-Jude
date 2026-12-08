@@ -11,6 +11,15 @@ import org.junit.Test
 
 class IncomingVoiceCallRequestTest {
     @Test
+    fun routedAnswerTargetsItsOwnPendingToolEvenWhenThereIsANewerCall() {
+        val target = voiceCallMessage(toolCallId = "target", reason = "第一通电话")
+        val latest = voiceCallMessage(toolCallId = "latest", reason = "第二通电话")
+
+        assertEquals("target", listOf(target, latest).pendingIncomingVoiceCall(invitationId = "target")?.toolCallId)
+        assertNull(listOf(target, latest).pendingIncomingVoiceCall(invitationId = "unknown"))
+    }
+
+    @Test
     fun returnsLatestPendingVoiceCall() {
         val older = voiceCallMessage(toolCallId = "older", reason = "旧来电")
         val latest = voiceCallMessage(toolCallId = "latest", reason = "想听听你的声音")

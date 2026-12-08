@@ -970,6 +970,10 @@ fun <T> List<T>.migrateToolNodes(
 @Serializable
 sealed class UIMessageAnnotation {
     @Serializable
+    @SerialName("stream_output_stopped")
+    data object StreamOutputStopped : UIMessageAnnotation()
+
+    @Serializable
     @SerialName("heartbeat_tool_calls")
     data class HeartbeatToolCalls(val calls: List<UIMessagePart.Tool>) : UIMessageAnnotation()
     @Serializable

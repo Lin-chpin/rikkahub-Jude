@@ -27,6 +27,8 @@ data class SentinelConfig(
     }
 }
 
+internal const val MAX_SENTINEL_SHORT_WAKES = 3
+
 /** Persistent cycle state, distinct from permission to use the tool. */
 @Serializable
 data class SentinelState(
@@ -44,6 +46,24 @@ data class SentinelState(
         ordinaryNotBeforeMillis = 0,
         pauseReason = null,
     )
+    // The persisted number reserves the next short wake. Advancing at wake start also counts timeouts.
+    internal fun startShortWake(now: Long, ordinaryMinimumMinutes: Int): SentinelState = when {
+        !active -> this
+        consecutiveRounds >= MAX_SENTINEL_SHORT_WAKES -> exit(now).copy(
+            ordinaryNotBeforeMillis = now + ordinaryMinimumMinutes * 60_000L,
+        )
+        else -> copy(consecutiveRounds = consecutiveRounds + 1)
+    }
+
+    internal fun finishObservation(now: Long, keepShortCycle: Boolean): SentinelState = when {
+        !keepShortCycle && active -> exit(now)
+        !keepShortCycle || now < ordinaryNotBeforeMillis -> this
+        active -> copy(anchorAtMillis = now)
+        else -> enter(now)
+    }
+
+    internal fun exitBlockedObservation(now: Long): SentinelState = if (active) exit(now) else this
+
     fun exit(now: Long, reason: String? = null) = copy(
         active = false, consecutiveRounds = 0, anchorAtMillis = now,
         ordinaryNotBeforeMillis = 0, pauseReason = reason,

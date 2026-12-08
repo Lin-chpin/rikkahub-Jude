@@ -24,6 +24,7 @@ internal fun HeartbeatSetupChecklist(
     notificationReady: Boolean,
     callOverlayReady: Boolean?,
     fullScreenCallReady: Boolean?,
+    onOpenVivoCallSettings: (() -> Unit)?,
     accessibilityReady: Boolean?,
     exactAlarmReady: Boolean,
     batteryOptimizationIgnored: Boolean?,
@@ -45,6 +46,7 @@ internal fun HeartbeatSetupChecklist(
         notificationReady &&
         callOverlayReady != false &&
         fullScreenCallReady != false &&
+        onOpenVivoCallSettings == null &&
         accessibilityReady != false &&
         exactAlarmReady &&
         batteryOptimizationIgnored == true
@@ -106,6 +108,15 @@ internal fun HeartbeatSetupChecklist(
                 missing = R.string.heartbeat_setup_full_screen_call_missing,
                 ready = fullScreenCallReady,
                 onOpenSettings = onOpenFullScreenCallSettings,
+            )
+        }
+        if (onOpenVivoCallSettings != null) {
+            HeartbeatSetupRow(
+                title = stringResource(R.string.heartbeat_setup_vivo_call_title),
+                detail = stringResource(R.string.heartbeat_setup_vivo_call_detail),
+                status = HeartbeatSetupStatus.CHECK_MANUALLY,
+                actionLabel = stringResource(R.string.heartbeat_setup_open_settings),
+                onAction = onOpenVivoCallSettings,
             )
         }
         if (accessibilityReady != null) {

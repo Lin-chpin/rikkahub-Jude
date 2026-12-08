@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
@@ -71,12 +73,19 @@ class AssistantVM(
     fun removeAssistant(assistant: Assistant) {
         viewModelScope.launch {
             var removed = false
-            settingsStore.update { current ->
-                val updated = current.withAssistantRemoved(assistant.id)
-                if (updated == null) current else {
-                    removed = true
-                    updated
+            var referencePaths = emptyList<String>()
+            withContext(NonCancellable) {
+                settingsStore.update { current ->
+                    val updated = current.withAssistantRemoved(assistant.id)
+                    if (updated == null) current else {
+                        removed = true
+                        referencePaths = current.imageReferenceConfig.assistantRefs
+                            .filter { it.assistantId == assistant.id.toString() }
+                            .map { it.imagePath }
+                        updated
+                    }
                 }
+                referencePaths.forEach { filesManager.deleteImageReference(it) }
             }
             if (!removed) return@launch
 
@@ -146,5 +155,8 @@ internal fun Settings.withAssistantRemoved(assistantId: Uuid): Settings? {
     return copy(
         assistantId = if (this.assistantId == assistantId) remainingAssistants.first().id else this.assistantId,
         assistants = remainingAssistants,
+        imageReferenceConfig = imageReferenceConfig.copy(
+            assistantRefs = imageReferenceConfig.assistantRefs.filterNot { it.assistantId == assistantId.toString() },
+        ),
     )
 }

@@ -64,7 +64,7 @@ class HeartbeatLockScreenCallActivity : ComponentActivity() {
             ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_PRESENT)
-            }, ContextCompat.RECEIVER_NOT_EXPORTED)
+            }, ContextCompat.RECEIVER_EXPORTED)
             screenReceiverRegistered = true
         } catch (error: RuntimeException) {
             Log.w(TAG, "heartbeat lock-screen receiver registration rejected error=${error::class.simpleName}")
@@ -85,10 +85,7 @@ class HeartbeatLockScreenCallActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         val id = invitationId ?: return
-        if (!isChangingConfigurations && presentingInvitationId == id) {
-            presentingInvitationId = null
-            HeartbeatCallRingingService.refreshAfterLockScreen(id)
-        }
+        if (!isChangingConfigurations && presentingInvitationId == id) clearRingingPresentation(id)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -102,20 +99,32 @@ class HeartbeatLockScreenCallActivity : ComponentActivity() {
                 .onFailure { Log.w(TAG, "heartbeat lock-screen receiver removal rejected error=${it::class.simpleName}") }
             screenReceiverRegistered = false
         }
+        if (!isChangingConfigurations) clearRingingPresentation(invitationId ?: launchInvitationId(intent))
         super.onDestroy()
     }
 
-    private fun present(intent: Intent, restoredWhileUnlocked: Boolean): Boolean {
+    private fun clearRingingPresentation(id: String?) {
+        if (id == null) return
+        if (presentingInvitationId == id) presentingInvitationId = null
+        HeartbeatCallRingingService.refreshAfterLockScreen(id)
+    }
+
+    private fun launchInvitationId(intent: Intent): String? {
         val route = intent.data
-        val id = route?.pathSegments?.getOrNull(1)?.takeIf {
+        return route?.pathSegments?.getOrNull(1)?.takeIf {
             route.scheme == "rikkahub" && route.host == "heartbeat-call" &&
                 route.pathSegments.size == 2 && route.pathSegments.first() == "ring" && it.isNotBlank()
         }
-        val invitation = id?.let(::pendingInvitation)
+    }
+
+    private fun present(intent: Intent, restoredWhileUnlocked: Boolean): Boolean {
+        val reservation = launchInvitationId(intent)
+        val invitation = reservation?.let(::pendingInvitation)
         val unlocked = isUnlockedAndInteractive(this)
         val allowedAfterWake = unlocked && canPresentAfterWake(intent, restoredWhileUnlocked)
         if (invitation == null || (unlocked && !allowedAfterWake)) {
             Log.i(TAG, "heartbeat lock-screen presentation skipped pending=${invitation != null}")
+            clearRingingPresentation(reservation)
             closePresentation()
             return false
         }
@@ -159,7 +168,7 @@ class HeartbeatLockScreenCallActivity : ComponentActivity() {
 
     private fun pendingInvitation(id: String): VoiceCallInviteDeadline? =
         VoiceCallInviteDeadlines.forTool(this, id)?.takeIf {
-            it.heartbeatCaller != null && !it.notificationAnswerToken.isNullOrBlank() &&
+            it.caller != null && !it.notificationAnswerToken.isNullOrBlank() &&
                 it.effectiveStatus(System.currentTimeMillis()) == "pending" &&
                 !VoiceCallInviteDeadlines.ownsHeartbeatAnswer(id)
         }
@@ -174,10 +183,10 @@ class HeartbeatLockScreenCallActivity : ComponentActivity() {
         val content = FrameLayout(this)
         val card = heartbeatCallCard(
             context = this,
-            caller = invitation.heartbeatCaller?.name.orEmpty(),
+            caller = invitation.caller?.name.orEmpty(),
             expanded = true,
             onDecline = {
-                chatService.declineHeartbeatVoiceCall(invitation.id)
+                chatService.declineIncomingVoiceCall(invitation.id)
                 closePresentation()
             },
             onAnswer = { requestAnswer(invitation.id) },

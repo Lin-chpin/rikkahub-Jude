@@ -144,8 +144,11 @@ fun ChatPage(
     val initialization = vm.conversationInitialization
     val initializationError = (initialization as? UiState.Error)?.error
     val isInitializing = setting.init || initialization !is UiState.Success
-    LaunchedEffect(heartbeatAnswerId, initializationError) {
-        if (heartbeatAnswerId != null && initializationError != null) onHeartbeatAnswerHandled(heartbeatAnswerId)
+    LaunchedEffect(heartbeatAnswerId, initializationError, isInitializing, conversation) {
+        val invitationId = heartbeatAnswerId ?: return@LaunchedEffect
+        if (initializationError != null || (!isInitializing &&
+                vm.conversation.value.currentMessages.pendingIncomingVoiceCall(invitationId = invitationId) == null)
+        ) onHeartbeatAnswerHandled(invitationId)
     }
     var momentsVisible by rememberSaveable(id) { mutableStateOf(false) }
 
@@ -402,17 +405,18 @@ private fun ChatPageContent(
     val assistant = setting.getAssistantById(conversation.assistantId) ?: setting.getCurrentAssistant()
     val incomingVoiceCall = conversation.currentMessages
         .pendingIncomingVoiceCall()
-        ?.takeUnless { it.toolCallId == handledIncomingVoiceCallId }
+        ?.takeUnless { it.toolCallId == handledIncomingVoiceCallId || it.toolCallId == heartbeatAnswerId }
     val ttsState = LocalTTSState.current
     val ttsProviderReady by ttsState.isProviderReady.collectAsStateWithLifecycle()
     val ttsAvailable by ttsState.isAvailable.collectAsStateWithLifecycle()
-    LaunchedEffect(heartbeatAnswerId, ttsProviderReady, ttsAvailable) {
+    val routedVoiceCall = heartbeatAnswerId?.let { conversation.currentMessages.pendingIncomingVoiceCall(invitationId = it) }
+    LaunchedEffect(heartbeatAnswerId, ttsProviderReady, ttsAvailable, routedVoiceCall) {
         val invitationId = heartbeatAnswerId ?: return@LaunchedEffect
         if (!ttsProviderReady) return@LaunchedEffect
-        val request = conversation.currentMessages.pendingIncomingVoiceCall(heartbeatId = invitationId)
+        val request = routedVoiceCall ?: return@LaunchedEffect
         if (!ttsAvailable) {
             toaster.show(VOICE_CALL_UNAVAILABLE_MESSAGE, type = ToastType.Error)
-        } else if (!voiceCallVisible && request != null && vm.acceptHeartbeatVoiceCall(invitationId)) {
+        } else if (!voiceCallVisible && vm.acceptHeartbeatVoiceCall(invitationId)) {
             awaitInitialVoiceCallReply = true
             initialVoiceCallAssistantMessageId = request.assistantMessageId
             initialVoiceCallToolCallId = request.toolCallId
@@ -762,14 +766,12 @@ private fun ChatPageContent(
                 assistantName = assistant.name.ifBlank { "AI" },
                 onAccept = {
                     handledIncomingVoiceCallId = request.toolCallId
-                    awaitInitialVoiceCallReply = true
-                    initialVoiceCallAssistantMessageId = request.assistantMessageId
-                    initialVoiceCallToolCallId = request.toolCallId
-                    voiceCallVisible = true
-                    vm.handleToolApproval(
-                        toolCallId = request.toolCallId,
-                        approved = true,
-                    )
+                    if (vm.acceptForegroundChatVoiceCall(request.toolCallId)) {
+                        awaitInitialVoiceCallReply = true
+                        initialVoiceCallAssistantMessageId = request.assistantMessageId
+                        initialVoiceCallToolCallId = request.toolCallId
+                        voiceCallVisible = true
+                    }
                 },
                 onReject = { reason ->
                     handledIncomingVoiceCallId = request.toolCallId

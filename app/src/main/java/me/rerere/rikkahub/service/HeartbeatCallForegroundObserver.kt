@@ -17,7 +17,7 @@ internal class HeartbeatCallForegroundObserver(
     private val leaveForeground = Runnable {
         foreground = false
         VoiceCallInviteDeadlines.setHeartbeatForeground(application, false)?.let {
-            application.get<ChatService>().recordHeartbeatVoiceCallOutcome(it)
+            application.get<ChatService>().recordIncomingVoiceCallOutcome(it)
         }
     }
 
@@ -32,7 +32,7 @@ internal class HeartbeatCallForegroundObserver(
         val receipts = VoiceCallInviteDeadlines.pendingReceipts(application)
         if (receipts.isNotEmpty()) {
             val chatService = application.get<ChatService>()
-            receipts.forEach(chatService::recordHeartbeatVoiceCallOutcome)
+            receipts.forEach(chatService::recordIncomingVoiceCallOutcome)
         }
     }
 

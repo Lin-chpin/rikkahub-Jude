@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="image_reference_title">生图参考</string>
+    <string name="image_reference_disabled">未开启</string>
+    <string name="image_reference_user_unset">用户未设</string>
+    <string name="image_reference_user_set">用户已设</string>
+    <string name="image_reference_summary">已开启 · %1$s · %2$d 个助手已绑定</string>
+    <string name="image_reference_enable">启用生图参考</string>
+    <string name="image_reference_isolation">生图只使用当前助手的参考图，各助手的参考图互不通用。每个助手仅支持绑定一张参考图。</string>
+    <string name="image_reference_user">用户参考图</string>
+    <string name="image_reference_add_user">添加用户参考图</string>
+    <string name="image_reference_assistants">助手参考图</string>
+    <string name="image_reference_add_assistant">添加助手槽位</string>
+    <string name="image_reference_choose_assistant">选择助手</string>
+    <string name="image_reference_bound">已绑定</string>
+    <string name="image_reference_already_bound">该助手已绑定参考图，每个助手只能设置一张图片，请直接更换或删除原图。</string>
+    <string name="image_reference_assistant_unavailable">该助手或参考图已不可用。</string>
+    <string name="image_reference_update_failed">无法更新参考图，请重试或选择其他图片。</string>
+    <string name="image_reference_slot_enable">使用该参考图</string>
+    <string name="image_reference_replace">更换</string>
+    <string name="image_reference_delete">删除</string>
+    <string name="chat_message_image_preview">打开图片预览</string>
+    <string name="chat_image_generated">图片已生成</string>
+    <string name="chat_tool_returned_image">已返回图片</string>
+</resources>

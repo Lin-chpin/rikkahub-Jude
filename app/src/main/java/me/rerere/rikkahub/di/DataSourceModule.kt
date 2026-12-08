@@ -6,6 +6,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.http.HttpHeaders
 import io.pebbletemplates.pebble.PebbleEngine
 import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.AppScope
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.providers.GeminiOAuthTokenProvider
 import me.rerere.common.http.RequestLogPrivacy
@@ -100,7 +101,7 @@ val dataSourceModule = module {
     }
 
     single {
-        MessageFtsManager(get())
+        MessageFtsManager(get(), get<AppScope>())
     }
 
     single { ToolCatalog() }

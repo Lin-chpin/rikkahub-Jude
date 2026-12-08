@@ -10,15 +10,17 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.EmbeddingGenerationParams
 import me.rerere.ai.provider.EmbeddingGenerationResult
 import me.rerere.ai.provider.ImageEditParams
 import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.ai.provider.ImageReferenceUnsupportedException
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -28,7 +30,6 @@ import me.rerere.ai.provider.providers.openai.OpenAIRequestAuthenticator
 import me.rerere.ai.provider.providers.openai.ResponseAPI
 import me.rerere.ai.provider.providers.openai.openAIModelsUrl
 import me.rerere.ai.provider.providers.openai.parseOpenAIModels
-import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.ImageGenerationResult
 import me.rerere.ai.ui.MessageChunk
@@ -42,15 +43,15 @@ import me.rerere.common.http.await
 import me.rerere.common.http.getByKey
 import me.rerere.common.http.privateRequestFailure
 import me.rerere.common.http.suppressContentLogs
-import okhttp3.MultipartBody
+import me.rerere.common.http.withoutAutomaticReplay
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.File
+import java.io.IOException
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.uuid.Uuid
 
 class OpenAIProvider(
     private val client: OkHttpClient,
@@ -84,7 +85,7 @@ class OpenAIProvider(
                 throw response.toHttpException()
             }
 
-            parseOpenAIModels(response.body?.string() ?: "")
+            parseOpenAIModels(response.body?.string() ?: "", providerSetting.authType)
         }
 
     override suspend fun getBalance(providerSetting: ProviderSetting.OpenAI): String = withContext(Dispatchers.IO) {
@@ -219,26 +220,40 @@ class OpenAIProvider(
             "Expected OpenAI provider setting"
         }
 
+        if (params.referenceImages.isNotEmpty()) {
+            return@withContext editImage(
+                providerSetting,
+                ImageEditParams(
+                    model = params.model,
+                    prompt = params.prompt,
+                    images = params.referenceImages,
+                    numOfImages = params.numOfImages,
+                    aspectRatio = params.aspectRatio,
+                    customHeaders = params.customHeaders,
+                    customBody = params.customBody,
+                ),
+                identityReferences = true,
+            )
+        }
         val requestBody = json.encodeToString(
             buildJsonObject {
                 put("model", params.model.modelId)
                 put("prompt", params.prompt)
                 put("n", params.numOfImages)
                 put(
-                    "size", when (params.aspectRatio) {
-                        ImageAspectRatio.SQUARE -> "1024x1024"
-                        ImageAspectRatio.LANDSCAPE -> "1536x1024"
-                        ImageAspectRatio.PORTRAIT -> "1024x1536"
-                    }
+                    "size", params.aspectRatio.openAIImageSize(params.model.modelId)
                 )
             }.mergeCustomBody(params.customBody)
         )
 
         val requestBuilder = Request.Builder()
-            .url("${providerSetting.baseUrl}/images/generations")
+            .url("${providerSetting.baseUrl.trimEnd('/')}/images/generations")
             .headers(params.customHeaders.toHeaders())
             .addHeader("Content-Type", "application/json")
             .post(requestBody.toRequestBody("application/json".toMediaType()))
+        if (providerSetting.authType == OpenAIAuthType.CHATGPT_SUBSCRIPTION) {
+            requestBuilder.header("x-codex-image-turn-id", Uuid.random().toString())
+        }
         val request = authenticator.authenticate(requestBuilder, providerSetting).build()
 
         val response = client.newCall(request).await()
@@ -258,6 +273,12 @@ class OpenAIProvider(
     override suspend fun editImage(
         providerSetting: ProviderSetting,
         params: ImageEditParams
+    ): ImageGenerationResult = editImage(providerSetting, params, identityReferences = false)
+
+    private suspend fun editImage(
+        providerSetting: ProviderSetting,
+        params: ImageEditParams,
+        identityReferences: Boolean,
     ): ImageGenerationResult = withContext(Dispatchers.IO) {
         require(providerSetting is ProviderSetting.OpenAI) {
             "Expected OpenAI provider setting"
@@ -266,58 +287,37 @@ class OpenAIProvider(
             "At least one image is required"
         }
 
-        val bodyBuilder = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("model", params.model.modelId)
-            .addFormDataPart("prompt", params.prompt)
-            .addFormDataPart("n", params.numOfImages.toString())
-            .addFormDataPart(
-                "size", when (params.aspectRatio) {
-                    ImageAspectRatio.SQUARE -> "1024x1024"
-                    ImageAspectRatio.LANDSCAPE -> "1536x1024"
-                    ImageAspectRatio.PORTRAIT -> "1024x1536"
-                }
-            )
-
-        val imageFieldName = if (params.images.size == 1) "image" else "image[]"
-        params.images.forEach { path ->
-            val imageFile = File(path)
-            require(imageFile.exists()) {
-                "Image file does not exist: $path"
-            }
-            require(imageFile.extension.lowercase() in SUPPORTED_EDIT_IMAGE_EXTENSIONS) {
-                "Unsupported image file type for OpenAI edit: ${imageFile.extension}"
-            }
-            bodyBuilder.addFormDataPart(
-                imageFieldName,
-                imageFile.name,
-                imageFile.asRequestBody(imageFile.imageMediaType().toMediaType())
-            )
-        }
-
-        params.customBody.forEach { customBody ->
-            val value = when (val element = customBody.value) {
-                is JsonPrimitive -> element.contentOrNull ?: element.toString()
-                else -> element.toString()
-            }
-            bodyBuilder.addFormDataPart(customBody.key, value)
-        }
-
+        val codex = providerSetting.authType == OpenAIAuthType.CHATGPT_SUBSCRIPTION
+        val body = params.toOpenAIEditBody(codex, identityReferences)
         val requestBuilder = Request.Builder()
-            .url("${providerSetting.baseUrl}/images/edits")
+            .url("${providerSetting.baseUrl.trimEnd('/')}/images/edits")
             .headers(params.customHeaders.toHeaders())
-            .post(bodyBuilder.build())
+            .post(body.withoutAutomaticReplay())
+            .suppressContentLogs(true)
+        if (codex) requestBuilder.header("x-codex-image-turn-id", Uuid.random().toString())
         val request = authenticator.authenticate(requestBuilder, providerSetting).build()
 
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            throw response.toHttpException()
+        val response = try {
+            client.newCall(request).await()
+        } catch (error: IOException) {
+            throw privateRequestFailure(error, null)
         }
+        val data = response.use {
+            if (!response.isSuccessful) {
+                val failure = privateRequestFailure(null, response.code, response)
+                if (identityReferences && (
+                        response.code in UNSUPPORTED_IMAGE_EDIT_STATUSES ||
+                            response.toHttpException(readFromPeekBody = true).providerCode in UNSUPPORTED_IMAGE_EDIT_CODES
+                        )
+                ) {
+                    throw ImageReferenceUnsupportedException(failure)
+                }
+                throw failure
+            }
 
-        val bodyStr = response.body?.string() ?: ""
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-        val data = bodyJson["data"]?.jsonArray ?: error("No data in response")
-
+            val bodyJson = json.parseToJsonElement(response.body.string()).jsonObject
+            bodyJson["data"]?.jsonArray ?: error("No data in response")
+        }
         val items = parseImageGenerationItems(data)
 
         ImageGenerationResult(items = items)
@@ -363,13 +363,8 @@ class OpenAIProvider(
         )
     }
 
-    private fun File.imageMediaType(): String = when (extension.lowercase()) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "webp" -> "image/webp"
-        else -> "image/png"
-    }
-
     companion object {
-        private val SUPPORTED_EDIT_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+        private val UNSUPPORTED_IMAGE_EDIT_STATUSES = setOf(404, 405, 415, 501)
+        private val UNSUPPORTED_IMAGE_EDIT_CODES = setOf("model_not_supported", "model_not_found", "unsupported_model")
     }
 }

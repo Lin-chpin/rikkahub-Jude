@@ -30,6 +30,7 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.providers.AssistantTurnProtocol
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.provider.providers.isGeminiOpenAiEndpoint
@@ -279,7 +280,7 @@ class ResponseAPI(
             host == "chatgpt.com"
         val capabilities = resolveResponseProviderCapabilities(host)
         val modelAbilities = (params.model.abilities + ModelRegistry.MODEL_ABILITIES.getData(params.model.modelId)).toSet()
-        val body = buildJsonObject {
+        val defaults = buildJsonObject {
             put("model", params.model.modelId)
             put("stream", stream)
             if (!params.model.tools.contains(BuiltInTools.ImageGeneration)) {
@@ -368,7 +369,7 @@ class ResponseAPI(
                             BuiltInTools.ImageGeneration -> {
                                 add(buildJsonObject {
                                     put("type", "image_generation")
-                                    put("model", "gpt-image-2")
+                                    put("model", GPT_IMAGE_2_MODEL_ID)
                                 })
                             }
                         }
@@ -380,10 +381,20 @@ class ResponseAPI(
                     put("type", "image_generation")
                 })
             }
-        }.mergeCustomBody(params.customBody)
+        }
+        val body = defaults.mergeCustomBody(params.customBody).let(AssistantTurnProtocol.RESPONSES::separate)
 
         return (if (providerSetting.authType == OpenAIAuthType.CHATGPT_SUBSCRIPTION) {
-            JsonObject(body + ("stream" to JsonPrimitive(true)))
+            JsonObject(body.toMutableMap().apply {
+                put("stream", JsonPrimitive(true))
+                if (isCodexSubscription) {
+                    put("store", JsonPrimitive(false))
+                    val instructions = (get("instructions") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                    if (instructions.isNullOrBlank()) {
+                        put("instructions", defaults["instructions"] ?: JsonPrimitive("You are a helpful assistant."))
+                    }
+                }
+            })
         } else {
             body
         }).also { request -> runCatching { params.onRequestPrepared?.invoke(request) } }
@@ -826,6 +837,7 @@ class ResponseAPI(
         val cacheWriteTokens = details?.get("cache_write_tokens")?.jsonPrimitive?.intOrNull
         val usage = TokenUsage(
             promptTokens = jsonObject["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+            promptTokensReported = jsonObject["input_tokens"]?.jsonPrimitive?.intOrNull != null,
             completionTokens = jsonObject["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             totalTokens = jsonObject["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             cachedTokens = cachedTokens ?: 0,

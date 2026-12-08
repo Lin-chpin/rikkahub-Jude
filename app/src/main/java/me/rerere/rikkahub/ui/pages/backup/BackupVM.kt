@@ -207,7 +207,7 @@ class BackupVM(
                 importedSettings = importedSettings,
             )
             conversationRepository.replaceAllConversations(conversations)
-            settingsStore.update(importedSettings)
+            settingsStore.replaceImportedSettings(importedSettings)
             conversations.size
         } else {
             var importedCount = 0

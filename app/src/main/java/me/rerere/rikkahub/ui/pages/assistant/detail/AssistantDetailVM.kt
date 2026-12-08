@@ -30,6 +30,7 @@ import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.model.MemoryScope
+import me.rerere.rikkahub.data.repository.AssistantAlbumRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import kotlin.uuid.Uuid
 
@@ -41,9 +42,14 @@ class AssistantDetailVM(
     private val memoryRepository: MemoryRepository,
     private val filesManager: FilesManager,
     private val skillManager: SkillManager,
+    assistantAlbumRepository: AssistantAlbumRepository,
 ) : ViewModel() {
     private val assistantId = Uuid.parse(id)
     private val systemPromptUpdateMutex = Mutex()
+
+    val albumCount: StateFlow<Int?> = assistantAlbumRepository.observeImages(assistantId)
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val _skills = MutableStateFlow<List<SkillMetadata>>(emptyList())
     val skills = _skills.asStateFlow()

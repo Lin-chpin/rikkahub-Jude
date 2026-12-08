@@ -2,6 +2,9 @@ package me.rerere.rikkahub.personal.heartbeat
 
 import android.content.Context
 import kotlinx.coroutines.flow.first
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.VoiceCallSessionRegistry
 import kotlin.uuid.Uuid
@@ -15,44 +18,54 @@ enum class HeartbeatDeliveryBlock {
     TARGET_CHANGED,
 }
 
+// Preference activity is assistant-wide. Only an advance during this run can invalidate delivery.
+internal data class HeartbeatRunActivity(val startedAtMillis: Long, val initialLastUserMessageAt: Long) {
+    fun hasNewUserMessage(lastUserMessageAt: Long): Boolean =
+        lastUserMessageAt > maxOf(initialLastUserMessageAt, startedAtMillis)
+}
+
 /** Rechecks all user-facing delivery hazards immediately before a heartbeat is written. */
 class HeartbeatDeliveryGuard(
     private val context: Context,
     private val chatService: ChatService,
+    private val conversationRepository: ConversationRepository,
 ) {
-    suspend fun beforeGeneration(
+    internal suspend fun beforeGeneration(
         conversationId: Uuid,
         expectedAssistantId: String,
+        lastMessage: UIMessage?,
+        repairAssistantActivity: Boolean,
     ): HeartbeatDeliveryBlock? {
         if (VoiceCallSessionRegistry.isActive()) return HeartbeatDeliveryBlock.VOICE_CALL_ACTIVE
-        if (hasPendingUserMessage(expectedAssistantId)) {
-            return HeartbeatDeliveryBlock.USER_REPLY_PENDING
-        }
-        if (isConversationGenerating(conversationId)) {
-            return HeartbeatDeliveryBlock.CONVERSATION_BUSY
-        }
+        heartbeatConversationBlock(lastMessage?.role, isConversationGenerating(conversationId))?.let { return it }
         currentConfigurationBlock(expectedAssistantId)?.let { return it }
+        if (repairAssistantActivity && lastMessage != null) {
+            HeartbeatUserActivity.repairAssistantTimestamp(context, lastMessage, expectedAssistantId)
+        }
         return null
     }
 
-    suspend fun beforeDelivery(
+    internal suspend fun beforeDelivery(
         conversationId: Uuid,
-        runStartedAtMillis: Long,
+        activityAtStart: HeartbeatRunActivity,
         expectedAssistantId: String,
+        lastMessage: suspend () -> UIMessage? = {
+            conversationRepository.getConversationById(conversationId)?.currentMessages?.lastOrNull()
+        },
     ): HeartbeatDeliveryBlock? {
-        beforeGeneration(conversationId, expectedAssistantId)?.let { return it }
+        if (VoiceCallSessionRegistry.isActive()) return HeartbeatDeliveryBlock.VOICE_CALL_ACTIVE
+        val last = lastMessage()
+        heartbeatConversationBlock(last?.role, isConversationGenerating(conversationId))?.let { return it }
+        currentConfigurationBlock(expectedAssistantId)?.let { return it }
         val store = HeartbeatConfigStore(context, expectedAssistantId)
-        val lastUserMessageAt = store.lastUserMessageAt()
-        store.close()
+        val lastUserMessageAt = try { store.lastUserMessageAt() } finally { store.close() }
         return HeartbeatDeliveryBlock.USER_RETURNED
-            .takeIf { lastUserMessageAt > runStartedAtMillis }
+            .takeIf { activityAtStart.hasNewUserMessage(lastUserMessageAt) }
     }
 
-    private fun hasPendingUserMessage(expectedAssistantId: String): Boolean {
+    internal fun userActivityWatermark(expectedAssistantId: String): Long {
         val store = HeartbeatConfigStore(context, expectedAssistantId)
-        val hasPendingUser = store.lastUserMessageAt() > store.lastAssistantMessageAt()
-        store.close()
-        return hasPendingUser
+        return try { store.lastUserMessageAt() } finally { store.close() }
     }
 
     private fun currentConfigurationBlock(expectedAssistantId: String): HeartbeatDeliveryBlock? {
@@ -68,4 +81,13 @@ class HeartbeatDeliveryGuard(
 
     private suspend fun isConversationGenerating(conversationId: Uuid): Boolean =
         chatService.getConversationJobs().first()[conversationId]?.isActive == true
+}
+
+internal fun heartbeatConversationBlock(
+    lastMessageRole: MessageRole?,
+    conversationBusy: Boolean,
+): HeartbeatDeliveryBlock? = when {
+    lastMessageRole == MessageRole.USER -> HeartbeatDeliveryBlock.USER_REPLY_PENDING
+    conversationBusy -> HeartbeatDeliveryBlock.CONVERSATION_BUSY
+    else -> null
 }

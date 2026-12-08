@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -70,6 +72,45 @@ class AssistantResponseRequestTest {
         val cancellation = CancellationException("stopped")
         val provider = FakeProvider(flow { throw cancellation })
         assertSame(cancellation, runCatching { request(provider) }.exceptionOrNull())
+        assertEquals(1, provider.streamRequests)
+        assertEquals(0, provider.nonStreamRequests)
+    }
+
+    @Test
+    fun `repetition stops the upstream immediately and saves only the first copy`() = runBlocking {
+        val normal = "The light from the window fell across an unopened letter. "
+        val block = "There is no new reply and this is the same sentence repeated."
+        val received = mutableListOf<String>()
+        var upstreamClosed = false
+        val provider = FakeProvider(flow {
+            try {
+                emit(chunk(UIMessagePart.Text(normal)))
+                emit(chunk(UIMessagePart.Text(block.repeat(4) + "Extra output")))
+                awaitCancellation()
+            } finally {
+                upstreamClosed = true
+            }
+        })
+        val guard = StreamRepetitionGuard()
+        val user = UIMessage.user("test")
+        var messages = listOf(user)
+        var stopped = false
+
+        withTimeout(1_000) {
+            requestAssistantResponse(
+                provider, ProviderSetting.OpenAI(apiKey = "test"), listOf(user),
+                TextGenerationParams(Model(modelId = "test")), stream = true, stopRequested = { stopped },
+            ) { chunk ->
+                val update = guard.applyChunk(messages, chunk)
+                messages = update.messages
+                received += messages.last().toText()
+                stopped = update.stopped
+            }
+        }
+
+        assertTrue(stopped)
+        assertTrue(upstreamClosed)
+        assertEquals(listOf(normal, normal + block), received)
         assertEquals(1, provider.streamRequests)
         assertEquals(0, provider.nonStreamRequests)
     }

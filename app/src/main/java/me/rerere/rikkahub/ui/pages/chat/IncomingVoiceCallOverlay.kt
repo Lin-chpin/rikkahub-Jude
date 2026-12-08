@@ -30,7 +30,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +49,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -68,6 +68,8 @@ import me.rerere.rikkahub.data.voice.VOICE_CALL_UNAVAILABLE_MESSAGE
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.service.VOICE_CALL_INVITE_TIMEOUT_MILLIS
+import me.rerere.rikkahub.service.VOICE_CALL_TIMEOUT_REASON
 import me.rerere.rikkahub.service.VoiceCallInviteDeadlines
 import me.rerere.rikkahub.service.isHeartbeatVoiceCall
 import kotlin.math.roundToInt
@@ -78,11 +80,11 @@ internal data class IncomingVoiceCallRequest(
     val reason: String,
 )
 
-internal fun List<UIMessage>.pendingIncomingVoiceCall(heartbeatId: String? = null): IncomingVoiceCallRequest? {
+internal fun List<UIMessage>.pendingIncomingVoiceCall(invitationId: String? = null): IncomingVoiceCallRequest? {
     fun matches(tool: UIMessagePart.Tool): Boolean =
         tool.toolName == REQUEST_VOICE_CALL_TOOL_NAME && tool.isPending &&
-            if (heartbeatId == null) !tool.isHeartbeatVoiceCall()
-            else tool.toolCallId == heartbeatId && tool.isHeartbeatVoiceCall()
+            if (invitationId == null) !tool.isHeartbeatVoiceCall()
+            else tool.toolCallId == invitationId
 
     val pendingMessage = asReversed()
         .asSequence()
@@ -140,7 +142,7 @@ internal fun IncomingVoiceCallOverlay(
         if (resolved) return
         if (System.currentTimeMillis() >= deadlineAtMillis) {
             resolved = true
-            onReject("The voice call was not answered within 30 seconds.")
+            onReject(VOICE_CALL_TIMEOUT_REASON)
             return
         }
         if (!ttsProviderReady) {
@@ -170,7 +172,7 @@ internal fun IncomingVoiceCallOverlay(
             secondsRemaining = ((deadlineAtMillis - System.currentTimeMillis() + 999) / 1_000).toInt().coerceIn(0, INCOMING_CALL_TIMEOUT_SECONDS)
             delay(1_000)
         }
-        rejectOnce("The voice call was not answered within 30 seconds.")
+        rejectOnce(VOICE_CALL_TIMEOUT_REASON)
     }
 
     Dialog(
@@ -378,7 +380,7 @@ private fun SwipeToAnswer(onAnswered: () -> Unit) {
 private fun VibrateForIncomingCall(callId: String) {
     val context = LocalContext.current
 
-    DisposableEffect(context, callId) {
+    LifecycleResumeEffect(context, callId) {
         val vibrator = context.incomingCallVibrator()
         if (vibrator?.hasVibrator() == true) {
             val effect = VibrationEffect.createWaveform(
@@ -389,7 +391,7 @@ private fun VibrateForIncomingCall(callId: String) {
             vibrator.vibrate(effect)
         }
 
-        onDispose {
+        onPauseOrDispose {
             vibrator?.cancel()
         }
     }
@@ -404,6 +406,6 @@ private fun Context.incomingCallVibrator(): Vibrator? {
     }
 }
 
-private const val INCOMING_CALL_TIMEOUT_SECONDS = 30
+private const val INCOMING_CALL_TIMEOUT_SECONDS = (VOICE_CALL_INVITE_TIMEOUT_MILLIS / 1_000L).toInt()
 private const val ANSWER_THRESHOLD = 0.72f
 private val ANSWER_GREEN = Color(0xFF2E9B5F)

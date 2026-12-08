@@ -19,9 +19,11 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.core.merge
+import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderManager
@@ -34,10 +36,12 @@ import me.rerere.ai.ui.SYSTEM_PROMPT_DYNAMIC_SECTION
 import me.rerere.ai.ui.SYSTEM_PROMPT_SECTION_METADATA_KEY
 import me.rerere.ai.ui.SYSTEM_PROMPT_STABLE_SECTION
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.handleMessageChunk
 import me.rerere.ai.ui.limitContextBySteps
+import me.rerere.ai.util.GenerationRequestCorrelation
 import me.rerere.ai.util.GenerationTimingTrace
 import me.rerere.ai.util.textCharacterCount
 import me.rerere.common.android.DiagnosticEventKind
@@ -117,6 +121,7 @@ class GenerationHandler(
     private val toolSearchIndex: ToolSearchIndex,
     private val toolUsageStatsStore: ToolUsageStatsStore,
 ) {
+    private val diagnosticConversationTags = DiagnosticConversationTags(context)
     private val requestContextDiagnostics = RequestContextDiagnostics()
 
     fun generateText(
@@ -151,6 +156,7 @@ class GenerationHandler(
         suppressContentLogs: Boolean = false,
         onInputWarning: (Throwable) -> Unit = {},
         voiceCallTiming: GenerationTimingTrace? = null,
+        diagnosticTurn: Int? = null,
     ): Flow<GenerationChunk> = flow {
         val provider = providerOverride ?: model.findProvider(settings.providers)
             ?: error("Provider not found")
@@ -170,6 +176,7 @@ class GenerationHandler(
 
         var messages: List<UIMessage> = messages
         var startNewAssistantMessagePending = startNewAssistantMessage
+        val repetitionGuard = if (assistant.streamOutput) StreamRepetitionGuard() else null
         val memoryTools = if (assistant.enableMemory) {
             val memoryScope = MemoryScope.assistant(assistant.id)
             buildMemoryTools(
@@ -201,8 +208,13 @@ class GenerationHandler(
             null
         }
 
+        val conversationTag = conversationId?.let { runCatching { diagnosticConversationTags.tag(it) }.getOrNull() }
+        val turn = diagnosticTurn ?: messages.count { it.role == MessageRole.USER }
         for (stepIndex in 0 until stepLimit.requestCount) {
-            val timing = GenerationTimingTrace("generation:$conversationId:$stepIndex")
+            val timing = GenerationTimingTrace(
+                scope = "generation:$conversationId:$stepIndex",
+                request = GenerationRequestCorrelation(conversationTag, turn, stepIndex),
+            )
             timing.mark("step_started")
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
@@ -238,7 +250,7 @@ class GenerationHandler(
 
             // Skip generation if we have approved/denied tool calls to handle
             if (pendingTools.isEmpty()) {
-                try {
+                val stopped = try {
                     generateInternal(
                         assistant = assistant,
                         settings = settings,
@@ -308,8 +320,12 @@ class GenerationHandler(
                         requestSource = requestSource,
                         timing = timing,
                         voiceCallTiming = voiceCallTiming,
-                    )
-                    timing.finish(requestSource, model.id.toString(), "success")
+                        repetitionGuard = repetitionGuard,
+                    ).also { stopped ->
+                        timing.finish(
+                            requestSource, model.id.toString(), if (stopped) "aborted_repetition" else "success",
+                        )
+                    }
                 } catch (failure: Throwable) {
                     timing.finish(
                         requestSource,
@@ -334,10 +350,18 @@ class GenerationHandler(
                     assistant = assistant,
                     settings = settings
                 )
-                messages = messages.slice(0 until messages.lastIndex) + messages.last().copy(
-                    finishedAt = Clock.System.now()
-                        .toLocalDateTime(TimeZone.currentSystemDefault())
+                val lastMessage = messages.last()
+                val finishedMessage = lastMessage.copy(
+                    finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
                 )
+                messages = messages.dropLast(1) + if (stopped) {
+                    finishedMessage.copy(
+                        parts = finishedMessage.parts.filterNot { it is UIMessagePart.Tool && !it.isExecuted },
+                        annotations = finishedMessage.annotations + UIMessageAnnotation.StreamOutputStopped,
+                    )
+                } else {
+                    finishedMessage
+                }
                 timing.mark("generation_finish_transforms_finished")
                 emit(GenerationChunk.Messages(messages))
                 timing.mark(
@@ -346,6 +370,7 @@ class GenerationHandler(
                     messages.lastOrNull()?.textCharacterCount(),
                 )
 
+                if (stopped) break
                 val tools = messages.last().getTools().filter { !it.isExecuted }
                 if (tools.isEmpty()) {
                     // no tool calls, break
@@ -541,7 +566,8 @@ class GenerationHandler(
         requestSource: String,
         timing: GenerationTimingTrace,
         voiceCallTiming: GenerationTimingTrace?,
-    ) {
+        repetitionGuard: StreamRepetitionGuard?,
+    ): Boolean {
         val configuredSystemPrompt =
             if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
                 conversationSystemPrompt
@@ -678,7 +704,11 @@ class GenerationHandler(
             GeminiRelayCacheOverrides(headers, body)
         }
         val sessionHeaders = geminiCacheOverrides.headers.filter { it.name.equals("session-id", ignoreCase = true) }
-        val totalToolCount = tools.size + if (builtInToolsEnabled) model.tools.size else 0
+        val requestModel = model.copy(
+            tools = if (builtInToolsEnabled) model.tools - BuiltInTools.ImageGeneration else emptySet(),
+            outputModalities = model.outputModalities.filterNot { it == Modality.IMAGE },
+        )
+        val totalToolCount = tools.size + requestModel.tools.size
         val mcpToolCount = tools.count { it.name.startsWith("mcp__") }
         val diagnosticContext = ProviderRequestDiagnosticContext(
             source = requestSource,
@@ -686,22 +716,21 @@ class GenerationHandler(
             mcpToolCount = mcpToolCount,
         )
         val params = TextGenerationParams(
-            model = if (builtInToolsEnabled) model else model.copy(tools = emptySet()),
+            model = requestModel,
             temperature = assistant.temperature,
             topP = assistant.topP,
             maxTokens = maxTokensOverride ?: assistant.maxTokens,
             tools = tools,
             suppressContentLogs = suppressContentLogs,
-            onRequestPrepared = diagnosticTrace?.let { trace ->
-                { requestBody ->
-                    trace.request(
-                        requestBody,
-                        optimizeGeminiRelayCache,
-                        sessionHeaders.count(),
-                        effectiveSessionId != null && sessionHeaders.any { it.value == effectiveSessionId },
-                        effectiveSessionId,
-                    )
-                }
+            onRequestPrepared = { requestBody ->
+                timing.requestPrepared(requestBody)
+                diagnosticTrace?.request(
+                    requestBody,
+                    optimizeGeminiRelayCache,
+                    sessionHeaders.count(),
+                    effectiveSessionId != null && sessionHeaders.any { it.value == effectiveSessionId },
+                    effectiveSessionId,
+                )
             },
             onTokenUsage = diagnosticTrace?.let { it::usage },
             reasoningLevel = assistant.reasoningLevel,
@@ -740,13 +769,16 @@ class GenerationHandler(
                 modelId = model.id,
             )
         }
+        var stopped = false
         requestAssistantResponse(
             provider = providerImpl,
             providerSetting = provider,
             messages = internalMessages,
             params = params,
             stream = stream,
+            stopRequested = { stopped },
         ) { chunk ->
+            chunk.usage?.let(timing::tokenUsage)
             timing.markOnce("provider_first_chunk_consumed", chunk.id)
             timing.firstText(
                 "provider_text_consumed",
@@ -764,7 +796,9 @@ class GenerationHandler(
                     }
                 },
             )
-            responseMessages = responseMessages.handleMessageChunk(chunk = chunk, model = model)
+            val guarded = repetitionGuard?.applyChunk(responseMessages, chunk, model)
+            stopped = guarded?.stopped == true
+            responseMessages = guarded?.messages ?: responseMessages.handleMessageChunk(chunk, model)
             chunk.usage?.let { usage ->
                 Log.i("PromptCacheUsage", "conversation=$conversationId model=${model.modelId} " +
                     "promptTokens=${usage.promptTokens} cachedTokens=${usage.cachedTokens} " +
@@ -785,6 +819,7 @@ class GenerationHandler(
             responseMessages.lastOrNull()?.id?.toString(),
             responseMessages.lastOrNull()?.textCharacterCount(),
         )
+        return stopped
     }
 
     private fun String.toSystemPromptPart(section: String) = UIMessagePart.Text(

@@ -56,12 +56,20 @@ class HeartbeatCallRingingService : Service() {
             return false
         }
         activePresentation = presentation
-        showPresentation(applicationContext, invite, presentation)
+        showPresentation(applicationContext, invite, presentation, postForeground = ::postForegroundNotification)
         return true
     }
 
     private fun promoteForeground(): Boolean = try {
         val notification: Notification = VoiceCallNotifications.buildHeartbeatRingingServiceNotification(this)
+        postForegroundNotification(notification)
+        true
+    } catch (error: RuntimeException) {
+        Log.w(TAG, "heartbeat ringing promotion rejected error=${error::class.simpleName}")
+        false
+    }
+
+    private fun postForegroundNotification(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceCompat.startForeground(
                 this, HEARTBEAT_RINGING_SERVICE_NOTIFICATION_ID, notification,
@@ -70,10 +78,6 @@ class HeartbeatCallRingingService : Service() {
         } else {
             startForeground(HEARTBEAT_RINGING_SERVICE_NOTIFICATION_ID, notification)
         }
-        true
-    } catch (error: RuntimeException) {
-        Log.w(TAG, "heartbeat ringing promotion rejected error=${error::class.simpleName}")
-        false
     }
 
     private fun stopRinging(startId: Int) {
@@ -150,10 +154,16 @@ class HeartbeatCallRingingService : Service() {
             }
         }
 
-        private fun showPresentation(context: Context, invite: VoiceCallInviteDeadline, presentation: Presentation) {
+        private fun showPresentation(
+            context: Context,
+            invite: VoiceCallInviteDeadline,
+            presentation: Presentation,
+            postForeground: ((Notification) -> Unit)? = null,
+        ) {
             currentAlert?.close()
             currentAlert = HeartbeatCallAlert(
                 context, invite, presentation,
+                postForeground = postForeground,
                 isCurrent = { requestedPresentation.get() === presentation },
                 onTimeout = {
                     VoiceCallInviteDeadlines.expire(context, invite.id)
@@ -182,6 +192,7 @@ private class HeartbeatCallAlert(
     private val context: Context,
     initialInvite: VoiceCallInviteDeadline,
     val presentation: Presentation,
+    private val postForeground: ((Notification) -> Unit)?,
     private val isCurrent: () -> Boolean,
     private val onTimeout: () -> Unit,
     private val allowWake: () -> Boolean,
@@ -193,6 +204,14 @@ private class HeartbeatCallAlert(
     private var fullScreenLaunchUntil = 0L
     private var channelVibrationEndsAt = 0L
     private var wakeLock: PowerManager.WakeLock? = null
+    private val unlockPoll = object : Runnable {
+        override fun run() {
+            withCurrentInvite { invite ->
+                if (isUnlockedAndInteractive(context)) refresh(invite)
+                else scheduleUnlockCheck()
+            }
+        }
+    }
     private val resumeVibration = Runnable {
         withCurrentInvite { HeartbeatIncomingCallVibration.update(context, it, foreground = false) }
     }
@@ -231,12 +250,14 @@ private class HeartbeatCallAlert(
         val quiet = allowOverlay && HeartbeatIncomingCallBannerWindow.show(context, invite) {
             withCurrentInvite { refresh(it) }
         }
+        handler.removeCallbacks(unlockPoll)
+        if (!quiet && android.provider.Settings.canDrawOverlays(context)) scheduleUnlockCheck()
         if (isQuiet != quiet || (allowOverlay && hasFullScreenIntent)) {
             val channelChange = isQuiet != null && isQuiet != quiet
             if (channelChange) VoiceCallNotifications.cancelHeartbeatAlert(context, invitationId)
             val startsChannelVibration = !quiet && (isQuiet == null || channelChange)
             if (startsChannelVibration) HeartbeatIncomingCallVibration.stop(invitationId)
-            val alert = VoiceCallNotifications.postHeartbeatAlert(context, invite, quiet, initial && locked)
+            val alert = VoiceCallNotifications.postHeartbeatAlert(context, invite, quiet, initial && locked, postForeground)
             if (alert != null) {
                 isQuiet = quiet
                 hasFullScreenIntent = alert.fullScreenPostedAt != null
@@ -273,6 +294,10 @@ private class HeartbeatCallAlert(
         }
     }
 
+    private fun scheduleUnlockCheck() {
+        handler.postDelayed(unlockPoll, UNLOCK_CHECK_INTERVAL_MILLIS)
+    }
+
     fun lockScreenClosed() {
         fullScreenLaunchUntil = 0L
         handler.removeCallbacks(refreshAfterFullScreenLaunch)
@@ -288,17 +313,21 @@ private class HeartbeatCallAlert(
     }
 }
 
+private const val UNLOCK_CHECK_INTERVAL_MILLIS = 300L
+
 private fun listenForScreenEvents(context: Context, onScreenEvent: (String?) -> Unit): BroadcastReceiver? {
-    val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = onScreenEvent(intent.action)
-    }
     val filter = IntentFilter().apply {
         addAction(Intent.ACTION_SCREEN_OFF)
         addAction(Intent.ACTION_SCREEN_ON)
         addAction(Intent.ACTION_USER_PRESENT)
     }
+    val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action?.let(filter::hasAction) == true) onScreenEvent(intent.action)
+        }
+    }
     return try {
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         receiver
     } catch (error: RuntimeException) {
         Log.w("VoiceCallFlow", "heartbeat screen listener rejected error=${error::class.simpleName}")

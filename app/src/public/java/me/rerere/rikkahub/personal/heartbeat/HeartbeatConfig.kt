@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 data class HeartbeatConfig(
     val enabled: Boolean = false,
     val minIntervalMinutes: Int = 60,
-    val maxIntervalMinutes: Int = 180,
+    val maxIntervalMinutes: Int = 120,
     val assistantId: String? = null,
     val generationTimeoutSeconds: Int = 180,
     val maxToolSteps: Int = 5,

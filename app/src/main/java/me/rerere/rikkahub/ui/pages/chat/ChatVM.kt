@@ -396,6 +396,9 @@ class ChatVM(
         chatService.handleToolApproval(_conversationId, toolCallId, approved, reason)
     }
 
+    internal fun acceptForegroundChatVoiceCall(toolCallId: String): Boolean =
+        chatService.acceptForegroundChatVoiceCall(_conversationId, toolCallId)
+
     internal fun acceptHeartbeatVoiceCall(invitationId: String): Boolean =
         chatService.acceptHeartbeatVoiceCall(_conversationId, invitationId)
 

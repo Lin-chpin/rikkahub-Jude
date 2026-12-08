@@ -67,6 +67,16 @@ enum class DiagnosticField {
     TOOL_COUNT,
     MCP_TOOL_COUNT,
     FIRST_TOKEN_MS,
+    SYSTEM_PROMPT_BYTES,
+    HISTORY_TEXT_BYTES,
+    IMAGE_BYTES,
+    TOOL_DEFINITION_BYTES,
+    TOOL_RESULT_BYTES,
+    TURN,
+    TOOL_CONTINUATION_INDEX,
+    INPUT_TOKENS,
+    CACHED_TOKENS,
+    CONVERSATION_TAG,
     TOOL_NAME,
     EXCEPTION_TYPES,
     SERVICE_READY,
@@ -85,6 +95,8 @@ sealed interface DiagnosticValue {
     data class ProtocolPathValue(val value: String) : DiagnosticValue
     data class SchemaKeyValue(val value: String) : DiagnosticValue
     data class ModelIdValue(val value: String) : DiagnosticValue
+    data class ConversationTagValue(val value: String) : DiagnosticValue
+    data object NotReported : DiagnosticValue
     data class ToolNameValue(val value: String) : DiagnosticValue
     data class ExceptionTypesValue(val values: List<String>) : DiagnosticValue
 }
@@ -275,6 +287,16 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.SOURCE,
         DiagnosticField.MODEL_ID,
         DiagnosticField.FIRST_TOKEN_MS,
+        DiagnosticField.SYSTEM_PROMPT_BYTES,
+        DiagnosticField.HISTORY_TEXT_BYTES,
+        DiagnosticField.IMAGE_BYTES,
+        DiagnosticField.TOOL_DEFINITION_BYTES,
+        DiagnosticField.TOOL_RESULT_BYTES,
+        DiagnosticField.TURN,
+        DiagnosticField.TOOL_CONTINUATION_INDEX,
+        DiagnosticField.INPUT_TOKENS,
+        DiagnosticField.CACHED_TOKENS,
+        DiagnosticField.CONVERSATION_TAG,
     )
     DiagnosticEventKind.AI_REQUEST -> setOf(
         DiagnosticField.STAGE,
@@ -352,6 +374,8 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
     )
 }
 
+private val CONVERSATION_TAG_PATTERN = Regex("[0-9a-f]{24}")
+
 private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonPrimitive? = when (field) {
     DiagnosticField.TAG,
     DiagnosticField.STAGE,
@@ -407,6 +431,13 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.COUNT,
     DiagnosticField.SIZE_BYTES,
     DiagnosticField.MESSAGE_LENGTH,
+    DiagnosticField.SYSTEM_PROMPT_BYTES,
+    DiagnosticField.HISTORY_TEXT_BYTES,
+    DiagnosticField.IMAGE_BYTES,
+    DiagnosticField.TOOL_DEFINITION_BYTES,
+    DiagnosticField.TOOL_RESULT_BYTES,
+    DiagnosticField.TURN,
+    DiagnosticField.TOOL_CONTINUATION_INDEX,
     -> (value as? DiagnosticValue.NumberValue)?.value?.takeIf { it >= 0 }?.let(::JsonPrimitive)
 
     DiagnosticField.VIOLATION_COUNT,
@@ -419,6 +450,15 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.FIRST_TOKEN_MS -> (value as? DiagnosticValue.NumberValue)?.value
         ?.takeIf { it in 0..MAX_FIRST_TOKEN_MILLIS }
         ?.let(::JsonPrimitive)
+
+    DiagnosticField.INPUT_TOKENS, DiagnosticField.CACHED_TOKENS -> when (value) {
+        is DiagnosticValue.NumberValue -> value.value.takeIf { it >= 0 }?.let(::JsonPrimitive)
+        DiagnosticValue.NotReported -> JsonPrimitive("未上报")
+        else -> null
+    }
+
+    DiagnosticField.CONVERSATION_TAG -> (value as? DiagnosticValue.ConversationTagValue)?.value
+        ?.takeIf(CONVERSATION_TAG_PATTERN::matches)?.let(::JsonPrimitive)
 
     DiagnosticField.MODEL_ID -> (value as? DiagnosticValue.ModelIdValue)?.value
         ?.takeIf(::isSafeModelId)?.let(::JsonPrimitive)
@@ -820,7 +860,7 @@ private val SAFE_TEXT_LOG_STATES = setOf(
     "unavailable", "waiting", "starting", "started", "complete", "completed", "success",
     "failure", "enabled", "disabled", "connected", "disconnected", "granted", "denied",
     "closed", "open", "ready", "missing", "present", "true", "false", "unknown",
-    "not_started", "awaiting_ai", "locked", "unlocked",
+    "not_started", "awaiting_ai", "locked", "unlocked", "aborted_repetition",
 )
 private val SAFE_TEXT_LOG_REASONS = setOf(
     "none", "message_sent", "model_decided_pass", "novelty_filtered", "read_only_test",
@@ -861,6 +901,6 @@ private val SAFE_ENUM_REASONS = SAFE_TEXT_LOG_REASONS + setOf(
     "unauthorized", "unknown_model", "unavailable", "unsupported_parameter",
 )
 private val SAFE_ENUM_SOURCES = SAFE_TEXT_LOG_SOURCES + setOf(
-    "normal", "voicecall", "uncaught", "claude", "google", "gemini_oauth",
+    "normal", "voicecall", "moments", "uncaught", "claude", "google", "gemini_oauth",
     "openai_chat_completions", "openai_responses",
 )

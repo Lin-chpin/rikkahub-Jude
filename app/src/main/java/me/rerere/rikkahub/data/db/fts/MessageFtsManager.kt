@@ -1,13 +1,22 @@
 package me.rerere.rikkahub.data.db.fts
 
 import android.util.Log
+import androidx.room.withTransaction
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.AppDatabase
-import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.db.entity.ConversationEntity
+import me.rerere.rikkahub.data.db.entity.MessageFtsPendingEntity
+import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
+import me.rerere.rikkahub.utils.JsonInstant
 import java.time.Instant
 
 data class MessageSearchResult(
@@ -20,56 +29,140 @@ data class MessageSearchResult(
 )
 
 private const val TAG = "MessageFtsManager"
+private const val ALL_CONVERSATIONS = ""
+private const val REBUILD_CLEARED_CONVERSATION = ""
+private const val NODE_READ_PAGE_SIZE = 64
 
-class MessageFtsManager(private val database: AppDatabase) {
-
+class MessageFtsManager(private val database: AppDatabase, scope: CoroutineScope) {
     private val db get() = database.openHelper.writableDatabase
+    private val pending = database.messageFtsPendingDao()
+    private val conversations = database.conversationDao()
+    private val nodes = database.messageNodeDao()
+    private val indexingMutex = Mutex()
 
-    suspend fun indexConversation(conversation: Conversation) = withContext(Dispatchers.IO) {
-        val conversationId = conversation.id.toString()
-        db.execSQL("DELETE FROM message_fts WHERE conversation_id = ?", arrayOf(conversationId))
-        conversation.messageNodes.forEach { node -> indexNode(conversation, node) }
-    }
-
-    // The caller uses the same SQLite transaction for the new node and its search entry.
-    internal fun indexAppendedNode(conversation: Conversation, node: MessageNode) =
-        indexNode(conversation, node)
-
-    suspend fun updateConversation(
-        conversation: Conversation,
-        changedNodeIds: Set<String>,
-    ) = withContext(Dispatchers.IO) {
-        if (changedNodeIds.isEmpty()) return@withContext
-
-        val database = db
-        val conversationId = conversation.id.toString()
-        database.beginTransaction()
-        try {
-            changedNodeIds.forEach { nodeId ->
-                database.execSQL(
-                    "DELETE FROM message_fts WHERE conversation_id = ? AND node_id = ?",
-                    arrayOf(conversationId, nodeId),
-                )
+    init {
+        scope.launch(Dispatchers.IO) {
+            // Room publishes the outbox invalidation after the conversation transaction commits.
+            pending.observePending().collect { hasWork ->
+                if (hasWork) {
+                    try {
+                        drainPending()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Index update failed: ${error.javaClass.simpleName}")
+                    }
+                }
             }
-            conversation.messageNodes
-                .filter { it.id.toString() in changedNodeIds }
-                .forEach { node -> indexNode(database, conversation, node) }
-
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
         }
     }
 
-    suspend fun deleteConversation(conversationId: String) = withContext(Dispatchers.IO) {
-        db.execSQL("DELETE FROM message_fts WHERE conversation_id = ?", arrayOf(conversationId))
+    // Call these enqueue methods in the same Room transaction as the corresponding source writes.
+    internal suspend fun enqueueUpdate(conversationId: String, changes: MessageFtsChanges) {
+        if (changes.isEmpty || pending.get(ALL_CONVERSATIONS) != null) return
+        val previous = pending.get(conversationId)
+        if (previous != null && previous.nodeChanges.isNullOrEmpty()) return
+        val merged = if (previous == null) changes else previous.decodeChanges()?.merge(changes)
+        pending.put(MessageFtsPendingEntity(conversationId, merged?.let(JsonInstant::encodeToString)))
     }
 
-    suspend fun deleteAll() = withContext(Dispatchers.IO) {
-        db.execSQL("DELETE FROM message_fts")
+    internal suspend fun enqueueConversation(conversationId: String) {
+        if (pending.get(ALL_CONVERSATIONS) == null) {
+            pending.put(MessageFtsPendingEntity(conversationId, nodeChanges = null))
+        }
+    }
+
+    internal suspend fun enqueueAll() {
+        pending.clear()
+        pending.put(MessageFtsPendingEntity(ALL_CONVERSATIONS, nodeChanges = null))
+    }
+
+    private suspend fun drainPending(
+        rebuild: Boolean = false,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ) = indexingMutex.withLock {
+        if (rebuild || pending.get(ALL_CONVERSATIONS) != null) {
+            val reset = runIndexTransaction {
+                db.execSQL("DELETE FROM message_fts")
+                pending.clear()
+                pending.enqueueEveryConversation(REBUILD_CLEARED_CONVERSATION)
+            }
+            if (!reset) return@withLock
+        }
+
+        // Snapshot the queue once. A failed item stays durable without starving later conversations.
+        val ids = pending.getConversationIds().filterNot { it == ALL_CONVERSATIONS }
+        ids.forEachIndexed { index, id ->
+            runIndexTransaction {
+                val work = pending.get(id) ?: return@runIndexTransaction
+                updateConversation(work)
+                pending.remove(id)
+            }
+            onProgress(index + 1, ids.size)
+        }
+    }
+
+    internal suspend fun rebuildAllIndexes(onProgress: (Int, Int) -> Unit) =
+        drainPending(rebuild = true, onProgress = onProgress)
+
+    private suspend fun runIndexTransaction(update: suspend () -> Unit): Boolean = try {
+        database.withTransaction(update)
+        true
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.w(TAG, "Index update failed: ${error.javaClass.simpleName}")
+        false
+    }
+
+    private suspend fun updateConversation(work: MessageFtsPendingEntity) {
+        val sqlite = db
+        val conversationId = work.conversationId
+        val conversation = conversations.getConversationById(conversationId)
+        if (work.nodeChanges == REBUILD_CLEARED_CONVERSATION) {
+            conversation?.let { indexAllNodes(sqlite, it) }
+            return
+        }
+        val changes = work.decodeChanges()
+        val replaceConversation = conversation == null || changes == null ||
+            (changes.touched.size > MESSAGE_FTS_DELETE_BATCH_SIZE &&
+                changes.replaceConversation(nodes.countOfConversation(conversationId)))
+        if (replaceConversation) {
+            sqlite.execSQL("DELETE FROM message_fts WHERE conversation_id = ?", arrayOf(conversationId))
+            conversation?.let { indexAllNodes(sqlite, it) }
+            return
+        }
+
+        checkNotNull(conversation)
+        checkNotNull(changes)
+        // FTS metadata columns are unindexed. Scan once per batch instead of once per node.
+        changes.touched.chunked(MESSAGE_FTS_DELETE_BATCH_SIZE).forEach { batch ->
+            val placeholders = List(batch.size) { "?" }.joinToString()
+            sqlite.execSQL(
+                "DELETE FROM message_fts WHERE conversation_id = ? AND node_id IN ($placeholders)",
+                (listOf(conversationId) + batch).toTypedArray(),
+            )
+        }
+        (changes.added + changes.touched).chunked(NODE_READ_PAGE_SIZE).forEach { batch ->
+            nodes.getNodesByIds(conversationId, batch).forEach { node ->
+                indexNode(sqlite, conversation, node)
+            }
+        }
+    }
+
+    private suspend fun indexAllNodes(sqlite: SupportSQLiteDatabase, conversation: ConversationEntity) {
+        var offset = 0
+        while (true) {
+            val page = nodes.getNodesOfConversationPaged(conversation.id, NODE_READ_PAGE_SIZE, offset)
+            page.forEach { indexNode(sqlite, conversation, it) }
+            if (page.size < NODE_READ_PAGE_SIZE) return
+            offset += page.size
+        }
     }
 
     suspend fun search(keyword: String): List<MessageSearchResult> = withContext(Dispatchers.IO) {
+        // Explicit searches catch up when possible. An unfinished index must not expose stale snippets.
+        drainPending()
         val results = mutableListOf<MessageSearchResult>()
         val cursor = db.query(
             """
@@ -79,12 +172,15 @@ class MessageFtsManager(private val database: AppDatabase) {
             FROM message_fts
             JOIN conversationentity ON conversationentity.id = message_fts.conversation_id
             WHERE message_fts.text MATCH jieba_query(?)
+              AND NOT EXISTS (
+                  SELECT 1 FROM message_fts_pending
+                  WHERE conversation_id IN ('', message_fts.conversation_id)
+              )
             ORDER BY message_fts.rank, conversationentity.update_at DESC
             LIMIT 50
             """.trimIndent(),
             arrayOf(keyword)
         )
-        Log.i(TAG, "search: $keyword")
         cursor.use {
             while (it.moveToNext()) {
                 results.add(
@@ -102,31 +198,35 @@ class MessageFtsManager(private val database: AppDatabase) {
         results
     }
 
-    private fun indexNode(conversation: Conversation, node: MessageNode) = indexNode(db, conversation, node)
-
     private fun indexNode(
-        database: androidx.sqlite.db.SupportSQLiteDatabase,
-        conversation: Conversation,
-        node: MessageNode,
+        database: SupportSQLiteDatabase,
+        conversation: ConversationEntity,
+        node: MessageNodeEntity,
     ) {
-        val conversationId = conversation.id.toString()
-        node.messages.forEach { message ->
+        val messages = JsonInstant.decodeFromString<List<UIMessage>>(node.messages)
+        messages.forEach { message ->
             val text = message.extractFtsText()
             if (text.isNotBlank()) {
                 database.execSQL(
                     "INSERT INTO message_fts(text, node_id, message_id, conversation_id, title, update_at) VALUES (?, ?, ?, ?, ?, ?)",
                     arrayOf(
                         text,
-                        node.id.toString(),
+                        node.id,
                         message.id.toString(),
-                        conversationId,
+                        conversation.id,
                         conversation.title,
-                        conversation.updateAt.toEpochMilli().toString(),
+                        conversation.updateAt.toString(),
                     )
                 )
             }
         }
     }
+}
+
+private fun MessageFtsPendingEntity.decodeChanges(): MessageFtsChanges? = try {
+    nodeChanges?.let { JsonInstant.decodeFromString<MessageFtsChanges>(it) }
+} catch (_: IllegalArgumentException) {
+    null
 }
 
 private fun UIMessage.extractFtsText(): String =

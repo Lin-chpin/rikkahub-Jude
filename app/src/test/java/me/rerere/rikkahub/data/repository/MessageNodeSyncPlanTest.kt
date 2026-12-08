@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.data.repository
 
+import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
+import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.JsonInstantPretty
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,6 +58,41 @@ class MessageNodeSyncPlanTest {
 
         assertEquals(listOf("edited"), plan.updates.map { it.id })
         assertEquals(setOf("edited"), plan.ftsNodeIds)
+    }
+
+    @Test
+    fun legacySerializationDoesNotRewriteOrReindexUnchangedMessages() {
+        val variants = listOf(UIMessage.user("Message"))
+        val stored = JsonInstantPretty.encodeToString(variants)
+        val current = node("node", 0, stored)
+        val equivalent = current.copy(messages = JsonInstant.encodeToString(variants))
+
+        val unchanged = createMessageNodeSyncPlan(listOf(current), listOf(equivalent))
+        assertTrue(unchanged.updates.isEmpty())
+        assertTrue(unchanged.ftsNodeIds.isEmpty())
+
+        val moved = createMessageNodeSyncPlan(listOf(current), listOf(equivalent.copy(nodeIndex = 2)))
+        assertEquals(stored, moved.updates.single().messages)
+        assertTrue(moved.ftsNodeIds.isEmpty())
+    }
+
+    @Test
+    fun appendingTo2276PersistedNodesSerializesOnlyTheNewNode() {
+        val stored = List(2_276) { UIMessage.user("History $it").toMessageNode() }
+        val appended = UIMessage.assistant("New reply").toMessageNode()
+        val serialized = mutableListOf<String>()
+
+        val result = createMessageNodeSyncPlan(stored, stored + appended) { index, candidate ->
+            val id = candidate.id.toString()
+            serialized.add(id)
+            node(id, index, JsonInstant.encodeToString(candidate.messages))
+        }
+
+        assertEquals(listOf(appended.id.toString()), serialized)
+        assertEquals(2_276, result.inserts.single().nodeIndex)
+        assertTrue(result.updates.isEmpty())
+        assertTrue(result.deletes.isEmpty())
+        assertEquals(serialized.toSet(), result.ftsNodeIds)
     }
 
     private fun node(

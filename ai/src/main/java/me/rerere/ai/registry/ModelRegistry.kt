@@ -20,6 +20,28 @@ object ModelRegistry {
     fun isTextEmbeddingModel(modelId: String): Boolean =
         modelId.substringAfterLast('/').lowercase() in TEXT_EMBEDDING_MODEL_IDS
 
+    private val GEMINI_IMAGE_MODEL_IDS = setOf(
+        "gemini-2.5-flash-image",
+        "gemini-2.5-flash-image-preview",
+        "gemini-3-pro-image",
+        "gemini-3-pro-image-preview",
+        "gemini-3.1-flash-image",
+        "gemini-3.1-flash-image-preview",
+        "gemini-3.1-flash-lite-image",
+        "gemini-nano-banana-2.1",
+    )
+
+    fun isGoogleImageGenerationModel(modelId: String): Boolean =
+        modelId.lowercase() in GEMINI_IMAGE_MODEL_IDS || modelId.startsWith("imagen-", ignoreCase = true)
+
+    private val GPT_IMAGE_MODEL_ID = Regex("gpt-image-\\d+(?:\\.\\d+)?(?:-(?:mini|sunburst|flare))?(?:-\\d{4}-\\d{2}-\\d{2})?")
+
+    fun isOpenAIImageGenerationModel(modelId: String): Boolean {
+        val normalizedId = modelId.substringAfterLast('/').lowercase()
+        return GPT_IMAGE_MODEL_ID.matches(normalizedId) ||
+            normalizedId in listOf("chatgpt-image-latest", "dall-e-2", "dall-e-3")
+    }
+
     // Responses image generation is a built-in tool on documented mainline models, not a standalone model.
     private val OPENAI_RESPONSES_IMAGE_GENERATION_MODEL_IDS = setOf(
         "chat-latest",

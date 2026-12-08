@@ -9,10 +9,11 @@ data class TokenUsage(
     val cachedTokens: Int = 0,
     val cachedTokensReported: Boolean = cachedTokens > 0,
     val totalTokens: Int = 0,
+    val promptTokensReported: Boolean = promptTokens > 0,
 )
 
 fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
-    val promptTokens = if (other.promptTokens > 0) {
+    val promptTokens = if (other.promptTokensReported || (this?.promptTokensReported != true && other.promptTokens > 0)) {
         other.promptTokens
     } else {
         this?.promptTokens ?: 0
@@ -31,6 +32,7 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
     }
     return TokenUsage(
         promptTokens = promptTokens,
+        promptTokensReported = other.promptTokensReported || this?.promptTokensReported == true,
         completionTokens = completionTokens,
         totalTokens = totalTokens,
         cachedTokens = cachedTokens,

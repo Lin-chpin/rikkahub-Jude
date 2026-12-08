@@ -69,10 +69,10 @@ object HeartbeatUserActivity {
         assistantId: String?,
         reschedule: Boolean = true,
     ) {
-        if (message.role != MessageRole.ASSISTANT || message.toText().isBlank()) return
+        val messageAt = heartbeatAssistantMessageAt(message) ?: return
 
         val store = HeartbeatConfigStore(context, assistantId)
-        store.setLastAssistantMessageAt(message.createdAt.toMessageAtMillis())
+        store.setLastAssistantMessageAt(messageAt)
         val config = store.read()
         store.close()
 
@@ -81,11 +81,28 @@ object HeartbeatUserActivity {
         }
     }
 
-    private fun kotlinx.datetime.LocalDateTime.toMessageAtMillis(): Long =
-        toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
+    internal fun repairAssistantTimestamp(context: Context, message: UIMessage, assistantId: String) {
+        val messageAt = heartbeatAssistantMessageAt(message) ?: return
+        val store = HeartbeatConfigStore(context, assistantId)
+        try {
+            if (store.lastAssistantMessageAt() < messageAt) store.setLastAssistantMessageAt(messageAt)
+        } finally {
+            store.close()
+        }
+    }
 
     private const val GOOD_NIGHT_MARKER = "晚安"
 }
+
+internal fun heartbeatAssistantMessageAt(message: UIMessage): Long? =
+    if (message.role == MessageRole.ASSISTANT && message.parts.isNotEmpty()) {
+        message.createdAt.toMessageAtMillis()
+    } else {
+        null
+    }
+
+private fun kotlinx.datetime.LocalDateTime.toMessageAtMillis(): Long =
+    toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
 
 internal interface HeartbeatUserActivityStore {
     fun isGoodNightActive(): Boolean

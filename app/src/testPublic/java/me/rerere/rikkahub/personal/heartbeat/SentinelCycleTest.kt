@@ -4,27 +4,63 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.*
 import org.junit.Test
 
 class SentinelCycleTest {
-    @Test fun observationsKeepShortCycleUntilModelSkips() {
+    @Test fun oneLookRequiresAnExplicitBooleanToKeepTheShortCycle() {
         val config = HeartbeatConfig(enabled = true, sentinel = SentinelConfig(enabled = true))
-        var state = SentinelState()
-        assertEquals(60, config.forCurrentCycle(state).minIntervalMinutes)
-        repeat(4) { index ->
-            assertTrue(state.canObserve(100L + index))
-            state = Json.decodeSentinelState(Json.encodeToString(state.enter(100L + index)))
-            assertEquals(index + 1, state.consecutiveRounds)
+        assertFalse(sentinelKeepsShortCycle(null))
+        assertFalse(sentinelKeepsShortCycle(JsonPrimitive(false)))
+        assertFalse(sentinelKeepsShortCycle(JsonPrimitive("true")))
+        assertTrue(sentinelKeepsShortCycle(JsonPrimitive(true)))
+
+        val ordinary = SentinelState()
+        assertEquals(ordinary, ordinary.finishObservation(100, keepShortCycle = false))
+        val active = ordinary.finishObservation(100, keepShortCycle = true)
+        assertEquals(5, config.forCurrentCycle(active).minIntervalMinutes)
+        val oneLook = active.startShortWake(200, ordinaryMinimumMinutes = 60)
+            .finishObservation(250, keepShortCycle = false)
+        assertFalse(oneLook.active)
+        assertEquals(60, config.forCurrentCycle(oneLook).minIntervalMinutes)
+        assertEquals(250L, oneLook.anchorAtMillis)
+    }
+
+    @Test fun thirdShortWakeRestoresOrdinaryCadenceEvenWithoutAToolResult() {
+        val config = HeartbeatConfig(enabled = true, maxIntervalMinutes = 120, sentinel = SentinelConfig(enabled = true))
+        var state = SentinelState().finishObservation(100, keepShortCycle = true)
+        assertEquals(1, state.consecutiveRounds)
+        repeat(2) { index ->
+            state = state.startShortWake(200L + index, ordinaryMinimumMinutes = 60)
+            state = Json.decodeSentinelState(Json.encodeToString(state))
+            assertEquals(index + 2, state.consecutiveRounds)
             assertEquals(5, config.forCurrentCycle(state).minIntervalMinutes)
         }
-        assertTrue(state.canObserve(200))
-        val skipped = state.exit(200).copy(ordinaryNotBeforeMillis = 500)
-        assertEquals(60, config.forCurrentCycle(skipped).minIntervalMinutes)
-        assertFalse(skipped.canObserve(499))
-        assertTrue(skipped.canObserve(500))
-        assertEquals(1, skipped.enter(500).consecutiveRounds)
+
+        val limited = state.startShortWake(400, ordinaryMinimumMinutes = 60)
+        assertFalse(limited.active)
+        assertEquals(0, limited.consecutiveRounds)
+        assertEquals(60, config.forCurrentCycle(limited).minIntervalMinutes)
+        assertEquals(120, config.forCurrentCycle(limited).maxIntervalMinutes)
+        val nextOrdinaryWake = 400 + 60 * 60_000L
+        assertEquals(nextOrdinaryWake, limited.ordinaryNotBeforeMillis)
+        assertEquals(limited, limited.finishObservation(500, keepShortCycle = true))
+        assertFalse(limited.canObserve(nextOrdinaryWake - 1))
+        assertTrue(limited.finishObservation(nextOrdinaryWake, keepShortCycle = true).active)
+    }
+
+    @Test fun blockedScreenImmediatelyExitsTheShortCycleWithoutPausingTheSentinel() {
+        val config = HeartbeatConfig(enabled = true, maxIntervalMinutes = 120, sentinel = SentinelConfig(enabled = true))
+        val active = SentinelState().enter(100)
+        val blocked = active.exitBlockedObservation(150)
+        assertFalse(blocked.active)
+        assertEquals(150L, blocked.anchorAtMillis)
+        assertNull(blocked.pauseReason)
+        assertEquals(60, config.forCurrentCycle(blocked).minIntervalMinutes)
+        assertEquals(120, config.forCurrentCycle(blocked).maxIntervalMinutes)
+        assertEquals(blocked, blocked.exitBlockedObservation(160))
     }
 
     @Test fun enteringSentinelCycleClearsOrdinaryCooldown() {

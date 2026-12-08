@@ -5,7 +5,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.OpenAIAuthType
@@ -16,6 +16,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 private const val CODEX_MODELS_CLIENT_VERSION = "0.166.0"
+internal const val GPT_IMAGE_2_MODEL_ID = "gpt-image-2"
 
 internal fun openAIModelsUrl(providerSetting: ProviderSetting.OpenAI): HttpUrl =
     "${providerSetting.baseUrl.trimEnd('/')}/models"
@@ -28,13 +29,13 @@ internal fun openAIModelsUrl(providerSetting: ProviderSetting.OpenAI): HttpUrl =
         }
         .build()
 
-internal fun parseOpenAIModels(body: String): List<Model> {
+internal fun parseOpenAIModels(body: String, authType: OpenAIAuthType = OpenAIAuthType.API_KEY): List<Model> {
     val bodyJson = json.parseToJsonElement(body).jsonObject
     val data = bodyJson["data"]?.jsonArray
         ?: bodyJson["models"]?.jsonArray
         ?: return emptyList()
 
-    return data.mapNotNull { modelJson ->
+    val models = data.mapNotNull { modelJson ->
         val modelObj = modelJson.jsonObject
         if (modelObj["supported_in_api"]?.jsonPrimitive?.booleanOrNull == false) {
             return@mapNotNull null
@@ -47,21 +48,25 @@ internal fun parseOpenAIModels(body: String): List<Model> {
             ?: modelObj["model"]?.jsonPrimitive?.contentOrNull
             ?: return@mapNotNull null
         val displayName = modelObj["display_name"]?.jsonPrimitive?.contentOrNull ?: id
+        val type = when {
+            ModelRegistry.isTextEmbeddingModel(id) -> ModelType.EMBEDDING
+            ModelRegistry.isOpenAIImageGenerationModel(id) -> ModelType.IMAGE
+            else -> ModelType.CHAT
+        }
         Model(
             modelId = id,
             displayName = displayName,
-            type = if (ModelRegistry.isTextEmbeddingModel(id)) ModelType.EMBEDDING else ModelType.CHAT,
+            type = type,
+            outputModalities = if (type == ModelType.IMAGE) listOf(Modality.IMAGE) else listOf(Modality.TEXT),
         )
     }
-}
+    if (authType != OpenAIAuthType.CHATGPT_SUBSCRIPTION) return models
 
-fun Model.withCodexImageGenerationCapability(providerSetting: ProviderSetting.OpenAI): Model {
-    if (providerSetting.authType != OpenAIAuthType.CHATGPT_SUBSCRIPTION || !providerSetting.useResponseApi) {
-        return this
-    }
-    val supportedTools = ModelRegistry.MODEL_BUILT_IN_TOOLS.getData(modelId)
-    if (BuiltInTools.ImageGeneration !in supportedTools) return this
-
-    // Codex Responses exposes image generation as a tool on an eligible chat model.
-    return copy(tools = tools + supportedTools)
+    // Codex uses the standalone Images endpoint independently of its chat model catalog.
+    return models.filterNot { it.modelId == GPT_IMAGE_2_MODEL_ID } + Model(
+        modelId = GPT_IMAGE_2_MODEL_ID,
+        displayName = "GPT Image 2",
+        type = ModelType.IMAGE,
+        outputModalities = listOf(Modality.IMAGE),
+    )
 }

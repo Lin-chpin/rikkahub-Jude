@@ -261,6 +261,29 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                     HeartbeatGateResult.ACQUIRED -> Unit
                 }
                 gateAcquired = true
+                val canObserveThisWake = config.sentinel.enabled && !autonomousTrigger && !readOnlyTest
+                val wakeScreenBlock = if (canObserveThisWake) {
+                    SentinelCaptureService.unavailableReason(this@HeartbeatForegroundService)
+                } else {
+                    null
+                }
+                val shortCycleLimitReached = if (canObserveThisWake && sentinelCycleWasActive) {
+                    var limitReached = false
+                    activeStore.updateSentinelState { current ->
+                        if (!current.active || current.revision != initialSentinelState.revision) {
+                            current
+                        } else if (wakeScreenBlock != null) {
+                            current.exitBlockedObservation(runStartedAtMillis)
+                        } else {
+                            current.startShortWake(runStartedAtMillis, config.minIntervalMinutes).also {
+                                limitReached = !it.active
+                            }
+                        }
+                    }
+                    limitReached
+                } else {
+                    false
+                }
                 activeStore.recordRunStatus(
                     phase = HeartbeatRunPhase.RUNNING,
                     reason = if (readOnlyTest) {
@@ -288,6 +311,8 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                         },
                         manualTrigger = !readOnlyTest && source == "manual",
                         runStartedAtMillis = runStartedAtMillis,
+                        shortCycleLimitReached = shortCycleLimitReached,
+                        wakeScreenBlock = wakeScreenBlock,
                     )
                 }
                 val completionImpact = result.toRunImpact(readOnlyTest)

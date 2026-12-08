@@ -167,6 +167,25 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                         headlineContent = { Text(stringResource(R.string.setting_page_preferences)) },
                     )
                     item(
+                        onClick = { navController.navigate(Screen.SettingImageReference) },
+                        leadingContent = { Icon(HugeIcons.ImageUpload, null) },
+                        headlineContent = { Text(stringResource(R.string.image_reference_title)) },
+                        supportingContent = {
+                            val config = settings.imageReferenceConfig
+                            val summary = if (!config.enabled) {
+                                stringResource(R.string.image_reference_disabled)
+                            } else {
+                                val userStatus = stringResource(
+                                    if (config.userImagePath == null) R.string.image_reference_user_unset
+                                    else R.string.image_reference_user_set,
+                                )
+                                val assistantCount = config.assistantRefs.size
+                                stringResource(R.string.image_reference_summary, userStatus, assistantCount)
+                            }
+                            Text(summary)
+                        },
+                    )
+                    item(
                         onClick = { navController.navigate(Screen.Assistant) },
                         leadingContent = { Icon(HugeIcons.LookTop, null) },
                         supportingContent = { Text(stringResource(R.string.setting_page_assistant_desc)) },

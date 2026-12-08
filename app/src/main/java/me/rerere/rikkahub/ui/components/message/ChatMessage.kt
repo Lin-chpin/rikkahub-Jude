@@ -7,14 +7,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -42,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -97,12 +94,10 @@ import me.rerere.rikkahub.data.voice.withoutVoiceCallAudioTagsForChatDisplay
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.LocalElevenLabsAudioTagAnnotations
 import me.rerere.rikkahub.ui.components.richtext.LocalMarkdownSearchTarget
-import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.richtext.buildMarkdownPreviewHtml
 import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import me.rerere.rikkahub.ui.components.ui.Favicon
 import me.rerere.rikkahub.ui.context.LocalNavController
-import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.hooks.rememberChatTtsPlayback
@@ -252,6 +247,12 @@ fun ChatMessage(
                 }
 
                 pendingChatVoiceReply && message.role == MessageRole.ASSISTANT -> {
+                    val imageStack = remember(message.parts, message.annotations) {
+                        val toolReceipts = message.annotations
+                            .filterIsInstance<UIMessageAnnotation.HeartbeatToolCalls>().flatMap { it.calls }
+                        projectMessageImageStack((toolReceipts + message.parts).groupMessageParts())
+                    }
+                    imageStack?.let { ChatImageStack(it.images) }
                     ChatVoiceReplyPendingContent(
                         textSegments = chatVoiceReplyDraft?.segments.orEmpty().filter {
                             it.type == me.rerere.ai.ui.ChatVoiceReplySegmentType.TEXT
@@ -281,6 +282,14 @@ fun ChatMessage(
                         onTtsSpeak = onTtsSpeak,
                     )
                 }
+            }
+
+            if (message.annotations.any { it is UIMessageAnnotation.StreamOutputStopped }) {
+                Text(
+                    text = stringResource(R.string.generation_repetition_stopped),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
 
             message.translation?.takeIf { chatVoiceReply == null }?.let { translation ->
@@ -450,8 +459,43 @@ internal fun MessagePartsBlock(
     val heartbeatTools = remember(annotations) {
         annotations.filterIsInstance<UIMessageAnnotation.HeartbeatToolCalls>().flatMap { it.calls }
     }
-    val groupedParts = remember(parts, heartbeatTools) { (heartbeatTools + parts).groupMessageParts() }
-    groupedParts.fastForEach { block ->
+    val momentsAssistant = role == MessageRole.ASSISTANT && assistant?.momentsChatStyle == true
+    val groupedParts = remember(parts, heartbeatTools, momentsAssistant, assistant, settings.lorebooks) {
+        val orderedParts = if (momentsAssistant) {
+            parts.map { part ->
+                if (part is UIMessagePart.Text) {
+                    part.copy(text = part.text.replaceRegexes(
+                        assistant = assistant,
+                        scope = AssistantAffectScope.ASSISTANT,
+                        visual = true,
+                        lorebooks = settings.lorebooks,
+                    ))
+                } else {
+                    part
+                }
+            }.combineAdjacentAssistantTextParts()
+        } else {
+            parts
+        }
+        (heartbeatTools + orderedParts).groupMessageParts()
+    }
+    val assistantBubblePlans = remember(groupedParts, momentsAssistant) {
+        var remaining = MAX_ASSISTANT_TEXT_BUBBLES
+        if (!momentsAssistant) {
+            emptyMap()
+        } else {
+            buildMap {
+                groupedParts.filterIsInstance<MessagePartBlock.ContentBlock>().forEach { block ->
+                    val text = block.part as? UIMessagePart.Text ?: return@forEach
+                    val segments = text.text.splitAssistantTextSegments(remaining)
+                    remaining -= segments.size
+                    put(block.index, AssistantBubblePlan(text.text, segments))
+                }
+            }
+        }
+    }
+    val imageStack = remember(groupedParts) { projectMessageImageStack(groupedParts) }
+    groupedParts.fastForEachIndexed { index, block ->
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {
                 if (block.steps.isNotEmpty()) {
@@ -533,23 +577,25 @@ internal fun MessagePartsBlock(
                                 }
                             }
                         } else {
-                            val assistantContent = part.text.replaceRegexes(
+                            val bubblePlan = assistantBubblePlans[block.index]
+                            val assistantContent = bubblePlan?.content ?: part.text.replaceRegexes(
                                 assistant = assistant,
                                 scope = AssistantAffectScope.ASSISTANT,
                                 visual = true,
                                 lorebooks = settings.lorebooks,
                             )
                             val renderScriptedHtml = assistant?.hasScriptedLorebookHtml(settings.lorebooks) == true
-                            val momentsChatStyle = assistant?.momentsChatStyle == true
-                            if (momentsChatStyle) {
+                            if (bubblePlan != null) {
+                                val segments = bubblePlan.segments
                                 AssistantTextContent(
                                     content = assistantContent,
                                     onClickCitation = handleClickCitation,
                                     selectionEnabled = !loading,
                                     showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                                    showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
-                                    paragraphBubbleMode = true,
-                                    modifier = Modifier.animateContentSize(),
+                                    showParagraphTtsButtons = segments.isNotEmpty() &&
+                                        settings.displaySetting.showParagraphTtsButtons,
+                                    paragraphBubbleMode = segments.isNotEmpty(),
+                                    paragraphSegments = segments,
                                     onTtsSpeak = onTtsSpeak,
                                     renderScriptedHtml = renderScriptedHtml,
                                 )
@@ -646,27 +692,7 @@ internal fun MessagePartsBlock(
                         }
                     }
 
-                    is UIMessagePart.Image -> {
-                        val isImageLoading =
-                            part.url.isBlank() || part.url.matches(Regex("^data:image/[^;]*;base64,\\s*$"))
-                        if (isImageLoading) {
-                            Box(
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .shimmer(isLoading = true)
-                            )
-                        } else {
-                            ZoomableAsyncImage(
-                                model = part.url,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .height(72.dp)
-                            )
-                        }
-                    }
+                    is UIMessagePart.Image -> Unit
 
                     is UIMessagePart.Document -> {
                         Surface(
@@ -735,6 +761,7 @@ internal fun MessagePartsBlock(
                 }
             }
         }
+        if (imageStack != null && index == imageStack.blockIndex) ChatImageStack(imageStack.images)
     }
 
     // Annotations (always rendered at the end)
@@ -895,9 +922,11 @@ internal fun AssistantTextContent(
     modifier: Modifier = Modifier,
     onTtsSpeak: ((String) -> Unit)? = null,
     renderScriptedHtml: Boolean = false,
+    paragraphSegments: List<AssistantTextSegment>? = null,
 ) {
     if (paragraphBubbleMode) {
         AssistantTextParagraphs(
+            paragraphSegments = paragraphSegments,
             content = content,
             onClickCitation = onClickCitation,
             modifier = modifier,
@@ -951,14 +980,17 @@ private fun AssistantTextParagraphs(
     paragraphBubbleMode: Boolean,
     onTtsSpeak: ((String) -> Unit)? = null,
     renderScriptedHtml: Boolean = false,
+    paragraphSegments: List<AssistantTextSegment>? = null,
 ) {
     val tts = LocalTTSState.current
     val isAvailable by tts.isAvailable.collectAsState()
     val displaySetting = LocalSettings.current.displaySetting
     val paragraphBubbleColor = assistantMessageBubbleColor()
     val liquidGlass = LocalLiquidGlass.current.enabled
-    val segments = remember(content) {
-        content.splitAssistantTextSegments()
+    val segments = paragraphSegments ?: remember(content, paragraphBubbleMode) {
+        content.splitAssistantTextSegments(
+            maxSegments = if (paragraphBubbleMode) MAX_ASSISTANT_TEXT_BUBBLES else Int.MAX_VALUE,
+        )
     }
 
     Column(
@@ -1041,8 +1073,7 @@ private fun AssistantTextParagraphs(
                     if (paragraphBubbleMode) {
                         val shape = RoundedCornerShape(8.dp)
                         Surface(
-                            modifier = Modifier.animateContentSize()
-                                .then(if (liquidGlass) Modifier.liquidGlassChrome(shape) else Modifier),
+                            modifier = if (liquidGlass) Modifier.liquidGlassChrome(shape) else Modifier,
                             shape = shape,
                             color = if (liquidGlass) Color.Transparent else paragraphBubbleColor,
                             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1081,7 +1112,7 @@ private fun AssistantTextParagraphs(
     }
 }
 
-private sealed interface AssistantTextSegment {
+internal sealed interface AssistantTextSegment {
     data class Paragraph(val text: String) : AssistantTextSegment
     data class CodeBlock(val text: String) : AssistantTextSegment
     data object Divider : AssistantTextSegment
@@ -1090,16 +1121,57 @@ private sealed interface AssistantTextSegment {
 private val markdownDividerLineRegex = Regex("^[\\s\\u200B\\u200C\\u200D]*([-*_])(?:[\\s\\u200B\\u200C\\u200D]*\\1){2,}[\\s\\u200B\\u200C\\u200D]*$")
 private val markdownCodeFenceLineRegex = Regex("^\\s{0,3}(`{3,}|~{3,}).*$")
 
-private fun String.splitAssistantTextSegments(): List<AssistantTextSegment> {
+private const val MAX_ASSISTANT_TEXT_BUBBLES = 40
+
+private data class AssistantBubblePlan(val content: String, val segments: List<AssistantTextSegment>)
+
+internal fun List<UIMessagePart>.combineAdjacentAssistantTextParts(): List<UIMessagePart> = buildList {
+    val text = StringBuilder()
+    var count = 0
+    var first: UIMessagePart.Text? = null
+    fun flush() {
+        if (count == 1) add(requireNotNull(first))
+        if (count > 1) add(UIMessagePart.Text(text.toString()))
+        count = 0
+        text.clear()
+        first = null
+    }
+    for (part in this@combineAdjacentAssistantTextParts) {
+        if (part is UIMessagePart.Text) {
+            if (count == 0) first = part else text.append("\n\n")
+            text.append(part.text)
+            count++
+        } else {
+            flush()
+            add(part)
+        }
+    }
+    flush()
+}
+
+internal fun String.splitAssistantTextSegments(maxSegments: Int = Int.MAX_VALUE): List<AssistantTextSegment> {
+    if (maxSegments <= 0) return emptyList()
     val segments = mutableListOf<AssistantTextSegment>()
     val paragraph = StringBuilder()
     val codeBlock = StringBuilder()
     var codeFence: String? = null
+    var segmentStart = 0
+    var finalBubbleStart = 0
+    var overflow = false
+
+    fun addSegment(segment: AssistantTextSegment) {
+        if (segments.size == maxSegments) {
+            overflow = true
+            return
+        }
+        if (segments.size == maxSegments - 1) finalBubbleStart = segmentStart
+        segments += segment
+    }
 
     fun flushParagraph() {
         val text = paragraph.toString().trim()
         if (text.isNotBlank()) {
-            segments += AssistantTextSegment.Paragraph(text)
+            addSegment(AssistantTextSegment.Paragraph(text))
         }
         paragraph.clear()
     }
@@ -1112,12 +1184,19 @@ private fun String.splitAssistantTextSegments(): List<AssistantTextSegment> {
     fun flushCodeBlock() {
         val text = codeBlock.toString().trimEnd()
         if (text.isNotBlank()) {
-            segments += AssistantTextSegment.CodeBlock(text)
+            addSegment(AssistantTextSegment.CodeBlock(text))
         }
         codeBlock.clear()
     }
 
-    trim().lineSequence().forEach { rawLine ->
+    val trimmedStart = indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+    var sourceOffset = trimmedStart
+    for (rawLine in trim().lineSequence()) {
+        if (overflow) break
+        val lineStart = sourceOffset
+        sourceOffset += rawLine.length
+        if (getOrNull(sourceOffset) == '\r') sourceOffset++
+        if (getOrNull(sourceOffset) == '\n') sourceOffset++
         val fenceMarker = markdownCodeFenceLineRegex.matchEntire(rawLine)?.groupValues?.get(1)
         val openFence = codeFence
         if (openFence != null) {
@@ -1129,21 +1208,23 @@ private fun String.splitAssistantTextSegments(): List<AssistantTextSegment> {
                 codeFence = null
                 flushCodeBlock()
             }
-            return@forEach
+            continue
         }
 
         if (fenceMarker != null) {
             flushParagraph()
+            segmentStart = lineStart
             codeFence = fenceMarker
             appendLine(codeBlock, rawLine)
-            return@forEach
+            continue
         }
 
         val line = rawLine.trim()
         when {
             markdownDividerLineRegex.matches(line) -> {
                 flushParagraph()
-                segments += AssistantTextSegment.Divider
+                segmentStart = lineStart
+                addSegment(AssistantTextSegment.Divider)
             }
 
             line.isBlank() -> {
@@ -1153,6 +1234,8 @@ private fun String.splitAssistantTextSegments(): List<AssistantTextSegment> {
             else -> {
                 if (paragraph.isNotEmpty()) {
                     paragraph.appendLine()
+                } else {
+                    segmentStart = lineStart
                 }
                 paragraph.append(rawLine)
             }
@@ -1164,6 +1247,10 @@ private fun String.splitAssistantTextSegments(): List<AssistantTextSegment> {
         flushParagraph()
     }
 
+    if (overflow) {
+        // The last bubble keeps the original Markdown, including separators and fenced blocks.
+        segments[maxSegments - 1] = AssistantTextSegment.Paragraph(substring(finalBubbleStart))
+    }
     return segments.ifEmpty { listOf(AssistantTextSegment.Paragraph(this)) }
 }
 

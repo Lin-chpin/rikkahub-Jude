@@ -46,7 +46,8 @@ internal fun UIMessage.heartbeatDeliveryMessage(
 ): UIMessage = copy(
     parts = listOf(UIMessagePart.Text(text)) + sentinelEvidence,
     // Keep ordinary tool records out of message parts so providers do not replay the synthetic turn.
-    annotations = listOfNotNull(voiceReply?.chatVoiceReply(), toolCalls),
+    annotations = listOfNotNull(voiceReply?.chatVoiceReply(), toolCalls) +
+        annotations.filterIsInstance<UIMessageAnnotation.StreamOutputStopped>(),
 )
 
 internal fun heartbeatToolCalls(messages: List<UIMessage>): UIMessageAnnotation.HeartbeatToolCalls? {

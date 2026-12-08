@@ -159,6 +159,7 @@ data class Conversation(
         newSummary: String?,
         nodeIdsToCompress: Set<Uuid>,
         newAutoCompressConfig: AutoCompressConfig?,
+        expectedMessages: Map<Uuid, UIMessage> = emptyMap(),
     ): Conversation? {
         if (newSummary.isNullOrBlank()) return null
 
@@ -168,6 +169,17 @@ data class Conversation(
             normalized.activeCompressedMessageNodeIds != expectedCompressedNodeIds
         ) {
             return null
+        }
+
+        // Part edits can invalidate an in-flight summary without changing node or message IDs.
+        if (expectedMessages.isNotEmpty()) {
+            val currentById = normalized.messageNodes.associateBy { it.id }
+            if (expectedMessages.any { (nodeId, expected) ->
+                    val node = currentById[nodeId]
+                    val current = node?.messages?.getOrNull(node.selectIndex)
+                    current == null || current.id != expected.id || current.parts != expected.parts
+                }
+            ) return null
         }
 
         val existingNodeIds = normalized.messageNodes.mapTo(mutableSetOf()) { it.id }

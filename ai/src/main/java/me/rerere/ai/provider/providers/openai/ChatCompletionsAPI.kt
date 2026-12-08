@@ -31,6 +31,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.providers.AssistantTurnProtocol
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.isGeminiOpenAiEndpoint
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
@@ -514,7 +515,7 @@ class ChatCompletionsAPI(
                 }
             }
             if (params.moveMessagesAfterTools) put("messages", buildMessages(messages))
-        }.mergeCustomBody(params.customBody).also { body ->
+        }.mergeCustomBody(params.customBody).let(AssistantTurnProtocol.CHAT_COMPLETIONS::separate).also { body ->
             runCatching { params.onRequestPrepared?.invoke(body) }
         }
     }
@@ -805,6 +806,7 @@ class ChatCompletionsAPI(
             "cachedTokens=${cached ?: "missing"} cacheFieldPresent=${cached != null}")
         return TokenUsage(
             promptTokens = jsonObject["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+            promptTokensReported = jsonObject["prompt_tokens"]?.jsonPrimitive?.intOrNull != null,
             completionTokens = jsonObject["completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             totalTokens = jsonObject["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             cachedTokens = cached ?: 0,

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="image_reference_title">Image references</string>
+    <string name="image_reference_disabled">Off</string>
+    <string name="image_reference_user_unset">User image not set</string>
+    <string name="image_reference_user_set">User image set</string>
+    <string name="image_reference_summary">On · %1$s · %2$d assistants linked</string>
+    <string name="image_reference_enable">Enable image references</string>
+    <string name="image_reference_isolation">Only the current assistant’s image is used. Each assistant can have one reference image.</string>
+    <string name="image_reference_user">User reference image</string>
+    <string name="image_reference_add_user">Add user reference image</string>
+    <string name="image_reference_assistants">Assistant reference images</string>
+    <string name="image_reference_add_assistant">Add assistant</string>
+    <string name="image_reference_choose_assistant">Choose an assistant</string>
+    <string name="image_reference_bound">Linked</string>
+    <string name="image_reference_already_bound">This assistant already has a reference image. Replace or remove it to use a different image.</string>
+    <string name="image_reference_assistant_unavailable">This assistant or reference image is no longer available.</string>
+    <string name="image_reference_update_failed">Could not update the reference image. Try again or select a different image.</string>
+    <string name="image_reference_slot_enable">Use this reference</string>
+    <string name="image_reference_replace">Replace</string>
+    <string name="image_reference_delete">Remove</string>
+    <string name="chat_message_image_preview">Open image preview</string>
+    <string name="chat_image_generated">Image generated</string>
+    <string name="chat_tool_returned_image">Image returned</string>
+</resources>

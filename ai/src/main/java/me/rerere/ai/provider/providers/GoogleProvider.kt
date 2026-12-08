@@ -30,6 +30,7 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.GoogleAuthType
 import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.ai.provider.ImageReferenceUnsupportedException
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -39,7 +40,6 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.vertex.ServiceAccountTokenProvider
 import me.rerere.ai.registry.ModelRegistry
-import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.ImageGenerationResult
 import me.rerere.ai.ui.MessageChunk
@@ -113,6 +113,7 @@ internal fun parseGoogleModelList(body: JsonObject): List<Model> {
         val methods = (modelObject["supportedGenerationMethods"] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         val type = when {
+            ModelRegistry.isGoogleImageGenerationModel(modelId) -> ModelType.IMAGE
             "generateContent" in methods.orEmpty() -> ModelType.CHAT
             "embedContent" in methods.orEmpty() -> ModelType.EMBEDDING
             methods != null -> return@mapNotNull null
@@ -124,6 +125,7 @@ internal fun parseGoogleModelList(body: JsonObject): List<Model> {
             modelId = modelId,
             displayName = modelObject["displayName"]?.jsonPrimitiveOrNull?.contentOrNull ?: modelId,
             type = type,
+            outputModalities = if (type == ModelType.IMAGE) listOf(Modality.IMAGE) else listOf(Modality.TEXT),
         )
     }
 }
@@ -215,6 +217,7 @@ class GoogleProvider(
                 params,
                 officialGoogleEndpoint = providerSetting.isOfficialGoogleEndpoint(),
             )
+            runCatching { params.onRequestPrepared?.invoke(requestBody) }
 
             val url = buildUrl(
                 providerSetting = providerSetting,
@@ -257,7 +260,7 @@ class GoogleProvider(
                 val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
 
                 val candidates = bodyJson["candidates"]!!.jsonArray
-                val usage = bodyJson["usageMetadata"]!!.jsonObject
+                val usage = parseUsageMeta(bodyJson["usageMetadata"] as? JsonObject)
 
                 val messageChunk = MessageChunk(
                     id = Uuid.random().toString(),
@@ -270,7 +273,7 @@ class GoogleProvider(
                             delta = null
                         )
                     },
-                    usage = parseUsageMeta(usage)
+                    usage = usage
                 )
                 messageChunk
             }
@@ -289,6 +292,7 @@ class GoogleProvider(
             params,
             officialGoogleEndpoint = providerSetting.isOfficialGoogleEndpoint(),
         )
+        runCatching { params.onRequestPrepared?.invoke(requestBody) }
 
         val url = buildUrl(
             providerSetting = providerSetting,
@@ -342,9 +346,9 @@ class GoogleProvider(
                         eventSource.cancel()
                         return
                     }
-                    val candidates = jsonData["candidates"]?.jsonArray ?: return
-                    if (candidates.isEmpty()) return
                     val usage = parseUsageMeta(jsonData["usageMetadata"] as? JsonObject)
+                    val candidates = (jsonData["candidates"] as? JsonArray).orEmpty()
+                    if (candidates.isEmpty() && usage == null) return
                     val messageChunk = MessageChunk(
                         id = Uuid.random().toString(),
                         model = params.model.modelId,
@@ -634,7 +638,7 @@ class GoogleProvider(
             "contents",
             buildContents(messages, params.model.modelId)
         )
-    }.mergeCustomBody(params.customBody)
+    }.mergeCustomBody(params.customBody).let(AssistantTurnProtocol.GOOGLE::separate)
 
     private fun commonRoleToGoogleRole(role: MessageRole): String {
         return when (role) {
@@ -931,13 +935,14 @@ class GoogleProvider(
         if (jsonObject == null) {
             return null
         }
-        val promptTokens = jsonObject["promptTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+        val promptTokens = jsonObject["promptTokenCount"]?.jsonPrimitiveOrNull?.intOrNull
         val thoughtTokens = jsonObject["thoughtsTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
         val cachedTokenCount = jsonObject["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull
         val candidatesTokens = jsonObject["candidatesTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
         val totalTokens = jsonObject["totalTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
         return TokenUsage(
-            promptTokens = promptTokens,
+            promptTokens = promptTokens ?: 0,
+            promptTokensReported = promptTokens != null,
             completionTokens = candidatesTokens + thoughtTokens,
             totalTokens = totalTokens,
             cachedTokens = cachedTokenCount ?: 0,
@@ -955,6 +960,17 @@ class GoogleProvider(
         if (providerSetting.authType == GoogleAuthType.GEMINI_SUBSCRIPTION) {
             return@withContext subscriptionProvider().generateImage(params)
         }
+        if (params.model.type == ModelType.IMAGE && params.model.modelId.startsWith("gemini-", ignoreCase = true)) {
+            val requestBody = params.toGeminiImageRequest()
+            val items = buildList {
+                repeat(params.numOfImages) {
+                    addAll(parseGeminiGeneratedImages(requestImage(providerSetting, params, "generateContent", requestBody)))
+                }
+            }
+            check(items.isNotEmpty()) { "Gemini 未返回可用图片。" }
+            return@withContext ImageGenerationResult(items)
+        }
+        if (params.referenceImages.isNotEmpty()) throw ImageReferenceUnsupportedException()
 
         val requestBody = buildJsonObject {
             putJsonArray("instances") {
@@ -964,45 +980,11 @@ class GoogleProvider(
             }
             putJsonObject("parameters") {
                 put("sampleCount", params.numOfImages)
-                put(
-                    "aspectRatio", when (params.aspectRatio) {
-                        ImageAspectRatio.SQUARE -> "1:1"
-                        ImageAspectRatio.LANDSCAPE -> "16:9"
-                        ImageAspectRatio.PORTRAIT -> "9:16"
-                    }
-                )
+                put("aspectRatio", params.aspectRatio.geminiRatio)
             }
         }.mergeCustomBody(params.customBody)
 
-        val url = buildUrl(
-            providerSetting = providerSetting,
-            path = if (providerSetting.vertexAI) {
-                "publishers/google/models/${params.model.modelId}:predict"
-            } else {
-                "models/${params.model.modelId}:predict"
-            }
-        )
-
-        val request = transformRequest(
-            providerSetting = providerSetting,
-            request = Request.Builder()
-                .url(url)
-                .headers(params.customHeaders.toHeaders())
-                .post(
-                    json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
-                )
-                .configureReferHeaders(providerSetting.baseUrl)
-                .build()
-        )
-
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            throw response.toHttpException()
-        }
-
-        val bodyStr = response.body.string()
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-
+        val bodyJson = requestImage(providerSetting, params, "predict", requestBody)
         val predictions = bodyJson["predictions"]?.jsonArray ?: error("No predictions in response")
 
         val items = predictions.mapNotNull { prediction ->
@@ -1018,5 +1000,41 @@ class GoogleProvider(
         }
 
         ImageGenerationResult(items = items)
+    }
+
+    private suspend fun requestImage(
+        providerSetting: ProviderSetting.Google,
+        params: ImageGenerationParams,
+        method: String,
+        requestBody: JsonObject,
+    ): JsonObject {
+        val url = buildUrl(
+            providerSetting = providerSetting,
+            path = if (providerSetting.vertexAI) {
+                "publishers/google/models/${params.model.modelId}:$method"
+            } else {
+                "models/${params.model.modelId}:$method"
+            }
+        )
+        val privateRequest = params.referenceImages.isNotEmpty()
+        val body = json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
+        val request = transformRequest(
+            providerSetting = providerSetting,
+            request = Request.Builder()
+                .url(url)
+                .headers(params.customHeaders.toHeaders())
+                .post(if (privateRequest) body.withoutAutomaticReplay() else body)
+                .configureReferHeaders(providerSetting.baseUrl)
+                .suppressContentLogs(privateRequest)
+                .build()
+        )
+
+        return client.newCall(request).await().use { response ->
+            if (!response.isSuccessful) {
+                if (privateRequest) throw privateRequestFailure(null, response.code, response)
+                throw response.toHttpException()
+            }
+            json.parseToJsonElement(response.body.string()).jsonObject
+        }
     }
 }

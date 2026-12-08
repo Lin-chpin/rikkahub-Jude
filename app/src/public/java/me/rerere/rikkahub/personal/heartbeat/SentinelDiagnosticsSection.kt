@@ -65,7 +65,7 @@ private fun sentinelReasonText(reason: String): String {
         "screen_changed" -> R.string.sentinel_diagnostics_changed_reason
         "cycle_limit" -> R.string.sentinel_diagnostics_limit_reason
         "ordinary_wait" -> R.string.sentinel_diagnostics_regular_cycle
-        "device_asleep", "device_locked" -> R.string.sentinel_diagnostics_sleep_reason
+        "device_asleep", "device_locked", "keyguard_locked" -> R.string.sentinel_diagnostics_sleep_reason
         "obsolete" -> R.string.sentinel_diagnostics_cancelled_reason
         "not_started" -> R.string.heartbeat_no_record
         "heartbeat_prompt_required" -> R.string.sentinel_prompt_required

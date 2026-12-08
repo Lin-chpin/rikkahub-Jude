@@ -116,6 +116,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         params: TextGenerationParams
     ): MessageChunk = withContext(Dispatchers.IO) {
         val requestBody = buildMessageRequest(providerSetting, messages, params)
+        runCatching { params.onRequestPrepared?.invoke(requestBody) }
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}/messages")
             .headers(params.customHeaders.toHeaders())
@@ -168,6 +169,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         params: TextGenerationParams
     ): Flow<MessageChunk> = callbackFlow {
         val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true)
+        runCatching { params.onRequestPrepared?.invoke(requestBody) }
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}/messages")
             .headers(params.customHeaders.toHeaders())
@@ -276,10 +278,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
     ): JsonObject {
         return buildJsonObject {
             put("model", params.model.modelId)
-            put(
-                "messages",
-                buildMessages(messages, providerSetting.promptCaching, providerSetting.promptCacheTtl)
-            )
+            put("messages", buildMessages(messages))
             put("max_tokens", params.maxTokens ?: 64_000)
 
             if (params.temperature != null && !params.reasoningLevel.isEnabled) put(
@@ -366,7 +365,12 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     }
                 }
             }
-        }.mergeCustomBody(params.customBody)
+        }.mergeCustomBody(params.customBody).let(AssistantTurnProtocol.CLAUDE::separate).let { request ->
+            if (!providerSetting.promptCaching || params.customBody.any { it.key == "messages" }) return@let request
+            val history = request.getValue("messages").jsonArray
+            val cached = insertMessagesCacheControl(history, providerSetting.promptCacheTtl)
+            if (cached === history) request else JsonObject(request + ("messages" to cached))
+        }
     }
 
     private fun cacheControlEphemeral(promptCacheTtl: ClaudePromptCacheTtl) = buildJsonObject {
@@ -374,11 +378,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         promptCacheTtl.apiValue?.let { put("ttl", it) }
     }
 
-    private fun buildMessages(
-        messages: List<UIMessage>,
-        promptCaching: Boolean,
-        promptCacheTtl: ClaudePromptCacheTtl
-    ) = buildJsonArray {
+    private fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
         messages
             .filter { it.isValidToUpload() && it.role != MessageRole.SYSTEM }
             .forEach { message ->
@@ -388,11 +388,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     addUserMessage(message)
                 }
             }
-    }.let { messagesArray ->
-        val normalized = mergeAdjacentUserEntries(messagesArray, "content")
-        if (!promptCaching) return@let normalized
-        insertMessagesCacheControl(normalized, promptCacheTtl)
-    }
+    }.let { mergeAdjacentUserEntries(it, "content") }
 
     /**
      * 在倒数第二条非纯 tool_result 的 user message 的最后一个 content block 上插入 cache_control
@@ -403,6 +399,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
     ): JsonArray {
         // 找出所有非纯 tool_result 的 user message 的索引
         val realUserIndices = messages.mapIndexedNotNull { index, msg ->
+            if (AssistantTurnProtocol.CLAUDE.isBoundary(msg)) return@mapIndexedNotNull null
             val obj = msg.jsonObject
             if (obj["role"]?.jsonPrimitive?.contentOrNull == "user") {
                 val content = obj["content"]?.jsonArray
@@ -625,13 +622,14 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val usageJson = bodyJson["usage"]?.jsonObject
             ?: bodyJson["message"]?.jsonObject?.get("usage")?.jsonObject
             ?: return null
-        val inputTokens = usageJson["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0
+        val inputTokens = usageJson["input_tokens"]?.jsonPrimitiveOrNull?.intOrNull
         val cachedInputTokens = usageJson["cache_read_input_tokens"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
         val cachedCreationTokens = usageJson["cache_creation_input_tokens"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
         val completionTokens = usageJson["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val promptTokens = inputTokens + cachedInputTokens + cachedCreationTokens
+        val promptTokens = (inputTokens ?: 0) + cachedInputTokens + cachedCreationTokens
         return TokenUsage(
             promptTokens = promptTokens,
+            promptTokensReported = inputTokens != null,
             completionTokens = completionTokens,
             totalTokens = promptTokens + completionTokens,
             cachedTokens = cachedInputTokens,

@@ -35,6 +35,7 @@ class MomentsReplyService : Service() {
                     promote()
                     val processed = withContext(Dispatchers.IO) { processor.processBackground() }
                     result = processed
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     notifications.publish(processed.interactions, processor::shouldNotify)
                 } catch (e: CancellationException) {
                     throw e

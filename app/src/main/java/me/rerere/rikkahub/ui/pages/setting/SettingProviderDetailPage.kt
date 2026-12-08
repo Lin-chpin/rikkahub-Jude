@@ -1393,13 +1393,6 @@ private fun BuiltInToolsSettings(
                 stringResource(R.string.setting_page_built_in_tools_url_context),
                 stringResource(R.string.setting_page_built_in_tools_url_context_desc)
             ),
-            BuiltInTools.ImageGeneration to Pair(
-                stringResource(R.string.setting_page_built_in_tools_image_generation),
-                stringResource(R.string.setting_page_built_in_tools_image_generation_desc)
-            )
-        )
-        val deepSeekImageGenerationError = stringResource(
-            R.string.deepseek_builtin_image_generation_unsupported
         )
 
         availableTools.forEach { (tool, info) ->
@@ -1438,12 +1431,6 @@ private fun BuiltInToolsSettings(
                                     toaster.show(deepSeekSearchError, type = ToastType.Error)
                                     return@Switch
                                 }
-                            }
-                            if (checked && tool == BuiltInTools.ImageGeneration &&
-                                model.modelId.contains("deepseek", ignoreCase = true)
-                            ) {
-                                toaster.show(deepSeekImageGenerationError, type = ToastType.Error)
-                                return@Switch
                             }
                             if (checked) {
                                 onUpdateTools(tools + tool)

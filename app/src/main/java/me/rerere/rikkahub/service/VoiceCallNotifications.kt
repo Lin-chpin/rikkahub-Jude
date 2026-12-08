@@ -14,18 +14,15 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import me.rerere.rikkahub.utils.NotificationConfig
-import me.rerere.rikkahub.utils.NotificationUtil
-import kotlinx.serialization.json.Json
+import androidx.core.app.Person
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import me.rerere.rikkahub.CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.ui.activity.HeartbeatLockScreenCallActivity
-import me.rerere.rikkahub.utils.cancelNotification
 import org.koin.core.context.GlobalContext
 
 internal const val EXTRA_ANSWER_HEARTBEAT_CALL = "answerHeartbeatCall"
@@ -38,7 +35,6 @@ private const val EXTRA_HEARTBEAT_INVITATION_ID = "heartbeatInvitationId"
 internal data class HeartbeatAlertPost(val fullScreenPostedAt: Long?, val vibrationMillis: Long)
 
 object VoiceCallNotifications {
-    private const val NOTIFICATION_ID_BASE = 30_000
     private const val LEGACY_HEARTBEAT_NOTIFICATION_ID = 54_000
     private const val LEGACY_HEARTBEAT_CHANNEL_ID = "assistant_incoming_calls"
     private const val ANSWER_REQUEST_CODE = 101
@@ -103,8 +99,9 @@ object VoiceCallNotifications {
         invitation: VoiceCallInviteDeadline,
         quiet: Boolean,
         requestFullScreen: Boolean,
+        postForeground: ((Notification) -> Unit)?,
     ): HeartbeatAlertPost? = try {
-        postHeartbeatAlertInternal(context, invitation, quiet, requestFullScreen)
+        postHeartbeatAlertInternal(context, invitation, quiet, requestFullScreen, postForeground)
     } catch (error: RuntimeException) {
         Log.w("VoiceCallFlow", "heartbeat alert rejected error=${error::class.simpleName}")
         null
@@ -115,8 +112,9 @@ object VoiceCallNotifications {
         invitation: VoiceCallInviteDeadline,
         quiet: Boolean,
         requestFullScreen: Boolean,
+        postForeground: ((Notification) -> Unit)?,
     ): HeartbeatAlertPost? {
-        val caller = invitation.heartbeatCaller ?: return null
+        val caller = invitation.caller ?: return null
         val answerIntent = heartbeatAnswerIntent(context, invitation) ?: return null
         val remaining = invitation.remainingMillis(System.currentTimeMillis())
         if (remaining == 0L || invitation.status != "pending") return null
@@ -140,21 +138,27 @@ object VoiceCallNotifications {
             OPEN_REQUEST_CODE,
             Intent(context, RouteActivity::class.java)
                 .setData(heartbeatUri("open", invitation.id))
+                .putExtra("conversationId", invitation.conversationId)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             HEARTBEAT_PENDING_FLAGS,
         )
         val channel = if (quiet) CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID else HEARTBEAT_CALL_CHANNEL_ID
+        val person = Person.Builder().setName(caller.name.ifBlank { context.getString(R.string.app_name) })
+            .setImportant(true).build()
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.small_icon)
             .setContentTitle(context.getString(R.string.notification_voice_call_title, caller.name))
             .setContentIntent(open)
+            .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setAutoCancel(false)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setGroup("rikkahub_incoming_call_${invitation.id}")
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(if (quiet) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
             .setOnlyAlertOnce(true)
             .setTimeoutAfter(remaining)
-            .addAction(0, context.getString(R.string.heartbeat_voice_call_decline), decline)
-            .addAction(0, context.getString(R.string.heartbeat_voice_call_answer), answer)
         if (quiet) notification.setSilent(true)
         val fullScreenPostedAt = if (useFullScreen) SystemClock.elapsedRealtime() else null
         if (fullScreenPostedAt != null) {
@@ -170,18 +174,36 @@ object VoiceCallNotifications {
             notification.setFullScreenIntent(lockScreen, true)
         }
         val manager = NotificationManagerCompat.from(context)
-        val fullScreenPosted = if (useFullScreen) {
+        fun post() {
+            if (postForeground != null) postForeground(notification.build())
+            else manager.notify(invitation.id, HEARTBEAT_ALERT_NOTIFICATION_ID, notification.build())
+        }
+
+        // Android only accepts CallStyle on a foreground-service, user-initiated or full-screen notification.
+        val style = NotificationCompat.CallStyle.forIncomingCall(person, decline, answer)
+        val fullScreenPosted = if (postForeground != null || useFullScreen) {
+            notification.setStyle(style)
             try {
-                manager.notify(invitation.id, HEARTBEAT_ALERT_NOTIFICATION_ID, notification.build())
-                true
+                post()
+                useFullScreen
             } catch (error: RuntimeException) {
-                Log.w("VoiceCallFlow", "heartbeat full-screen alert rejected error=${error::class.simpleName}")
-                notification.setFullScreenIntent(null, true)
-                manager.notify(invitation.id, HEARTBEAT_ALERT_NOTIFICATION_ID, notification.build())
+                Log.w("VoiceCallFlow", "incoming CallStyle rejected error=${error::class.simpleName}")
+                notification.setFullScreenIntent(null, false)
+                if (postForeground == null ||
+                    runCatching { postForeground(notification.build()) }.isFailure
+                ) {
+                    notification.setStyle(null)
+                        .addAction(0, context.getString(R.string.heartbeat_voice_call_decline), decline)
+                        .addAction(0, context.getString(R.string.heartbeat_voice_call_answer), answer)
+                    manager.notify(invitation.id, HEARTBEAT_ALERT_NOTIFICATION_ID, notification.build())
+                }
                 false
             }
         } else {
-            manager.notify(invitation.id, HEARTBEAT_ALERT_NOTIFICATION_ID, notification.build())
+            notification
+                .addAction(0, context.getString(R.string.heartbeat_voice_call_decline), decline)
+                .addAction(0, context.getString(R.string.heartbeat_voice_call_answer), answer)
+            post()
             false
         }
         Log.i("VoiceCallFlow", "heartbeat alert posted quiet=$quiet fullScreen=$fullScreenPosted")
@@ -210,64 +232,21 @@ object VoiceCallNotifications {
         }
     }
 
-    fun show(
-        context: Context,
-        conversationId: String,
-        senderName: String,
-        reasonPayload: String,
-        channelId: String = CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID,
-        toolCallId: String? = null,
-    ) {
-        val invitation = VoiceCallInviteDeadlines.begin(context, conversationId, toolCallId)
-        val reason = runCatching {
-            Json.parseToJsonElement(reasonPayload)
-                .jsonObject["reason"]
-                ?.jsonPrimitive
-                ?.contentOrNull
-                ?.trim()
-        }.getOrNull().orEmpty().ifBlank {
+}
+
+internal fun UIMessagePart.Tool.voiceCallReason(context: Context): String =
+    ((inputAsJson() as? JsonObject)?.get("reason") as? JsonPrimitive)
+        ?.contentOrNull?.trim().orEmpty().ifBlank {
             context.getString(R.string.notification_voice_call_default_reason)
         }
-        val contentIntent = PendingIntent.getActivity(
-            context,
-            conversationId.hashCode(),
-            Intent(context, RouteActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra("conversationId", conversationId)
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val notificationConfig = NotificationConfig().apply {
-            title = context.getString(R.string.notification_voice_call_title, senderName)
-            content = reason
-            autoCancel = true
-            useDefaults = true
-            category = NotificationCompat.CATEGORY_CALL
-            useBigTextStyle = true
-            this.contentIntent = contentIntent
-        }
-        if (NotificationUtil.hasNotificationPermission(context)) {
-            NotificationManagerCompat.from(context).notify(notificationId(conversationId),
-                NotificationUtil.buildNotification(context, channelId, notificationConfig)
-                    .setTimeoutAfter(invitation.remainingMillis(System.currentTimeMillis()).coerceAtLeast(1))
-                    .build())
-        }
-    }
 
-    fun cancel(context: Context, conversationId: String) {
-        context.cancelNotification(notificationId(conversationId))
-    }
-
-    private fun notificationId(conversationId: String): Int =
-        NOTIFICATION_ID_BASE + (conversationId.hashCode() and 0x7fff)
-}
 
 class HeartbeatVoiceCallDeclineReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val id = intent?.getStringExtra(EXTRA_HEARTBEAT_INVITATION_ID) ?: return
         val pending = goAsync()
         try {
-            val delivery = GlobalContext.getOrNull()?.get<ChatService>()?.declineHeartbeatVoiceCall(id)
+            val delivery = GlobalContext.getOrNull()?.get<ChatService>()?.declineIncomingVoiceCall(id)
             if (delivery == null) pending.finish() else delivery.invokeOnCompletion { pending.finish() }
         } catch (error: Exception) {
             pending.finish()

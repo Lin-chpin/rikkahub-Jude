@@ -2,6 +2,7 @@ package me.rerere.ai.provider.providers
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import me.rerere.ai.core.MessageRole
@@ -19,9 +20,44 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StreamBackpressureTest {
+    @Test
+    fun `Google stream delivers usage only final event`() = runBlocking {
+        val sse = """
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]}}],"usageMetadata":{"promptTokenCount":120}}
+
+            data: {"usageMetadata":{"cachedContentTokenCount":0}}
+
+        """.trimIndent() + "\n"
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").header("Content-Type", "text/event-stream")
+                .body(sse.toResponseBody("text/event-stream".toMediaType())).build()
+        }.build()
+        try {
+            val chunks = withTimeout(10_000) {
+                GoogleProvider(client).streamText(
+                    ProviderSetting.Google(apiKey = "test"),
+                    listOf(UIMessage.user("test")),
+                    TextGenerationParams(Model(modelId = "test"), suppressContentLogs = true),
+                ).toList()
+            }
+            assertEquals(2, chunks.size)
+            assertEquals(true, chunks.first().usage?.promptTokensReported)
+            assertEquals(false, chunks.first().usage?.cachedTokensReported)
+            assertTrue(chunks.last().choices.isEmpty())
+            assertEquals(false, chunks.last().usage?.promptTokensReported)
+            assertEquals(true, chunks.last().usage?.cachedTokensReported)
+            assertEquals(0, chunks.last().usage?.cachedTokens)
+        } finally {
+            client.dispatcher.executorService.shutdownNow()
+            client.connectionPool.evictAll()
+        }
+    }
+
     @Test
     fun `every provider retains deltas when the collector is slower than SSE`() = runBlocking {
         val texts = (0 until 192).map { "$it," }

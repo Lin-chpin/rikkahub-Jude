@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.data.datastore.ImageReferenceConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
@@ -42,7 +43,9 @@ class BackupManager(
                 val settings = settingsStore.settingsFlowRaw.first()
                 ZipOutputStream(FileOutputStream(archive)).use { zip ->
                     zip.putNextEntry(ZipEntry("settings.json"))
-                    zip.write(json.encodeToString(settings).toByteArray(Charsets.UTF_8))
+                    // Reference portraits and their bindings stay on this device.
+                    val exported = settings.copy(imageReferenceConfig = ImageReferenceConfig())
+                    zip.write(json.encodeToString(exported).toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                     if (includeDatabase) {
                         val snapshot = File(staging, SQLiteConfiguration.DATABASE_NAME)

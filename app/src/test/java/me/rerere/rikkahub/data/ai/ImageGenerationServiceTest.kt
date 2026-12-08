@@ -1,40 +1,55 @@
 package me.rerere.rikkahub.data.ai
 
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.OpenAIAuthType
-import me.rerere.ai.provider.OPENAI_CODEX_BASE_URL
+import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import me.rerere.rikkahub.data.datastore.ImageGenerationOpenAIConfig
+import me.rerere.rikkahub.data.datastore.Settings
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ImageGenerationServiceTest {
+    private val chat = Model(modelId = "gpt-6.2-astra", tools = setOf(BuiltInTools.ImageGeneration))
+    private val image = Model(modelId = "gpt-image-2", type = ModelType.IMAGE)
+    private val provider = ProviderSetting.OpenAI(models = listOf(chat, image))
+    private val settings = Settings(providers = listOf(provider), chatModelId = chat.id)
+
     @Test
-    fun `Codex image route adds Responses image tool to a request copy`() {
-        val savedModel = Model(modelId = "gpt-6.2-astra")
-        val codex = ProviderSetting.OpenAI(
-            authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION,
-            baseUrl = OPENAI_CODEX_BASE_URL,
-            useResponseApi = true,
-        )
-
-        val requestModel = resolveImageGenerationModel(savedModel, codex)
-
-        assertTrue(BuiltInTools.ImageGeneration in requestModel.tools)
-        assertFalse(BuiltInTools.ImageGeneration in savedModel.tools)
+    fun `missing and old chat model selections are both rejected`() {
+        listOf(settings, settings.copy(imageGenerationModelId = chat.id)).forEach { stored ->
+            val error = assertThrows(ImageGenerationUnavailableException::class.java) {
+                resolveImageGenerationTarget(stored)
+            }
+            assertEquals(IMAGE_MODEL_REQUIRED, error.message)
+        }
     }
 
     @Test
-    fun `API key route does not gain Codex image tool metadata`() {
-        val savedModel = Model(modelId = "gpt-6.2-astra")
-        val apiKey = ProviderSetting.OpenAI(
-            authType = OpenAIAuthType.API_KEY,
-            useResponseApi = true,
-        )
+    fun `selecting an image model keeps its provider and configuration`() {
+        val target = resolveImageGenerationTarget(settings.copy(imageGenerationModelId = image.id))
+        assertSame(image, target.model)
+        assertSame(provider, target.providerSetting)
+    }
 
-        val requestModel = resolveImageGenerationModel(savedModel, apiKey)
+    @Test
+    fun `separate image API takes precedence and keeps its configured size`() {
+        val target = resolveImageGenerationTarget(settings.copy(
+            imageGenerationModelId = chat.id,
+            imageGenerationOpenAIConfig = ImageGenerationOpenAIConfig(
+                enabled = true,
+                baseUrl = "https://relay.example/v1/",
+                modelId = "relay-image",
+                size = "768x768",
+            ),
+        ))
 
-        assertFalse(BuiltInTools.ImageGeneration in requestModel.tools)
+        assertEquals(ModelType.IMAGE, target.model.type)
+        assertEquals("relay-image", target.model.modelId)
+        assertEquals("https://relay.example/v1", (target.providerSetting as ProviderSetting.OpenAI).baseUrl)
+        assertEquals(JsonPrimitive("768x768"), target.customBody.single().value)
     }
 }

@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.pages.assistant.detail
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.BookOpen01
 import me.rerere.hugeicons.stroke.Brain02
+import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Code
 import me.rerere.hugeicons.stroke.Message02
@@ -53,6 +54,7 @@ fun AssistantDetailPage(id: String) {
         }
     )
     val assistant by vm.assistant.collectAsStateWithLifecycle()
+    val albumCount by vm.albumCount.collectAsStateWithLifecycle()
     val navController = LocalNavController.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -93,6 +95,17 @@ fun AssistantDetailPage(id: String) {
                 CardGroup(
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) {
+                    item(
+                        onClick = { navController.navigate(Screen.AssistantAlbum(id)) },
+                        leadingContent = { Icon(HugeIcons.Image02, null) },
+                        supportingContent = {
+                            albumCount?.let { count ->
+                                Text(stringResource(R.string.assistant_album_count, count))
+                            }
+                        },
+                        headlineContent = { Text(stringResource(R.string.assistant_album_title)) },
+                        trailingContent = { Icon(HugeIcons.ArrowRight01, null) },
+                    )
                     item(
                         onClick = { navController.navigate(Screen.AssistantBasic(id)) },
                         leadingContent = { Icon(HugeIcons.Settings03, null) },

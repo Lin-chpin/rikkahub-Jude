@@ -126,6 +126,7 @@ import me.rerere.rikkahub.data.model.MemoryScope
 import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.toInitialMessageNodes
+import me.rerere.rikkahub.data.repository.AssistantAlbumImage
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.MomentAuthor
@@ -416,9 +417,8 @@ class ChatService(
     suspend fun initializeConversation(conversationId: Uuid, initialAssistantId: Uuid? = null) {
         val session = getOrCreateSession(conversationId)
         val initializedConversation = session.initializeState {
-            val conversation = conversationRepo.getConversationById(conversationId)
+            val conversation = conversationPersistence.loadPersistedConversation(session)
             if (conversation != null) {
-                session.recordPersistedNodes(conversation)
                 settingsStore.updateAssistant(conversation.assistantId)
                 conversation
             } else {
@@ -672,34 +672,88 @@ class ChatService(
         reason: String = "",
         answer: String? = null,
     ) {
-        if (VoiceCallInviteDeadlines.forTool(context, toolCallId)?.heartbeatCaller != null) return
+        val invite = VoiceCallInviteDeadlines.forTool(context, toolCallId)
+        if (invite?.heartbeatCaller != null || invite?.status?.let { it != "pending" } == true ||
+            VoiceCallInviteDeadlines.ownsHeartbeatAnswer(toolCallId)
+        ) return
         resumeToolApproval(conversationId, toolCallId, approved, reason, answer)
     }
 
+    internal fun acceptForegroundChatVoiceCall(conversationId: Uuid, toolCallId: String): Boolean {
+        if (VoiceCallSessionRegistry.isActive()) return false
+        val tool = getOrCreateSession(conversationId).state.value.currentMessages
+            .lastOrNull()?.getTools()?.firstOrNull {
+                it.toolCallId == toolCallId && it.toolName == REQUEST_VOICE_CALL_TOOL_NAME &&
+                    it.isPending && !it.isHeartbeatVoiceCall()
+            } ?: return false
+        if (!VoiceCallInviteDeadlines.recordForegroundChatAnswer(context, tool.toolCallId)) return false
+        resumeToolApproval(conversationId, tool.toolCallId, approved = true, acceptedInvitation = true)
+        return true
+    }
+
     internal fun acceptHeartbeatVoiceCall(conversationId: Uuid, invitationId: String): Boolean {
+        if (!VoiceCallInviteDeadlines.ownsHeartbeatAnswer(invitationId)) return false
+        val invite = VoiceCallInviteDeadlines.forTool(context, invitationId) ?: return false
         val session = getOrCreateSession(conversationId)
-        if (session.isGenerating || VoiceCallSessionRegistry.isActive()) return false
+        if (VoiceCallSessionRegistry.isActive() || (invite.heartbeatCaller != null && session.isGenerating)) return false
         val conversation = session.state.value
         val tool = conversation.currentMessages.lastOrNull()?.getTools()?.firstOrNull {
-            it.toolCallId == invitationId && it.isPending && it.isHeartbeatVoiceCall()
+            it.toolCallId == invitationId && it.toolName == REQUEST_VOICE_CALL_TOOL_NAME &&
+                it.isPending && it.isHeartbeatVoiceCall() == (invite.heartbeatCaller != null)
         } ?: return false
-        val storedInvite = VoiceCallInviteDeadlines.forTool(context, tool.toolCallId) ?: return false
-        if (storedInvite.conversationId != conversationId.toString() ||
-            storedInvite.heartbeatCaller?.assistantId != conversation.assistantId.toString()
+        if (invite.conversationId != conversationId.toString() ||
+            invite.caller?.assistantId != conversation.assistantId.toString()
         ) return false
         VoiceCallInviteDeadlines.finishHeartbeatAnswer(context, invitationId, accepted = true) ?: return false
-        resumeToolApproval(conversationId, tool.toolCallId, approved = true, heartbeatAccepted = true)
+        resumeToolApproval(conversationId, tool.toolCallId, approved = true, acceptedInvitation = true)
         return true
     }
 
     internal fun abandonHeartbeatVoiceCallAnswer(invitationId: String) {
         val resolved = VoiceCallInviteDeadlines.finishHeartbeatAnswer(context, invitationId, accepted = false) ?: return
-        recordHeartbeatVoiceCallOutcome(resolved)
+        recordIncomingVoiceCallOutcome(resolved)
     }
 
-    internal fun declineHeartbeatVoiceCall(invitationId: String): Job? {
-        val resolved = VoiceCallInviteDeadlines.resolveHeartbeat(context, invitationId, "declined") ?: return null
-        return recordHeartbeatVoiceCallOutcome(resolved)
+    internal fun declineIncomingVoiceCall(invitationId: String): Job? {
+        val resolved = VoiceCallInviteDeadlines.resolveHeartbeat(context, invitationId, "declined")
+            ?: VoiceCallInviteDeadlines.dismissChat(context, invitationId)
+            ?: return null
+        return recordIncomingVoiceCallOutcome(resolved)
+    }
+
+    internal fun declineHeartbeatVoiceCall(invitationId: String): Job? = declineIncomingVoiceCall(invitationId)
+
+    internal fun recordIncomingVoiceCallOutcome(invitation: VoiceCallInviteDeadline): Job? {
+        if (invitation.heartbeatCaller != null) return recordHeartbeatVoiceCallOutcome(invitation)
+        val reason = when (invitation.status) {
+            "missed" -> VOICE_CALL_TIMEOUT_REASON
+            "declined" -> "User declined the voice call."
+            else -> VOICE_CALL_UNAVAILABLE_MESSAGE
+        }
+        return resolveChatVoiceCall(invitation, reason)
+    }
+
+    private val chatVoiceCallReceiptsInProgress = mutableSetOf<String>()
+
+    private fun resolveChatVoiceCall(invitation: VoiceCallInviteDeadline, reason: String): Job? {
+        val conversationId = Uuid.parseOrNull(invitation.conversationId) ?: return null
+        val toolId = invitation.toolCallId ?: return null
+        synchronized(chatVoiceCallReceiptsInProgress) {
+            if (!chatVoiceCallReceiptsInProgress.add(invitation.id)) return null
+        }
+        return appScope.launch(Dispatchers.IO) {
+            initializeConversation(conversationId)
+            fun isPending(): Boolean = getConversationFlow(conversationId).value.currentMessages
+                .lastOrNull()?.getTools()?.any {
+                    it.toolCallId == toolId && it.toolName == REQUEST_VOICE_CALL_TOOL_NAME && it.isPending
+                } == true
+            if (isPending()) resumeToolApproval(conversationId, toolId, approved = false, reason = reason).join()
+            if (!isPending()) VoiceCallInviteDeadlines.acknowledgeReceipt(context, invitation.id)
+        }.also { job ->
+            job.invokeOnCompletion {
+                synchronized(chatVoiceCallReceiptsInProgress) { chatVoiceCallReceiptsInProgress.remove(invitation.id) }
+            }
+        }
     }
 
     internal fun recordHeartbeatVoiceCallOutcome(invitation: VoiceCallInviteDeadline): Job? {
@@ -744,14 +798,14 @@ class ChatService(
         approved: Boolean,
         reason: String = "",
         answer: String? = null,
-        heartbeatAccepted: Boolean = false,
-    ) {
+        acceptedInvitation: Boolean = false,
+    ): Job {
         val session = getOrCreateSession(conversationId)
         val invite = VoiceCallInviteDeadlines.forTool(context, toolCallId)
         val inviteStatus = invite?.effectiveStatus(System.currentTimeMillis())
-        val effectiveApproved = approved && (heartbeatAccepted || inviteStatus == null || inviteStatus == "pending")
+        val effectiveApproved = approved && (acceptedInvitation || inviteStatus == null || inviteStatus == "pending")
         val effectiveReason = if (approved && !effectiveApproved) {
-            if (inviteStatus == "missed") "The voice call was not answered within 30 seconds." else "The voice call invitation is no longer active."
+            if (inviteStatus == "missed") VOICE_CALL_TIMEOUT_REASON else "The voice call invitation is no longer active."
         } else reason
         VoiceCallInviteDeadlines.complete(context, toolCallId, effectiveApproved, effectiveReason)
         val previousJob = session.getJob()
@@ -806,7 +860,7 @@ class ChatService(
                                 msg.copy(
                                     parts = msg.parts.map { part ->
                                         when {
-                                            part is UIMessagePart.Tool && part.toolCallId == toolCallId -> {
+                                            part is UIMessagePart.Tool && part.toolCallId == toolCallId && part.isPending -> {
                                                 part.copy(
                                                     approvalState = newApprovalState,
                                                     output = connectedVoiceCallOutput ?: part.output,
@@ -823,9 +877,6 @@ class ChatService(
                     latest.copy(messageNodes = updatedNodes)
                 }
                 val updatedNodes = updatedConversation.messageNodes
-                if (isVoiceCallTool) {
-                    VoiceCallNotifications.cancel(context, conversationId.toString())
-                }
 
                 // Check if there are still pending tools
                 val hasPendingTools = updatedNodes.any { node ->
@@ -856,6 +907,7 @@ class ChatService(
 
         session.setJob(job)
         startBackgroundGenerationIfNeeded()
+        return job
     }
 
     fun reportVoiceCallClosed(
@@ -1015,6 +1067,8 @@ class ChatService(
         val generationJob = currentCoroutineContext().job
         var speechReply: VoiceCallSpeechSource.Reply? = null
         var visualResponseReported = false
+        var initialAssistantParts: List<UIMessagePart>? = null
+        var initialAssistantId: Uuid? = null
         runCatching {
             val requestContainsImages = requestMessageParts.any { it is UIMessagePart.Image }
             if (requestMessageParts.isNotEmpty()) {
@@ -1051,7 +1105,20 @@ class ChatService(
             // Both modes upload the same history projection; audio directions belong to speech, not cached history.
             val generationMessages = conversation.messagesForGeneration(messageRange)
                 .map(UIMessage::withoutVoiceCallAudioTagsForNormalContext)
-            val generationBaseMessageIds = conversation.currentMessages.mapTo(mutableSetOf()) { it.id }
+            val currentMessages = conversation.currentMessages
+            currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT }?.let {
+                initialAssistantId = it.id
+                initialAssistantParts = it.parts
+            }
+            val generationBaseMessageIds = currentMessages.mapTo(mutableSetOf()) { it.id }
+            val selectedUserId = if (messageRange != null) {
+                generationMessages.lastOrNull { it.role == MessageRole.USER }?.id
+            } else {
+                null
+            }
+            val diagnosticTurn = currentMessages.asSequence()
+                .takeWhile { it.id != selectedUserId }
+                .count { it.role == MessageRole.USER } + if (selectedUserId == null) 0 else 1
             if (requestMode == ChatRequestMode.VoiceCall) {
                 speechReply = session.voiceCallSpeech.begin(
                     generationJob = currentCoroutineContext().job,
@@ -1139,6 +1206,7 @@ class ChatService(
                 ) assistant.copy(streamOutput = true) else assistant,
                 conversationId = conversation.id,
                 requestSource = requestMode.name,
+                diagnosticTurn = diagnosticTurn,
                 voiceCallTiming = turnTiming,
                 conversationSystemPrompt = conversation.customSystemPrompt,
                 conversationContextSummary = conversation.compressedSummary,
@@ -1189,7 +1257,6 @@ class ChatService(
             )
             var latestPrimaryMessages: List<UIMessage>? = null
             val streamProjection = ConversationStreamProjection()
-            var voiceCallNotificationSent = false
 
             coroutineScope {
                 generationFlow.onStart {
@@ -1237,26 +1304,6 @@ class ChatService(
                             val chunkMessages = chunk.messages
                             timing?.firstText("generation_text_received", chunkMessages.lastOrNull())
                             latestPrimaryMessages = chunkMessages
-                            if (!voiceCallNotificationSent && !isForeground.value &&
-                                voiceCallRuntimeState == VoiceCallRuntimeState.INACTIVE
-                            ) {
-                                chunkMessages.asSequence()
-                                    .flatMap { it.parts.asSequence() }
-                                    .filterIsInstance<UIMessagePart.Tool>()
-                                    .firstOrNull {
-                                        it.toolName == REQUEST_VOICE_CALL_TOOL_NAME && !it.isExecuted
-                                    }
-                                    ?.let { tool ->
-                                        VoiceCallNotifications.show(
-                                            context = context,
-                                            conversationId = conversationId.toString(),
-                                            senderName = senderName,
-                                            reasonPayload = tool.input,
-                                            toolCallId = tool.toolCallId,
-                                        )
-                                        voiceCallNotificationSent = true
-                                    }
-                            }
                             val projectedMessages = chunkMessages
                             speechReply?.publish(projectedMessages)
                             session.updateGenerationState(generationJob) { currentConversation ->
@@ -1390,9 +1437,27 @@ class ChatService(
             timing?.mark("conversation_save_started")
             persistConversation(conversationId)
             timing?.mark("conversation_save_finished")
+            if (requestMode == ChatRequestMode.Normal && voiceCallRuntimeState == VoiceCallRuntimeState.INACTIVE) {
+                finalConversation.currentMessages.lastOrNull()?.getTools()?.firstOrNull {
+                    it.toolName == REQUEST_VOICE_CALL_TOOL_NAME && it.isPending &&
+                        !it.isExecuted && !it.isHeartbeatVoiceCall() && it.toolCallId.isNotBlank()
+                }?.let { tool ->
+                    VoiceCallInviteDeadlines.beginChat(
+                        context = context,
+                        conversationId = conversationId.toString(),
+                        toolCallId = tool.toolCallId,
+                        caller = HeartbeatVoiceCallCaller(
+                            assistant.id.toString(), senderName, tool.voiceCallReason(context),
+                        ),
+                    )
+                }
+            }
 
-            finalConversation.currentMessages
-                .lastOrNull { it.role == MessageRole.ASSISTANT && it.toText().isNotBlank() }
+            finalConversation.currentMessages.lastOrNull()
+                ?.takeIf {
+                    it.role == MessageRole.ASSISTANT && it.parts.isNotEmpty() &&
+                        (it.id != initialAssistantId || it.parts != initialAssistantParts)
+                }
                 ?.let { assistantMessage ->
                     LocalBuildIntegration.onAssistantMessageSent(
                         context = context,
@@ -1875,6 +1940,7 @@ class ChatService(
                 newSummary = summaryForPrompt,
                 nodeIdsToCompress = nodeIdsToCompress,
                 newAutoCompressConfig = autoCompressConfig?.copy(keepRecentMessages = effectiveKeepRecentMessages),
+                expectedMessages = nodesToCompress.associate { it.id to it.currentMessage },
             )?.copy(chatSuggestions = emptyList())?.also { accepted = true } ?: latest
         }
         if (!accepted) {
@@ -2055,6 +2121,12 @@ class ChatService(
 
     suspend fun mutateConversation(conversationId: Uuid, update: (Conversation) -> Conversation): Conversation =
         conversationPersistence.mutateConversation(conversationId, update)
+
+    suspend fun deleteAssistantAlbumImage(image: AssistantAlbumImage): Boolean =
+        conversationPersistence.deleteAssistantAlbumImage(image) {
+            val uri = image.imageUrl.toUri()
+            sessions.values.any { session -> uri in session.state.value.files }
+        }
 
     suspend fun persistConversation(conversationId: Uuid) = conversationPersistence.persistConversation(conversationId)
 

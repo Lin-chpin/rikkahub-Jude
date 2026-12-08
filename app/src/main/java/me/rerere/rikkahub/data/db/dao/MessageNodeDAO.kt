@@ -8,12 +8,46 @@ import androidx.room.RawQuery
 import androidx.room.Update
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
+import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 
 @Dao
 interface MessageNodeDAO {
     @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId ORDER BY node_index ASC")
     suspend fun getNodesOfConversation(conversationId: String): List<MessageNodeEntity>
+
+    @Query("SELECT COUNT(*) FROM message_node WHERE conversation_id = :conversationId")
+    suspend fun countOfConversation(conversationId: String): Int
+
+    @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId AND id IN (:nodeIds)")
+    suspend fun getNodesByIds(conversationId: String, nodeIds: List<String>): List<MessageNodeEntity>
+
+    @Query(
+        """
+        SELECT n.id AS nodeId, c.id AS conversationId, c.assistant_id AS assistantId,
+               c.title AS conversationTitle, n.messages
+        FROM conversationentity c JOIN message_node n ON n.conversation_id = c.id
+        WHERE c.assistant_id = :assistantId AND instr(n.messages, '"image"') > 0
+        """
+    )
+    fun observeAssistantAlbumMessages(assistantId: String): Flow<List<AssistantAlbumMessageRow>>
+
+    @Query("""SELECT messages FROM message_node WHERE instr(messages, '"image"') > 0""")
+    fun observeAlbumMessageCandidates(): Flow<List<String>>
+
+    @Query(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM message_node WHERE instr(messages, :encodedName) > 0 OR instr(messages, :name) > 0
+            UNION ALL SELECT 1 FROM favorites WHERE instr(snapshot_json, :encodedName) > 0 OR instr(snapshot_json, :name) > 0
+            UNION ALL SELECT 1 FROM moments WHERE instr(images, :encodedName) > 0 OR instr(images, :name) > 0
+            UNION ALL SELECT 1 FROM GenMediaEntity
+                WHERE instr(path, :encodedName) > 0 OR instr(path, :name) > 0
+                   OR instr(source_paths, :encodedName) > 0 OR instr(source_paths, :name) > 0
+        )
+        """
+    )
+    suspend fun hasAttachmentReference(encodedName: String, name: String): Boolean
 
     @Query(
         "SELECT * FROM message_node WHERE conversation_id = :conversationId " +
@@ -56,6 +90,14 @@ interface MessageNodeDAO {
     @RawQuery
     suspend fun getMessageCountPerDayRaw(query: SupportSQLiteQuery): List<MessageDayCount>
 }
+
+data class AssistantAlbumMessageRow(
+    val nodeId: String,
+    val conversationId: String,
+    val assistantId: String,
+    val conversationTitle: String,
+    val messages: String,
+)
 
 data class MessageTokenStats(
     val totalMessages: Int = 0,

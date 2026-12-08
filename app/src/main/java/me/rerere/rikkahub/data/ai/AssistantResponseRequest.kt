@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import kotlinx.coroutines.flow.transformWhile
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
@@ -16,6 +17,7 @@ internal suspend fun requestAssistantResponse(
     messages: List<UIMessage>,
     params: TextGenerationParams,
     stream: Boolean,
+    stopRequested: () -> Boolean = { false },
     onChunk: suspend (MessageChunk) -> Unit,
 ) {
     if (!stream) {
@@ -25,7 +27,7 @@ internal suspend fun requestAssistantResponse(
 
     var sawOutput = false
     // 请求可能已经在服务端执行；断流或空输出都交给用户决定是否重发。
-    provider.streamText(providerSetting, messages, params).collect { chunk ->
+    provider.streamText(providerSetting, messages, params).transformWhile<MessageChunk, Unit> { chunk ->
         sawOutput = sawOutput || chunk.choices.any { choice ->
             val message = choice.delta ?: choice.message
             message?.role == MessageRole.ASSISTANT && message.parts.any { part ->
@@ -41,6 +43,8 @@ internal suspend fun requestAssistantResponse(
             }
         }
         onChunk(chunk)
-    }
+        // Stopping this collector unwinds the provider stream without cancelling its conversation job.
+        !stopRequested()
+    }.collect {}
     if (!sawOutput) throw EmptyAssistantResponseException()
 }

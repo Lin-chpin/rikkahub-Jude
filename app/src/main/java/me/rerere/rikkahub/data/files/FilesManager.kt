@@ -14,15 +14,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
+import me.rerere.rikkahub.data.repository.AssistantAlbumRepository
 import me.rerere.rikkahub.data.repository.FilesRepository
 import me.rerere.rikkahub.utils.exportImage
 import me.rerere.rikkahub.utils.exportImageFile
@@ -41,12 +45,22 @@ class FilesManager(
     private val context: Context,
     private val repository: FilesRepository,
     private val appScope: AppScope,
+    private val assistantAlbumRepository: AssistantAlbumRepository,
 ) {
     val appFilesDir: File
         get() = context.filesDir
 
     companion object {
         private const val TAG = "FilesManager"
+
+        private fun imageReferenceDir(context: Context): File = context.noBackupFilesDir.resolve("image_references")
+
+        private fun imageReferenceFile(context: Context, path: String): File? =
+            File(path).canonicalFile.takeIf { it.parentFile == imageReferenceDir(context).canonicalFile }
+
+        internal fun deleteImageReferenceFile(context: Context, path: String) {
+            imageReferenceFile(context, path)?.delete()
+        }
         private val REPLACEABLE_FOLDERS = setOf(
             FileFolders.UPLOAD,
             FileFolders.IMAGES,
@@ -111,6 +125,12 @@ class FilesManager(
 
     fun observe(folder: String = FileFolders.UPLOAD): Flow<List<ManagedFileEntity>> =
         repository.listByFolder(folder)
+
+    fun observeChatUploads(): Flow<List<ManagedFileEntity>> =
+        combine(observe(FileFolders.UPLOAD), assistantAlbumRepository.observeGeneratedImageUrls()) { uploads, urls ->
+            val excluded = excludedGeneratedUploadPaths(uploads, generatedRelativePaths(urls))
+            uploads.filterNot { it.relativePath in excluded }
+        }.flowOn(Dispatchers.IO)
 
     suspend fun list(folder: String = FileFolders.UPLOAD): List<ManagedFileEntity> =
         repository.listByFolder(folder).first()
@@ -233,6 +253,33 @@ class FilesManager(
         return newUris
     }
 
+    internal suspend fun createGeneratedImageFilesByByteArrays(
+        byteArrays: List<ByteArray>,
+        displayName: String = "generated_image.png",
+        mimeType: String = "image/png",
+    ): List<Uri> {
+        val files = mutableListOf<File>()
+        try {
+            return withContext(Dispatchers.IO) {
+                byteArrays.forEach { bytes ->
+                    val file = createTargetFile(FileFolders.IMAGES, displayName, mimeType)
+                    files.add(file)
+                    file.writeBytes(bytes)
+                    createManagedFileEntity(FileFolders.IMAGES, file, displayName, mimeType)
+                }
+                files.map(File::toUri)
+            }
+        } catch (error: Exception) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                files.forEach { file ->
+                    file.delete()
+                    repository.deleteByPath(buildRelativePath(FileFolders.IMAGES, file))
+                }
+            }
+            throw error
+        }
+    }
+
     @OptIn(ExperimentalEncodingApi::class)
     suspend fun convertBase64ImagePartToLocalFile(message: UIMessage): UIMessage =
         withContext(Dispatchers.IO) {
@@ -244,7 +291,11 @@ class FilesManager(
                                 val sourceByteArray = Base64.decode(part.url.substringAfter("base64,").toByteArray())
                                 val bitmap = BitmapFactory.decodeByteArray(sourceByteArray, 0, sourceByteArray.size)
                                 val byteArray = FileUtils.compressBitmapToPng(bitmap)
-                                val urls = createChatFilesByByteArrays(listOf(byteArray))
+                                val urls = if (message.role == MessageRole.ASSISTANT) {
+                                    createGeneratedImageFilesByByteArrays(listOf(byteArray))
+                                } else {
+                                    createChatFilesByByteArrays(listOf(byteArray))
+                                }
                                 Log.i(
                                     TAG,
                                     "convertBase64ImagePartToLocalFile: convert base64 img to ${urls.joinToString(", ")}"
@@ -267,7 +318,8 @@ class FilesManager(
         val relativePaths = mutableSetOf<String>()
         uris.filter { it.toString().startsWith("file:") }.forEach { uri ->
             val file = uri.toFile()
-            getRelativePathInFilesDir(file)?.let { relativePaths.add(it) }
+            val relativePath = getRelativePathInFilesDir(file) ?: return@forEach
+            relativePaths.add(relativePath)
             if (file.exists()) {
                 file.delete()
             }
@@ -281,15 +333,41 @@ class FilesManager(
         }
     }
 
+    internal suspend fun deleteUnreferencedAlbumFile(imageUrl: String) = withContext(Dispatchers.IO) {
+        val file = albumLocalFile(imageUrl) ?: return@withContext
+        val relativePath = getRelativePathInFilesDir(file) ?: return@withContext
+        if (relativePath.substringBefore('/') !in setOf(FileFolders.UPLOAD, FileFolders.IMAGES)) return@withContext
+        if (!file.exists() || file.delete()) {
+            repository.deleteByPath(relativePath)
+        }
+    }
+
     suspend fun countChatFiles(): Pair<Int, Long> = withContext(Dispatchers.IO) {
         val dir = context.filesDir.resolve(FileFolders.UPLOAD)
         if (!dir.exists()) {
             return@withContext Pair(0, 0)
         }
-        val files = dir.listFiles() ?: return@withContext Pair(0, 0)
-        val count = files.size
-        val size = files.sumOf { it.length() }
-        Pair(count, size)
+        val excluded = excludedGeneratedUploadPaths(
+            uploads = list(FileFolders.UPLOAD),
+            albumRelativePaths = generatedRelativePaths(assistantAlbumRepository.generatedImageUrls()),
+        )
+        val files = dir.listFiles().orEmpty().filter { file ->
+            file.isFile && buildRelativePath(FileFolders.UPLOAD, file) !in excluded
+        }
+        Pair(files.size, files.sumOf(File::length))
+    }
+
+    private fun generatedRelativePaths(urls: Set<String>): Set<String> = urls.mapNotNullTo(mutableSetOf()) { url ->
+        albumLocalFile(url)?.let(::getRelativePathInFilesDir)
+    }
+
+    private fun albumLocalFile(url: String): File? {
+        val uri = url.toUri()
+        return when {
+            uri.scheme == "file" -> uri.path?.let(::File)
+            uri.scheme == null && url.startsWith('/') -> File(url)
+            else -> null
+        }
     }
 
     fun createChatTextFile(text: String): UIMessagePart.Document {
@@ -311,6 +389,46 @@ class FilesManager(
             fileName = "pasted_text.txt",
             mime = "text/plain"
         )
+    }
+
+    internal suspend fun copyImageReference(uri: Uri): String = withContext(Dispatchers.IO) {
+        val extension = when (context.contentResolver.getType(uri)?.lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> null
+        }
+        val directory = imageReferenceDir(context)
+        check(directory.isDirectory || directory.mkdirs() || directory.isDirectory)
+        val target = File.createTempFile("reference-", ".${extension ?: "jpg"}", directory)
+        try {
+            val source = checkNotNull(context.contentResolver.openInputStream(uri))
+            source.use { input ->
+                target.outputStream().use { output ->
+                    if (extension != null) {
+                        check(input.copyTo(output) > 0)
+                    } else {
+                        val bitmap = checkNotNull(BitmapFactory.decodeStream(input))
+                        try {
+                            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output))
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }
+            }
+            target.absolutePath
+        } catch (error: Throwable) {
+            target.delete()
+            throw error
+        }
+    }
+
+    internal fun findImageReferencePath(path: String): String? =
+        imageReferenceFile(context, path)?.takeIf(File::isFile)?.absolutePath
+
+    internal suspend fun deleteImageReference(path: String) = withContext(Dispatchers.IO) {
+        deleteImageReferenceFile(context, path)
     }
 
     fun getImagesDir(): File {
