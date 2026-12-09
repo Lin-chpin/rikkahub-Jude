@@ -30,13 +30,13 @@ internal fun resolveImageReference(
     val name = assistantName.trim().ifBlank { "the assistant" }
     val prefix = when {
         userPath != null && assistantPath != null ->
-            "Reference image 1 is the user, and Reference image 2 is $name. Keep the two identities strictly separate and preserve each person's exact facial features and appearance from their corresponding reference image."
+            "Reference image 1 is the user, and Reference image 2 is $name. Keep the two identities strictly separate. Use each reference only to preserve that person's recognizable facial identity, skin tone, and defining hair color and features. Follow each requested pose, head angle, expression, gaze, framing, clothing, lighting, and background; do not copy the reference photo's pose, expression, gaze, framing, or background unless requested."
 
         userPath != null ->
-            "Reference image 1 is the user. Strictly preserve the user's exact facial features, hairstyle, and appearance from Reference image 1."
+            "Reference image 1 is the user. Use it only to preserve the user's recognizable facial identity, skin tone, and defining hair color and features. Follow the requested pose, head angle, expression, gaze, framing, clothing, lighting, and background; do not copy the reference photo's pose, expression, gaze, framing, or background unless requested."
 
         assistantPath != null ->
-            "Reference image 1 is $name. Strictly preserve ${name}'s exact facial features, hairstyle, and appearance from Reference image 1."
+            "Reference image 1 is $name. Use it only to preserve ${name}'s recognizable facial identity, skin tone, and defining hair color and features. Follow the requested pose, head angle, expression, gaze, framing, clothing, lighting, and background; do not copy the reference photo's pose, expression, gaze, framing, or background unless requested."
 
         else -> return null
     }

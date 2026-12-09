@@ -91,13 +91,20 @@ internal fun guardImageReferenceSubjects(
     val isExplicitlyNoFace = explicitNoFacePrompt.containsMatchIn(prompt)
     val isAmbiguousFirstPersonView = firstPersonLocalViewPrompt.containsMatchIn(prompt) &&
         !explicitVisibleFacePrompt.containsMatchIn(prompt)
-    return if (isExplicitlyNoFace || isAmbiguousFirstPersonView) {
+    if (!isExplicitlyNoFace && !isAmbiguousFirstPersonView) {
+        return ImageReferencePromptGuard(requestedSubjects)
+    }
+
+    val subjectsToKeep = requestedSubjects.filterTo(mutableSetOf()) {
+        it == ImageReferenceSubject.ASSISTANT
+    }
+    return if (subjectsToKeep.isNotEmpty()) {
+        ImageReferencePromptGuard(referenceSubjects = subjectsToKeep)
+    } else {
         ImageReferencePromptGuard(
             referenceSubjects = emptySet(),
             skippedReason = IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV,
         )
-    } else {
-        ImageReferencePromptGuard(requestedSubjects)
     }
 }
 

@@ -2431,7 +2431,7 @@ class ChatService(
                 val original = node.messages.first { it.id == messageId }
                 val editedMessage = if (original.chatVoiceReply() != null) {
                     original.withEditedChatVoiceReplyText(processedParts).copy(id = Uuid.random())
-                } else UIMessage(role = node.role, parts = processedParts)
+                } else UIMessage(role = node.role, parts = processedParts, modelId = original.modelId)
 
                 node.copy(
                     messages = node.messages + editedMessage,

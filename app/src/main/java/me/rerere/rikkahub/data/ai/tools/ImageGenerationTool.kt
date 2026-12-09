@@ -40,6 +40,8 @@ import java.util.Base64
 
 internal const val IMAGE_GENERATION_TOOL_NAME = "generate_image"
 internal const val MAX_IMAGE_GENERATION_SLOTS = 4
+private const val ASSISTANT_IMAGE_REFERENCE_RULE =
+    "Whenever the image shows the assistant's human form (even if the face is partially turned, partially obscured, or a mirror selfie), reference_subjects MUST include [\"assistant\"] to maintain visual identity and hair consistency."
 
 internal data class ImageGenerationSlot(
     val prompt: String,
@@ -137,7 +139,7 @@ internal fun imageGenerationToolParameters(): InputSchema.Obj {
                 })
                 put(
                     "description",
-                    "Required. Include assistant and/or user only when that person's face must be clearly visible in the photo. Use [] when no face is visible: first-person POV looking down at hands or objects, hands/body-part close-ups, back/feet views, face covered by a phone or arm, and landscapes, food, or still life.",
+                    "Required. $ASSISTANT_IMAGE_REFERENCE_RULE Include user only when the user's face should be clearly visible. Use [] when no assistant appears and the user's face should not be clearly visible, such as first-person/object views, body-part-only views, covered user faces, landscapes, food, or still life.",
                 )
             })
         })
@@ -272,11 +274,11 @@ internal fun createImageGenerationTool(
     filesManager: FilesManager,
 ): Tool = Tool(
     name = IMAGE_GENERATION_TOOL_NAME,
-    description = "Generate 1 to 4 independent photos in one call by filling one images slot per photo. Never combine multiple photos, panels, storyboards, or a collage in a single slot. Use identity references only when a person's face should be clearly visible; use [] for first-person/body-part views or any hidden/covered face.",
+    description = "Generate 1 to 4 independent photos in one call by filling one images slot per photo. Never combine multiple photos, panels, storyboards, or a collage in a single slot. $ASSISTANT_IMAGE_REFERENCE_RULE Include user only when the user's face should be clearly visible. For multiple photos, vary pose, head angle, expression, gaze, and framing unless the user requests a uniform set.",
     parameters = { imageGenerationToolParameters() },
     systemPrompt = { _, _ ->
         """
-            When the user explicitly asks for N photos (1 to 4), call `$IMAGE_GENERATION_TOOL_NAME` once with N entries in `images`; do not split one request into multiple tool calls. Each entry must describe exactly one standalone photo. Never put multiple photos, panels, storyboards, a split screen, or a top/bottom collage into one slot. Set `reference_subjects` independently for every slot, and include "assistant" and/or "user" only when that person's face must be clearly visible, such as a face-visible selfie, portrait, or group photo. Explicitly use [] for first-person POV looking down at hands or objects; hand, collarbone, back, feet, or other body-part-only framing; a face hidden or covered by a phone or arm; and landscapes, food, or still life. Never attach a face reference to a no-face-visible prompt. Do not call this tool to analyze or describe an existing image. If generation fails, tell the user clearly and do not claim an image was created.
+            When the user explicitly asks for N photos (1 to 4), call `$IMAGE_GENERATION_TOOL_NAME` once with N entries in `images`; do not split one request into multiple tool calls. Each entry must describe exactly one standalone photo. Never put multiple photos, panels, storyboards, a split screen, or a top/bottom collage into one slot. Set `reference_subjects` independently for every slot. $ASSISTANT_IMAGE_REFERENCE_RULE Include "user" only when the user's face should be clearly visible, such as a face-visible selfie, portrait, or group photo. Use [] when no assistant appears and the user's face should not be clearly visible, including first-person POV looking down at hands or objects; hand, collarbone, back, feet, or other body-part-only framing; a user face hidden or covered by a phone or arm; and landscapes, food, or still life. Those no-reference examples do not override the assistant rule when the assistant's human form appears. For multiple photos, vary pose, head angle, expression, gaze, and framing unless the user requests a uniform set. Do not reproduce the reference image's pose, expression, or framing unless requested. Do not call this tool to analyze or describe an existing image. If generation fails, tell the user clearly and do not claim an image was created.
         """.trimIndent()
     },
     execute = { arguments ->

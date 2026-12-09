@@ -24,6 +24,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.BackgroundCropTransform
+import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 
 data class BackgroundCropTranslation(
@@ -186,6 +187,7 @@ fun AssistantBackground(
     modifier: Modifier,
     assistant: Assistant? = null,
     useVoiceCallBackground: Boolean = false,
+    dimWallpaperForDarkMode: Boolean = false,
 ) {
     val targetAssistant = assistant ?: setting.getCurrentAssistant()
     val background = if (useVoiceCallBackground) {
@@ -212,6 +214,13 @@ fun AssistantBackground(
                     crop = backgroundCrop,
                     opacity = backgroundOpacity,
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (background != null && dimWallpaperForDarkMode && LocalDarkMode.current) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.42f)),
                 )
             }
         }

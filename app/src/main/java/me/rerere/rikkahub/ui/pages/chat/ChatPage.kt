@@ -475,6 +475,7 @@ private fun ChatPageContent(
             setting = setting,
             assistant = assistant,
             modifier = Modifier.hazeSource(hazeState).hazeSource(glassBackdropState),
+            dimWallpaperForDarkMode = true,
         )
         Scaffold(
             topBar = {

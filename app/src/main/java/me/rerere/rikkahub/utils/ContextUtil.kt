@@ -23,7 +23,6 @@ import androidx.core.net.toUri
 
 import java.io.File
 import java.io.FileOutputStream
-import java.io.OutputStream
 
 private const val TAG = "ContextUtil"
 
@@ -114,7 +113,7 @@ fun Context.exportImage(
     activity: Activity,
     bitmap: Bitmap,
     fileName: String = "RikkaHub_${System.currentTimeMillis()}.png"
-) {
+): Boolean {
     // 检查存储权限（Android 9及以下需要）
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -125,42 +124,39 @@ fun Context.exportImage(
                 arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
                 1
             )
-            return
+            return false
         }
     }
 
-    // 保存到相册
-    var outputStream: OutputStream? = null
+    var mediaUri: Uri? = null
     try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Android 10及以上使用MediaStore API
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES)
             }
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-            uri?.let {
-                outputStream = contentResolver.openOutputStream(it)
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream!!)
-            }
+                ?: error("Could not create gallery entry")
+            mediaUri = uri
+            val outputStream = contentResolver.openOutputStream(uri)
+                ?: error("Could not open gallery image")
+            outputStream.use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         } else {
-            // Android 9及以下直接写入文件
             val imagesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
             val image = File(imagesDir, fileName)
-            outputStream = FileOutputStream(image)
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
+            FileOutputStream(image).use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
 
-            // 通知图库更新
             val mediaScanIntent = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE)
             mediaScanIntent.data = Uri.fromFile(image)
             sendBroadcast(mediaScanIntent)
         }
         Log.i(TAG, "Image saved successfully: $fileName")
+        return true
     } catch (e: Exception) {
         Log.e(TAG, "Failed to save image", e)
-    } finally {
-        outputStream?.close()
+        mediaUri?.let { runCatching { contentResolver.delete(it, null, null) } }
+        return false
     }
 }
 
@@ -168,7 +164,7 @@ fun Context.exportImageFile(
     activity: Activity,
     file: File,
     fileName: String = "RikkaHub_${System.currentTimeMillis()}.png"
-) {
+): Boolean {
     // 检查存储权限（Android 9及以下需要）
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -179,40 +175,38 @@ fun Context.exportImageFile(
                 arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
                 1
             )
-            return
+            return false
         }
     }
 
-    // 保存到相册
-    var outputStream: OutputStream? = null
+    var mediaUri: Uri? = null
     try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Android 10及以上使用MediaStore API
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES)
             }
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-            uri?.let {
-                outputStream = contentResolver.openOutputStream(it)
-                file.inputStream().copyTo(outputStream!!)
-            }
+                ?: error("Could not create gallery entry")
+            mediaUri = uri
+            val outputStream = contentResolver.openOutputStream(uri)
+                ?: error("Could not open gallery image")
+            outputStream.use { output -> file.inputStream().use { input -> input.copyTo(output) } }
         } else {
-            // Android 9及以下直接写入文件
             val imagesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
             val image = File(imagesDir, fileName)
             file.copyTo(image, overwrite = true)
 
-            // 通知图库更新
             val mediaScanIntent = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE)
             mediaScanIntent.data = Uri.fromFile(image)
             sendBroadcast(mediaScanIntent)
         }
         Log.i(TAG, "Image file saved successfully: $fileName")
+        return true
     } catch (e: Exception) {
         Log.e(TAG, "Failed to save image file", e)
-    } finally {
-        outputStream?.close()
+        mediaUri?.let { runCatching { contentResolver.delete(it, null, null) } }
+        return false
     }
 }

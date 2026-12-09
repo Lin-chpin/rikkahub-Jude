@@ -12,28 +12,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -60,7 +45,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
@@ -99,102 +84,13 @@ internal fun ChatImageStack(images: List<UIMessagePart.Image>) {
     }
 
     var previewIndex by remember(urls) { mutableStateOf<Int?>(null) }
-    var showAllPhotos by remember(urls) { mutableStateOf(false) }
     if (urls.size == 1) {
         ChatSinglePhoto(urls.first(), onClick = { previewIndex = 0 })
     } else {
-        Column(
-            modifier = Modifier.widthIn(max = 296.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
-            AllPhotosButton(count = urls.size, onClick = { showAllPhotos = true })
-            ChatLayeredPhotos(urls, onClick = { previewIndex = it })
-        }
-    }
-
-    if (showAllPhotos) {
-        ChatPhotoOverviewSheet(
-            urls = urls,
-            onDismiss = { showAllPhotos = false },
-            onOpenPhoto = { index ->
-                showAllPhotos = false
-                previewIndex = index
-            },
-        )
+        ChatLayeredPhotos(urls, onClick = { previewIndex = it })
     }
     previewIndex?.let { index ->
         ImagePreviewDialog(images = urls, initialPage = index) { previewIndex = null }
-    }
-}
-
-@Composable
-private fun AllPhotosButton(count: Int, onClick: () -> Unit) {
-    val title = stringResource(R.string.chat_photo_stack_all_photos, count)
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.padding(bottom = 4.dp),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f),
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("⊞", fontSize = 18.sp, lineHeight = 18.sp)
-            Text(title, style = MaterialTheme.typography.labelMedium)
-        }
-    }
-}
-
-@Composable
-@OptIn(ExperimentalMaterial3Api::class)
-private fun ChatPhotoOverviewSheet(
-    urls: List<String>,
-    onDismiss: () -> Unit,
-    onOpenPhoto: (Int) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.chat_photo_stack_all_photos, urls.size),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            )
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(96.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 520.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                itemsIndexed(urls) { index, url ->
-                    AsyncImage(
-                        model = chatPhotoRequest(url),
-                        contentDescription = stringResource(R.string.image_preview_image_number, index + 1),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth()
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable {
-                                scope.launch {
-                                    sheetState.hide()
-                                    onOpenPhoto(index)
-                                }
-                            },
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -300,11 +196,13 @@ private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
         val flickVelocity = with(density) { 800.dp.toPx() }
         val photoBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.34f)
         val photoBackground = MaterialTheme.colorScheme.surfaceVariant
+        var promoteIncomingLayer by remember(urls) { mutableStateOf(false) }
         val dragState = rememberDraggableState { delta ->
             val nextDragOffset = dragInputOffset.updateAndGet { offset ->
                 (offset + delta).coerceIn(-cardWidthPx, cardWidthPx)
             }
             if (nextDragOffset != 0f) {
+                promoteIncomingLayer = true
                 val nextIncomingStep = if (nextDragOffset < 0f) 1 else -1
                 if (incomingStep != nextIncomingStep) incomingStep = nextIncomingStep
             }
@@ -380,6 +278,7 @@ private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
                                         pendingStep = 0
                                         dragInputOffset.set(0f)
                                         releaseAnimation = null
+                                        promoteIncomingLayer = false
                                     }
                                 }
                             }
@@ -410,6 +309,18 @@ private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
                         Box(
                             modifier = Modifier
                                 .size(cardWidth, measuredCardHeight)
+                                // The incoming card must pass above the other back card in either swipe direction.
+                                .zIndex(
+                                    when {
+                                        isMain -> 2f
+                                        promoteIncomingLayer && chatPhotoLayerIsIncoming(
+                                            layer.relativeIndex,
+                                            incomingStep,
+                                            urls.size,
+                                        ) -> 1f
+                                        else -> 0f
+                                    },
+                                )
                                 .graphicsLayer {
                                     val transform = chatPhotoLayerTransform(
                                         layer = layer,
@@ -425,7 +336,17 @@ private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
                                     scaleY = transform.scale
                                     rotationZ = transform.rotationDegrees
                                     translationX = transform.translationX
-                                    shadowElevation = layer.elevationDp.dp.toPx()
+                                    shadowElevation = if (
+                                        promoteIncomingLayer && chatPhotoLayerIsIncoming(
+                                            layer.relativeIndex,
+                                            incomingStep,
+                                            urls.size,
+                                        )
+                                    ) {
+                                        maxOf(layer.elevationDp, 4f).dp.toPx()
+                                    } else {
+                                        layer.elevationDp.dp.toPx()
+                                    }
                                     shape = photoCardShape
                                     clip = true
                                 }

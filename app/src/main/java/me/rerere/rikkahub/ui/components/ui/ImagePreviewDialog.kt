@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +52,8 @@ import androidx.lifecycle.lifecycleScope
 import coil3.compose.AsyncImage
 import coil3.compose.rememberAsyncImagePainter
 import com.dokar.sonner.ToastType
+import com.dokar.sonner.Toaster
+import com.dokar.sonner.rememberToasterState
 import com.jvziyaoyao.scale.image.pager.ImagePager
 import com.jvziyaoyao.scale.zoomable.pager.rememberZoomablePagerState
 import kotlinx.coroutines.CancellationException
@@ -63,6 +66,7 @@ import me.rerere.hugeicons.stroke.Download01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import org.koin.compose.koinInject
 
 @Composable
@@ -81,7 +85,7 @@ fun ImagePreviewDialog(
 
     val context = LocalContext.current
     val filesManager = koinInject<FilesManager>()
-    val toaster = LocalToaster.current
+    val toaster = rememberToasterState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val keys = imageKeys.takeIf { it.size == images.size } ?: images
@@ -109,6 +113,8 @@ fun ImagePreviewDialog(
     val allLabel = stringResource(R.string.image_preview_all, images.size)
     val saving = stringResource(R.string.image_preview_saving)
     val saved = stringResource(R.string.imggen_page_image_saved_success)
+    val saveFailed = stringResource(R.string.image_preview_save_failed)
+    var isSaving by remember { mutableStateOf(false) }
     Dialog(
         onDismissRequest = dismissOrReturn,
         properties = DialogProperties(
@@ -116,60 +122,76 @@ fun ImagePreviewDialog(
             usePlatformDefaultWidth = false
         )
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize().background(Color.Black),
-        ) {
-            ImagePreviewHeader(
-                title = if (showGrid) {
-                    allLabel
-                } else {
-                    headerTitle?.invoke(page) ?: stringResource(R.string.image_preview_position, page + 1, images.size)
-                },
-                showGrid = showGrid,
-                allLabel = allLabel.takeIf { images.size > 1 && !showGrid },
-                onDismiss = dismissOrReturn,
-                onShowGrid = { showGrid = true },
+        CompositionLocalProvider(LocalToaster provides toaster) {
+            Toaster(
+                state = toaster,
+                darkTheme = LocalDarkMode.current,
+                richColors = true,
+                alignment = Alignment.TopCenter,
+                showCloseButton = true,
             )
+            Column(
+                modifier = Modifier.fillMaxSize().background(Color.Black),
+            ) {
+                ImagePreviewHeader(
+                    title = if (showGrid) {
+                        allLabel
+                    } else {
+                        headerTitle?.invoke(page)
+                            ?: stringResource(R.string.image_preview_position, page + 1, images.size)
+                    },
+                    showGrid = showGrid,
+                    allLabel = allLabel.takeIf { images.size > 1 && !showGrid },
+                    onDismiss = dismissOrReturn,
+                    onShowGrid = { showGrid = true },
+                )
 
-            if (showGrid) {
-                ImagePreviewGrid(images, Modifier.weight(1f)) { index ->
-                    selectedKey = keys[index]
-                    formerIndex = index
-                    showGrid = false
-                }
-                return@Column
-            }
-
-            ImagePager(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                pagerState = state,
-                imageLoader = { index ->
-                    val painter = rememberAsyncImagePainter(images.getOrNull(index))
-                    Pair(painter, painter.intrinsicSize)
-                },
-            )
-            if (images.size > 1) {
-                ImagePreviewStrip(images, page) { index ->
-                    scope.launch { state.scrollToPage(index) }
-                }
-            }
-            ImagePreviewActions(
-                onSave = {
-                    val image = images[page]
-                    lifecycleOwner.lifecycleScope.launch {
-                        toaster.show(saving)
-                        try {
-                            filesManager.saveMessageImage(context, image)
-                            toaster.show(message = saved, type = ToastType.Success)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            toaster.show(message = error.toString(), type = ToastType.Error)
-                        }
+                if (showGrid) {
+                    ImagePreviewGrid(images, Modifier.weight(1f)) { index ->
+                        selectedKey = keys[index]
+                        formerIndex = index
+                        showGrid = false
                     }
-                },
-                onDelete = onDelete?.let { callback -> { callback(page) } },
-            )
+                    return@Column
+                }
+
+                ImagePager(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    pagerState = state,
+                    imageLoader = { index ->
+                        val painter = rememberAsyncImagePainter(images.getOrNull(index))
+                        Pair(painter, painter.intrinsicSize)
+                    },
+                )
+                if (images.size > 1) {
+                    ImagePreviewStrip(images, page) { index ->
+                        scope.launch { state.scrollToPage(index) }
+                    }
+                }
+                ImagePreviewActions(
+                    isSaving = isSaving,
+                    onSave = {
+                        if (!isSaving) {
+                            val image = images[page]
+                            isSaving = true
+                            lifecycleOwner.lifecycleScope.launch {
+                                toaster.show(saving)
+                                try {
+                                    filesManager.saveMessageImage(context, image)
+                                    toaster.show(message = saved, type = ToastType.Success)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    toaster.show(message = saveFailed, type = ToastType.Error)
+                                } finally {
+                                    isSaving = false
+                                }
+                            }
+                        }
+                    },
+                    onDelete = onDelete?.let { callback -> { callback(page) } },
+                )
+            }
         }
     }
 }
@@ -275,12 +297,12 @@ private fun ImagePreviewTile(
 }
 
 @Composable
-private fun ImagePreviewActions(onSave: () -> Unit, onDelete: (() -> Unit)?) {
+private fun ImagePreviewActions(isSaving: Boolean, onSave: () -> Unit, onDelete: (() -> Unit)?) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.Center,
     ) {
-        IconButton(onClick = onSave) {
+        IconButton(onClick = onSave, enabled = !isSaving) {
             Icon(HugeIcons.Download01, stringResource(R.string.image_preview_save), tint = Color.White)
         }
         if (onDelete != null) {

@@ -8,4 +8,5 @@
     <string name="image_preview_previous">Previous image</string>
     <string name="image_preview_save">Save image</string>
     <string name="image_preview_saving">Saving image…</string>
+    <string name="image_preview_save_failed">Couldn’t save image. Please try again.</string>
 </resources>

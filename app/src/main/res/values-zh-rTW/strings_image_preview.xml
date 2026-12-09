@@ -7,4 +7,5 @@
     <string name="image_preview_previous">上一張圖片</string>
     <string name="image_preview_save">儲存圖片</string>
     <string name="image_preview_saving">正在儲存圖片…</string>
+    <string name="image_preview_save_failed">圖片儲存失敗，請重試。</string>
 </resources>

@@ -473,42 +473,47 @@ class FilesManager(
 
     @OptIn(ExperimentalEncodingApi::class)
     suspend fun saveMessageImage(activityContext: Context, image: String) = withContext(Dispatchers.IO) {
-        val activity = requireNotNull(activityContext.getActivity()) { "Activity not found" }
-        when {
-            image.startsWith("data:image") -> {
-                val byteArray = Base64.decode(image.substringAfter("base64,").toByteArray())
-                val bitmap = BitmapFactory.decodeByteArray(byteArray, 0, byteArray.size)
-                activityContext.exportImage(activity, bitmap)
-            }
+        try {
+            val activity = requireNotNull(activityContext.getActivity()) { "Could not save image" }
+            when {
+                image.startsWith("data:image") -> {
+                    val byteArray = Base64.decode(image.substringAfter("base64,").toByteArray())
+                    val bitmap = BitmapFactory.decodeByteArray(byteArray, 0, byteArray.size)
+                        ?: error("Could not save image")
+                    check(activityContext.exportImage(activity, bitmap)) { "Could not save image" }
+                }
 
-            image.startsWith("file:") -> {
-                val file = image.toUri().toFile()
-                activityContext.exportImageFile(activity, file)
-            }
+                image.startsWith("file:") -> {
+                    val file = image.toUri().toFile()
+                    check(activityContext.exportImageFile(activity, file)) { "Could not save image" }
+                }
 
-            image.startsWith("/") -> {
-                activityContext.exportImageFile(activity, File(image))
-            }
+                image.startsWith("/") -> {
+                    check(activityContext.exportImageFile(activity, File(image))) { "Could not save image" }
+                }
 
-            image.startsWith("http") -> {
-                runCatching {
-                    val url = URL(image)
-                    val connection = url.openConnection() as HttpURLConnection
-                    connection.connect()
-
-                    if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                        val bitmap = BitmapFactory.decodeStream(connection.inputStream)
-                        activityContext.exportImage(activity, bitmap)
-                    } else {
-                        Log.e(
-                            TAG,
-                            "saveMessageImage: Failed to download image from $image, response code: ${connection.responseCode}"
-                        )
+                image.startsWith("http") -> {
+                    val connection = URL(image).openConnection() as HttpURLConnection
+                    try {
+                        connection.connect()
+                        check(connection.responseCode == HttpURLConnection.HTTP_OK) {
+                            "Could not save image"
+                        }
+                        val bitmap = connection.inputStream.use { BitmapFactory.decodeStream(it) }
+                            ?: error("Could not save image")
+                        check(activityContext.exportImage(activity, bitmap)) { "Could not save image" }
+                    } finally {
+                        connection.disconnect()
                     }
-                }.getOrNull()
-            }
+                }
 
-            else -> error("Invalid image format")
+                else -> error("Could not save image")
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.e(TAG, "saveMessageImage failed", error)
+            throw IllegalStateException("Could not save image", error)
         }
     }
 
