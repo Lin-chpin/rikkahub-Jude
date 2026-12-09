@@ -83,6 +83,32 @@ private val explicitVisibleFacePrompt = Regex(
         | 露脸|露出.{0,6}(?:脸|面部)|正脸|(?:脸|面部)部?(?:特征)?清晰可见|脸部清楚可见
     """.trimIndent(),
 )
+private val explicitAssistantAppearancePrompt = Regex(
+    """(?ix)
+        \bassistant\b.{0,45}\b(?:
+            (?:is\s+)?(?:clearly\s+)?(?:visible|shown)\s+in\s+(?:the\s+)?(?:frame|photo|picture|image|shot)
+            | (?:is\s+)?in\s+(?:the\s+)?(?:frame|photo|picture|image|shot)
+            | appears?\s+(?:in\s+(?:the\s+)?(?:frame|photo|picture|image|shot))?
+            | (?:is\s+)?(?:standing|sitting|posing)
+            | (?:is\s+)?seen\s+from\s+behind
+        )\b
+        | \bassistant['’]s\s+(?:human\s+form|body|upper\s+body|silhouette)\b.{0,20}\b(?:visible|shown|in\s+(?:the\s+)?(?:frame|photo|picture|image|shot))\b
+        | \b(?:mirror\s+)?selfie\b.{0,20}\b(?:of|with)\s+(?:the\s+)?assistant\b
+        | \bassistant\b.{0,20}\b(?:mirror\s+)?selfie\b
+        | 助手.{0,20}(?:入镜|在画面中|出现在画面|站在|坐在|身体入镜|上半身入镜|背影入镜)
+    """.trimIndent(),
+)
+private val explicitAssistantAbsencePrompt = Regex(
+    """(?ix)
+        \bno\s+assistant\b.{0,32}\b(?:in\s+(?:the\s+)?(?:frame|photo|picture|image|shot)|appears?|shown|visible)\b
+        | \bassistant\b.{0,32}\b(?:does\s+not|doesn't|never)\s+(?:appear|show\s+up|feature)\b
+        | \bassistant\b.{0,32}\b(?:
+            not\s+(?:in\s+(?:the\s+)?(?:frame|photo|picture|image|shot)|visible\s+in\s+(?:the\s+)?(?:frame|photo|picture|image|shot)|present|shown\s+at\s+all)
+            | outside\s+(?:the\s+)?(?:frame|photo|picture|image|shot)
+        )\b
+        | 助手.{0,20}(?:没有入镜|没有出现在画面|画面中没有|不在画面|不入镜|未入镜|不要入镜|别入镜|不在镜头|不出现)
+    """.trimIndent(),
+)
 
 internal fun guardImageReferenceSubjects(
     prompt: String,
@@ -95,8 +121,11 @@ internal fun guardImageReferenceSubjects(
         return ImageReferencePromptGuard(requestedSubjects)
     }
 
+    // A requested reference identifies whose image to use, not whether they appear in this image.
+    val assistantIsInFrame = explicitAssistantAppearancePrompt.containsMatchIn(prompt) &&
+        !explicitAssistantAbsencePrompt.containsMatchIn(prompt)
     val subjectsToKeep = requestedSubjects.filterTo(mutableSetOf()) {
-        it == ImageReferenceSubject.ASSISTANT
+        it == ImageReferenceSubject.ASSISTANT && assistantIsInFrame
     }
     return if (subjectsToKeep.isNotEmpty()) {
         ImageReferencePromptGuard(referenceSubjects = subjectsToKeep)

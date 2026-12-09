@@ -162,7 +162,9 @@ class ImageGenerationServiceTest {
         assertEquals("images/edits", plan.endpoint)
         assertEquals(1, plan.referenceCount)
         assertEquals(listOf("assistant.png"), plan.params.referenceImages)
-        assertTrue(plan.params.prompt.contains("exact facial features"))
+        assertTrue(plan.params.prompt.contains("recognizable facial identity"))
+        assertTrue(plan.params.prompt.contains("Follow the requested pose, head angle, expression, gaze"))
+        assertTrue(plan.params.prompt.contains("do not copy the reference photo's pose, expression, gaze"))
         assertNull(plan.referenceSkippedReason)
     }
 

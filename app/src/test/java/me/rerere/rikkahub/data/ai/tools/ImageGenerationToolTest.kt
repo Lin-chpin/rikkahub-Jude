@@ -212,6 +212,28 @@ class ImageGenerationToolTest {
     }
 
     @Test
+    fun assistantInFrameKeepsIdentityReferenceWhenFaceIsCovered() {
+        val guarded = guardImageReferenceSubjects(
+            "A mirror selfie of the assistant, with her face covered by a phone.",
+            setOf(ImageReferenceSubject.ASSISTANT),
+        )
+
+        assertEquals(setOf(ImageReferenceSubject.ASSISTANT), guarded.referenceSubjects)
+        assertNull(guarded.skippedReason)
+    }
+
+    @Test
+    fun explicitlyAbsentAssistantDoesNotKeepMistakenIdentityReference() {
+        val guarded = guardImageReferenceSubjects(
+            "第一人称视角，助手没有入镜，只拍手和杯子。",
+            setOf(ImageReferenceSubject.ASSISTANT),
+        )
+
+        assertTrue(guarded.referenceSubjects.isEmpty())
+        assertEquals(IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV, guarded.skippedReason)
+    }
+
+    @Test
     fun explicitNoFacePhrasesDropMistakenIdentityReferences() {
         val prompts = listOf(
             "no face visible, a hand holding a cup",
