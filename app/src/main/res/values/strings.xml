@@ -1376,5 +1376,13 @@
   <string name="chat_photo_stack_all_photos">%1$d Photos</string>
   <string name="chat_hide_tool_thinking_cards">Hide tool and thinking cards</string>
   <string name="chat_show_tool_thinking_cards">Show tool and thinking cards</string>
+  <string name="chat_page_compress_auto">Automatic rolling summary</string>
+  <string name="chat_page_compress_trigger_tokens">Automatic trigger threshold (k tokens)</string>
+  <string name="chat_page_compress_trigger_hint">For example, 80 (80k)</string>
+  <string name="chat_page_compress_trigger_help">Required for automatic compression. One k equals 1000 tokens; compression starts when the context reaches this threshold.</string>
+  <string name="chat_page_compress_trigger_error">Enter a valid positive whole number in k tokens. Automatic compression requires this value.</string>
+  <string name="chat_page_compress_keep_hint">Enter the number of recent messages to keep</string>
+  <string name="chat_page_compress_keep_help">Choose based on message length and actual context tokens. Short roleplay messages may need 30–60 messages for continuity; long replies or many tools may need fewer.</string>
+  <string name="chat_page_compress_keep_error">Enter a positive whole number of recent messages to keep.</string>
 </resources>
 

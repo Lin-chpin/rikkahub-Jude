@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 
 @Composable
@@ -12,6 +13,7 @@ fun <T> useEditState(
 ): EditState<T> {
     var isEditing by remember { mutableStateOf(false) }
     var currentState by remember { mutableStateOf<T?>(null) }
+    val currentOnUpdate = rememberUpdatedState(onUpdate)
 
     return object : EditState<T> {
         override var isEditing: Boolean
@@ -33,7 +35,7 @@ fun <T> useEditState(
 
         override fun confirm() {
             if (currentState != null) {
-                onUpdate(currentState!!)
+                currentOnUpdate.value(currentState!!)
                 isEditing = false
                 currentState = null
             }

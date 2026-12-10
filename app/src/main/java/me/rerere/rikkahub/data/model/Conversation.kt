@@ -378,6 +378,7 @@ data class AutoCompressConfig(
     val additionalPrompt: String = "",
     val targetTokens: Int = 2000,
     val keepRecentMessages: Int = 32,
+    val triggerTokens: Int? = null,
 )
 
 data class ConversationForkCompressionState(

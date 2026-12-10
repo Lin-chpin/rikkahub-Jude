@@ -207,6 +207,7 @@ class GenerationHandler(
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
         conversationSystemPrompt: String? = null,
         conversationContextSummary: String? = null,
+        conversationUsageContextVersion: String? = null,
         conversationModeInjectionIds: Set<Uuid> = emptySet(),
         conversationLorebookIds: Set<Uuid> = emptySet(),
         extraSystemPrompt: String? = null,
@@ -384,6 +385,7 @@ class GenerationHandler(
                         onInputWarning = onInputWarning,
                         conversationSystemPrompt = conversationSystemPrompt,
                         conversationContextSummary = conversationContextSummary,
+                        conversationUsageContextVersion = conversationUsageContextVersion,
                         conversationModeInjectionIds = conversationModeInjectionIds,
                         conversationLorebookIds = conversationLorebookIds,
                         extraSystemPrompt = extraSystemPrompt,
@@ -651,6 +653,7 @@ class GenerationHandler(
         onInputWarning: (Throwable) -> Unit = {},
         conversationSystemPrompt: String? = null,
         conversationContextSummary: String? = null,
+        conversationUsageContextVersion: String? = null,
         conversationModeInjectionIds: Set<Uuid> = emptySet(),
         conversationLorebookIds: Set<Uuid> = emptySet(),
         extraSystemPrompt: String? = null,
@@ -871,6 +874,7 @@ class GenerationHandler(
                 modelId = model.id,
             )
         }
+        val usageContextVersion = conversationUsageContextVersion ?: compressionUsageContextVersion(conversationContextSummary)
         var stopped = false
         requestAssistantResponse(
             provider = providerImpl,
@@ -907,7 +911,7 @@ class GenerationHandler(
                     "cachedTokensReported=${usage.cachedTokensReported}")
                 responseMessages = responseMessages.mapIndexed { index, message ->
                     if (index == responseMessages.lastIndex) {
-                        message.copy(usage = message.usage.merge(usage))
+                        message.withResponseUsage(usage, usageContextVersion)
                     } else {
                         message
                     }

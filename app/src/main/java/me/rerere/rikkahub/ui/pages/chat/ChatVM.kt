@@ -288,22 +288,24 @@ class ChatVM(
         targetTokens: Int,
         keepRecentMessages: Int,
         autoCompress: Boolean,
+        triggerTokens: Int?,
     ): Job {
         return viewModelScope.launch {
             val autoCompressConfig = AutoCompressConfig(
                 enabled = autoCompress,
                 additionalPrompt = additionalPrompt,
                 targetTokens = targetTokens,
-                keepRecentMessages = keepRecentMessages.coerceAtLeast(1),
+                keepRecentMessages = keepRecentMessages,
+                triggerTokens = triggerTokens,
             )
             val assistant = settings.value.getAssistantById(conversation.value.assistantId)
             val conversationScoped = assistant?.allowConversationSystemPrompt == true
             chatService.compressConversation(
-                _conversationId,
-                additionalPrompt,
-                targetTokens,
-                keepRecentMessages,
-                if (conversationScoped) autoCompressConfig else null
+                conversationId = _conversationId,
+                additionalPrompt = additionalPrompt,
+                targetTokens = targetTokens,
+                keepRecentMessages = keepRecentMessages,
+                autoCompressConfig = if (conversationScoped) autoCompressConfig else null
             ).onSuccess {
                 saveAutoCompressConfigInternal(autoCompressConfig)
             }.onFailure {

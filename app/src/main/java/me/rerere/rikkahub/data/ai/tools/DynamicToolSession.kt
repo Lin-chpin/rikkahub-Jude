@@ -9,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -24,6 +25,7 @@ internal class DynamicToolSession(
     private val mcpByRuntimeName = plan.mcpTools.associateBy { it.runtimeTool.name }
     private val mcpByDocumentId = plan.mcpTools.associateBy { it.document.documentId }
     private val residentNames = plan.residentMcpTools.mapTo(mutableSetOf()) { it.runtimeTool.name }
+    private val deferredBuiltInNames = plan.deferredBuiltInTools.mapTo(mutableSetOf()) { it.name }
     private val metaTools = if (plan.isDynamic) createMetaTools() else emptyList()
 
     val activatedTools: List<Tool>
@@ -32,7 +34,7 @@ internal class DynamicToolSession(
         }
 
     fun toolsForStep(messages: List<UIMessage>): List<Tool> {
-        val historicalNames = historicalToolNames(messages)
+        val historicalNames = visibleHistoricalToolNames(messages)
 
         if (!plan.isDynamic) return plan.allTools
 
@@ -46,7 +48,7 @@ internal class DynamicToolSession(
     }
 
     fun dynamicPrompt(messages: List<UIMessage>): String {
-        val historicalNames = historicalToolNames(messages)
+        val historicalNames = visibleHistoricalToolNames(messages)
         val visibleNames = buildSet {
             plan.residentMcpTools.forEach { add(it.runtimeTool.name) }
             synchronized(activatedNames) { addAll(activatedNames) }
@@ -58,18 +60,47 @@ internal class DynamicToolSession(
 
     fun isMcpTool(toolName: String): Boolean = toolName in mcpByRuntimeName
 
+    @Suppress("DEPRECATION")
+    private fun visibleHistoricalToolNames(messages: List<UIMessage>): List<String> {
+        if (deferredBuiltInNames.isEmpty()) return historicalToolNames(messages)
+        // Completed voice history is projected as spoken text; only a pending call in this turn
+        // may restore a deferred built-in schema without an explicit load_tools activation.
+        val turnStart = messages.indexOfLast { message ->
+            message.role == MessageRole.USER && message.parts.none { it is UIMessagePart.ToolResult }
+        }
+        val turnParts = messages.drop(turnStart + 1).flatMap { it.parts }
+        val completedIds = turnParts.filterIsInstance<UIMessagePart.ToolResult>()
+            .mapTo(mutableSetOf()) { it.toolCallId }
+        val pendingNames = turnParts.mapNotNull { part ->
+            when (part) {
+                is UIMessagePart.Tool -> part.toolName.takeIf { !part.isExecuted && part.toolCallId !in completedIds }
+                is UIMessagePart.ToolCall -> part.toolName.takeIf { part.toolCallId !in completedIds }
+                else -> null
+            }
+        }.toSet()
+        return historicalToolNames(messages).filter { it !in deferredBuiltInNames || it in pendingNames }
+    }
+
     private fun createMetaTools(): List<Tool> = buildList {
         add(
             Tool(
                 name = "load_tools",
-                description = "Load one or more deferred MCP tool schemas for this request.",
+                description = if (deferredBuiltInNames.isEmpty()) {
+                    "Load one or more deferred MCP tool schemas for this request."
+                } else {
+                    "Load one or more deferred tool schemas for this request."
+                },
                 parameters = {
                     InputSchema.Obj(
                         properties = buildJsonObject {
                             put("names", buildJsonObject {
                                 put("type", "array")
                                 put("items", buildJsonObject { put("type", "string") })
-                                put("description", "Exact serverId/toolName identifiers from the MCP tool index.")
+                                put("description", if (deferredBuiltInNames.isEmpty()) {
+                                    "Exact serverId/toolName identifiers from the MCP tool index."
+                                } else {
+                                    "Exact serverId/toolName identifiers or built-in tool names from the tool index."
+                                })
                             })
                         },
                         required = listOf("names"),
@@ -83,9 +114,14 @@ internal class DynamicToolSession(
                     listOf(
                         me.rerere.ai.ui.UIMessagePart.Text(
                             if (loaded.isEmpty()) {
-                                "No matching MCP tools were loaded. Use an exact serverId/toolName identifier."
+                                if (deferredBuiltInNames.isEmpty()) {
+                                    "No matching MCP tools were loaded. Use an exact serverId/toolName identifier."
+                                } else {
+                                    "No matching tools were loaded. Use an exact serverId/toolName identifier or built-in tool name."
+                                }
                             } else {
-                                loadedToolsSummary(loaded)
+                                "Available in the next model step: ${loaded.joinToString(", ") { it.name }}" +
+                                    if (loaded.any { it.name in deferredBuiltInNames }) ". Call the loaded tool to continue." else ""
                             },
                         ),
                     )
@@ -190,9 +226,13 @@ internal class DynamicToolSession(
         }
     }
 
-    private fun activateRequested(names: Collection<String>): List<CatalogMcpTool> {
-        val resolved = names.flatMap { resolveName(it, plan.mcpTools) }.distinctBy { it.runtimeTool.name }
-        return activateEntries(resolved)
+    private fun activateRequested(names: Collection<String>): List<Tool> = synchronized(activatedNames) {
+        val resolved = names.flatMap { name ->
+            val builtIn = plan.deferredBuiltInTools.firstOrNull { it.name == name }
+            if (builtIn != null) listOf(builtIn) else resolveName(name, plan.mcpTools).map { it.runtimeTool }
+        }.distinctBy { it.name }
+        resolved.forEach { activatedNames += it.name }
+        resolved.sortedBy { activatedNames.indexOf(it.name) }
     }
 
     private fun activateEntries(

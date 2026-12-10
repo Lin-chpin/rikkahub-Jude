@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,22 +13,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import me.rerere.rikkahub.R
@@ -40,28 +40,37 @@ fun CompressContextDialog(
         additionalPrompt: String,
         targetTokens: Int,
         keepRecentMessages: Int,
-        autoCompress: Boolean
+        autoCompress: Boolean,
+        triggerTokens: Int?,
     ) -> Unit,
-    onConfirm: (additionalPrompt: String, targetTokens: Int, keepRecentMessages: Int, autoCompress: Boolean) -> Job
+    onConfirm: (
+        additionalPrompt: String,
+        targetTokens: Int,
+        keepRecentMessages: Int,
+        autoCompress: Boolean,
+        triggerTokens: Int?,
+    ) -> Job
 ) {
-    var additionalPrompt by remember { mutableStateOf(autoCompressConfig?.additionalPrompt.orEmpty()) }
-    var selectedTokens by remember { mutableIntStateOf(autoCompressConfig?.targetTokens ?: 2000) }
+    val persistedAdditionalPrompt = autoCompressConfig?.additionalPrompt.orEmpty()
+    val persistedTargetTokens = autoCompressConfig?.targetTokens ?: 2000
     var keepRecentMessages by remember {
-        mutableIntStateOf(autoCompressConfig?.keepRecentMessages?.coerceAtLeast(1) ?: 32)
+        mutableStateOf(autoCompressConfig?.keepRecentMessages?.toString().orEmpty())
+    }
+    var triggerTokensK by remember {
+        mutableStateOf(compressionTriggerTokensK(autoCompressConfig?.triggerTokens))
     }
     var autoCompress by remember { mutableStateOf(autoCompressConfig?.enabled ?: false) }
-    val tokenOptions = listOf(500, 1000, 2000, 4000)
-    val keepRecentOptions = listOf(1, 16, 32, 64)
     var currentJob by remember { mutableStateOf<Job?>(null) }
     val isLoading = currentJob?.isActive == true
-    val currentAutoCompressConfig = AutoCompressConfig(
-        enabled = autoCompress,
-        additionalPrompt = additionalPrompt,
-        targetTokens = selectedTokens,
-        keepRecentMessages = keepRecentMessages.coerceAtLeast(1),
+    var submittedForCompression by remember { mutableStateOf<Boolean?>(null) }
+    val validation = validateCompressionForm(
+        autoCompress, triggerTokensK, keepRecentMessages, submittedForCompression == true,
     )
+    val showErrors = submittedForCompression != null
     val showSaveConfigButton = autoCompress ||
-        currentAutoCompressConfig != (autoCompressConfig ?: AutoCompressConfig())
+        autoCompress != (autoCompressConfig?.enabled ?: false) ||
+        triggerTokensK != compressionTriggerTokensK(autoCompressConfig?.triggerTokens) ||
+        keepRecentMessages != autoCompressConfig?.keepRecentMessages?.toString().orEmpty()
 
     // Monitor job completion
     LaunchedEffect(currentJob) {
@@ -83,6 +92,7 @@ fun CompressContextDialog(
         },
         text = {
             Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 if (isLoading) {
@@ -107,7 +117,7 @@ fun CompressContextDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "自动滚动摘要",
+                            text = stringResource(R.string.chat_page_compress_auto),
                             style = MaterialTheme.typography.labelMedium
                         )
                         Switch(
@@ -116,62 +126,42 @@ fun CompressContextDialog(
                         )
                     }
 
-                    // Token size selector
-                    Text(
-                        text = stringResource(R.string.chat_page_compress_target_tokens),
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        tokenOptions.forEachIndexed { index, tokens ->
-                            SegmentedButton(
-                                selected = selectedTokens == tokens,
-                                onClick = { selectedTokens = tokens },
-                                shape = SegmentedButtonDefaults.itemShape(
-                                    index = index,
-                                    count = tokenOptions.size
-                                )
-                            ) {
-                                Text("$tokens")
-                            }
-                        }
-                    }
-
-                    // Keep recent messages selector
-                    Text(
-                        text = stringResource(R.string.chat_page_compress_keep_recent),
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        keepRecentOptions.forEachIndexed { index, count ->
-                            SegmentedButton(
-                                selected = keepRecentMessages == count,
-                                onClick = { keepRecentMessages = count },
-                                shape = SegmentedButtonDefaults.itemShape(
-                                    index = index,
-                                    count = keepRecentOptions.size
-                                )
-                            ) {
-                                Text("$count")
-                            }
-                        }
-                    }
-
-                    // Additional context input
                     OutlinedTextField(
-                        value = additionalPrompt,
-                        onValueChange = { additionalPrompt = it },
-                        label = {
-                            Text(stringResource(R.string.chat_page_compress_additional_prompt))
+                        value = triggerTokensK,
+                        onValueChange = { triggerTokensK = it },
+                        suffix = { Text("k") },
+                        label = { Text(stringResource(R.string.chat_page_compress_trigger_tokens)) },
+                        placeholder = { Text(stringResource(R.string.chat_page_compress_trigger_hint)) },
+                        supportingText = {
+                            Text(stringResource(
+                                if (showErrors && validation.triggerError) R.string.chat_page_compress_trigger_error
+                                else R.string.chat_page_compress_trigger_help
+                            ))
                         },
-                        placeholder = {
-                            Text(stringResource(R.string.chat_page_compress_additional_prompt_hint))
-                        },
+                        isError = showErrors && validation.triggerError,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 4,
+                    )
+
+                    OutlinedTextField(
+                        value = keepRecentMessages,
+                        onValueChange = { keepRecentMessages = it },
+                        label = { Text(stringResource(R.string.chat_page_compress_keep_recent)) },
+                        placeholder = { Text(stringResource(R.string.chat_page_compress_keep_hint)) },
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (showErrors && validation.keepRecentError) R.string.chat_page_compress_keep_error
+                                    else R.string.chat_page_compress_keep_help
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        isError = showErrors && validation.keepRecentError,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
 
                     // Warning text
@@ -198,13 +188,29 @@ fun CompressContextDialog(
                 ) {
                     if (showSaveConfigButton) {
                         TextButton(onClick = {
-                            onSaveConfig(additionalPrompt, selectedTokens, keepRecentMessages, autoCompress)
+                            submittedForCompression = false
+                            val result = validateCompressionForm(autoCompress, triggerTokensK, keepRecentMessages, false)
+                            if (result.isValid) {
+                                // Disabling automation can preserve an existing retention value without requiring a manual run.
+                                onSaveConfig(
+                                    persistedAdditionalPrompt, persistedTargetTokens,
+                                    result.keepRecentMessages ?: autoCompressConfig?.keepRecentMessages ?: 32,
+                                    autoCompress, result.triggerTokens,
+                                )
+                            }
                         }) {
                             Text(stringResource(R.string.chat_page_save))
                         }
                     }
                     TextButton(onClick = {
-                        currentJob = onConfirm(additionalPrompt, selectedTokens, keepRecentMessages, autoCompress)
+                        submittedForCompression = true
+                        val result = validateCompressionForm(autoCompress, triggerTokensK, keepRecentMessages, true)
+                        if (result.isValid) {
+                            currentJob = onConfirm(
+                                persistedAdditionalPrompt, persistedTargetTokens, requireNotNull(result.keepRecentMessages),
+                                autoCompress, result.triggerTokens,
+                            )
+                        }
                     }) {
                         Text(stringResource(R.string.confirm))
                     }

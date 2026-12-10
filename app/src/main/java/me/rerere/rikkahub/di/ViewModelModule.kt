@@ -74,7 +74,7 @@ val viewModelModule = module {
     viewModelOf(::BackupVM)
     viewModelOf(::ImgGenVM)
     viewModelOf(::DeveloperVM)
-    viewModelOf(::PromptVM)
+    viewModel { PromptVM(get()) }
     viewModelOf(::QuickMessagesVM)
     viewModelOf(::SkillsVM)
     viewModelOf(::SkillDetailVM)

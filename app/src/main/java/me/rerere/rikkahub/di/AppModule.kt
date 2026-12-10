@@ -129,6 +129,7 @@ val appModule = module {
             momentRepository = get(),
             anonymousQuestionRepository = get(),
             chatVoiceReplyMaterializer = get(),
+            skillManager = get(),
         )
     }
 

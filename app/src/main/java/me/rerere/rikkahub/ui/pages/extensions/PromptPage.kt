@@ -43,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
@@ -151,28 +152,45 @@ fun PromptPage(vm: PromptVM = koinViewModel()) {
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = CustomColors.topBarColors.containerColor,
     ) { innerPadding ->
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier
-                .padding(innerPadding)
-                .fillMaxSize()
-        ) { page ->
-            when (page) {
-                0 -> ModeInjectionTab(
-                    modeInjections = settings.modeInjections,
-                    folders = settings.modeInjectionFolders,
-                    voiceDirectorPrompt = settings.elevenLabsVoiceDirectorPrompt,
-                    onUpdate = vm::updateModeInjections,
-                    onVoiceDirectorPromptUpdate = {
-                        vm.updateSettings(settings.copy(elevenLabsVoiceDirectorPrompt = it))
-                    },
-                )
+        if (settings.init) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+        } else {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .padding(innerPadding)
+                    .fillMaxSize()
+            ) { page ->
+                when (page) {
+                    0 -> ModeInjectionTab(
+                        modeInjections = settings.modeInjections,
+                        folders = settings.modeInjectionFolders,
+                        voiceDirectorPrompt = settings.elevenLabsVoiceDirectorPrompt,
+                        onUpdate = vm::updateModeInjections,
+                        onUpdateInjections = vm::updateModeInjectionsOnly,
+                        onUpdateFolders = vm::updateModeInjectionFoldersOnly,
+                        onImportModeInjections = vm::appendModeInjections,
+                        onVoiceDirectorPromptUpdate = {
+                            vm.updateSettings(settings.copy(elevenLabsVoiceDirectorPrompt = it))
+                        },
+                    )
 
-                1 -> LorebookTab(
-                    lorebooks = settings.lorebooks,
-                    folders = settings.lorebookFolders,
-                    onUpdate = vm::updateLorebooks,
-                )
+                    1 -> LorebookTab(
+                        lorebooks = settings.lorebooks,
+                        folders = settings.lorebookFolders,
+                        onUpdate = vm::updateLorebooks,
+                        onUpdateLorebooks = vm::updateLorebooksOnly,
+                        onUpdateFolders = vm::updateLorebookFoldersOnly,
+                        onImportLorebooks = vm::appendLorebooks,
+                    )
+                }
             }
         }
     }
@@ -184,6 +202,9 @@ private fun ModeInjectionTab(
     folders: List<ModeInjectionFolder>,
     voiceDirectorPrompt: String,
     onUpdate: (List<PromptInjection.ModeInjection>, List<ModeInjectionFolder>) -> Unit,
+    onUpdateInjections: (List<PromptInjection.ModeInjection>) -> Unit,
+    onUpdateFolders: (List<ModeInjectionFolder>) -> Unit,
+    onImportModeInjections: (List<PromptInjection.ModeInjection>) -> Unit,
     onVoiceDirectorPromptUpdate: (String) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(true) }
@@ -194,6 +215,8 @@ private fun ModeInjectionTab(
     val currentInjections by rememberUpdatedState(orderedInjectionsState.value)
     val currentFolders by rememberUpdatedState(orderedFoldersState.value)
     val currentOnUpdate = rememberUpdatedState(onUpdate)
+    val currentOnUpdateInjections = rememberUpdatedState(onUpdateInjections)
+    val currentOnUpdateFolders = rememberUpdatedState(onUpdateFolders)
     val collapsedFolderIds = remember { mutableStateListOf<String>() }
     var showFolderEditor by remember { mutableStateOf(false) }
     var folderBeingEdited by remember { mutableStateOf<ModeInjectionFolder?>(null) }
@@ -204,17 +227,17 @@ private fun ModeInjectionTab(
     val reorderPendingState = remember(modeInjections, folders) { mutableStateOf(false) }
     val commitReorder by rememberUpdatedState {
         if (reorderPendingState.value) {
-            currentOnUpdate.value(orderedInjectionsState.value, orderedFoldersState.value)
+            currentOnUpdateInjections.value(orderedInjectionsState.value)
             reorderPendingState.value = false
         }
     }
     val updateInjections: (List<PromptInjection.ModeInjection>) -> Unit = { updated ->
         orderedInjectionsState.value = updated
-        currentOnUpdate.value(updated, orderedFoldersState.value)
+        currentOnUpdateInjections.value(updated)
     }
     val updateFolders: (List<ModeInjectionFolder>) -> Unit = { updated ->
         orderedFoldersState.value = updated
-        currentOnUpdate.value(orderedInjectionsState.value, updated)
+        currentOnUpdateFolders.value(updated)
     }
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
         reorderModeInjections(orderedInjectionsState.value, from, to)?.let {
@@ -265,12 +288,13 @@ private fun ModeInjectionTab(
         ModeInjectionSerializer,
         listOf(
             "application/json",
+            "text/plain",
             "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         ),
     ) { result ->
         result.onSuccess { imported ->
-            updateInjections(currentInjections + imported)
+            onImportModeInjections(listOf(imported))
             toaster.show(importSuccessMsg)
         }.onFailure { error ->
             toaster.show(importFailedMsg.format(error.message))
@@ -990,6 +1014,9 @@ private fun LorebookTab(
     lorebooks: List<Lorebook>,
     folders: List<LorebookFolder>,
     onUpdate: (List<Lorebook>, List<LorebookFolder>) -> Unit,
+    onUpdateLorebooks: (List<Lorebook>) -> Unit,
+    onUpdateFolders: (List<LorebookFolder>) -> Unit,
+    onImportLorebooks: (List<Lorebook>) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(true) }
     val lazyListState = rememberLazyListState()
@@ -999,6 +1026,8 @@ private fun LorebookTab(
     val currentLorebooks by rememberUpdatedState(orderedLorebooksState.value)
     val currentFolders by rememberUpdatedState(orderedFoldersState.value)
     val currentOnUpdate = rememberUpdatedState(onUpdate)
+    val currentOnUpdateLorebooks = rememberUpdatedState(onUpdateLorebooks)
+    val currentOnUpdateFolders = rememberUpdatedState(onUpdateFolders)
     val collapsedFolderIds = remember { mutableStateListOf<String>() }
     var showFolderEditor by remember { mutableStateOf(false) }
     var folderBeingEdited by remember { mutableStateOf<LorebookFolder?>(null) }
@@ -1010,17 +1039,17 @@ private fun LorebookTab(
     val commitReorder by rememberUpdatedState {
         if (reorderPendingState.value) {
             // Reordering crosses several rows per gesture; save once when dragging ends.
-            currentOnUpdate.value(orderedLorebooksState.value, orderedFoldersState.value)
+            currentOnUpdateLorebooks.value(orderedLorebooksState.value)
             reorderPendingState.value = false
         }
     }
     val updateBooks: (List<Lorebook>) -> Unit = { updated ->
         orderedLorebooksState.value = updated
-        currentOnUpdate.value(updated, orderedFoldersState.value)
+        currentOnUpdateLorebooks.value(updated)
     }
     val updateFolders: (List<LorebookFolder>) -> Unit = { updated ->
         orderedFoldersState.value = updated
-        currentOnUpdate.value(orderedLorebooksState.value, updated)
+        currentOnUpdateFolders.value(updated)
     }
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
         reorderLorebooks(orderedLorebooksState.value, from.key, to.key)?.let {
@@ -1068,7 +1097,7 @@ private fun LorebookTab(
     val importFailedMsg = stringResource(R.string.export_import_failed)
     val importer = rememberImporter(LorebookSerializer) { result ->
         result.onSuccess { imported ->
-            updateBooks(currentLorebooks + imported)
+            onImportLorebooks(listOf(imported))
             toaster.show(importSuccessMsg)
         }.onFailure { error ->
             toaster.show(importFailedMsg.format(error.message))

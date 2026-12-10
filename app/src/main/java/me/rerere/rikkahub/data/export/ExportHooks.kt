@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
@@ -123,6 +124,12 @@ class ImporterState<T>(
     }
 }
 
+internal fun <T> delegateImporterResultToCurrent(
+    currentOnResult: () -> (Result<T>) -> Unit,
+): (Result<T>) -> Unit = { result ->
+    currentOnResult()(result)
+}
+
 @Composable
 fun <T> rememberImporter(
     serializer: ExportSerializer<T>,
@@ -131,6 +138,7 @@ fun <T> rememberImporter(
 ): ImporterState<T> {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentOnResult by rememberUpdatedState(onResult)
 
     var pendingState by remember { mutableStateOf<ImporterState<T>?>(null) }
 
@@ -147,7 +155,7 @@ fun <T> rememberImporter(
             context = context,
             scope = scope,
             openDocumentLauncher = openDocumentLauncher,
-            onResult = onResult,
+            onResult = delegateImporterResultToCurrent { currentOnResult },
         ).also { pendingState = it }
     }
 

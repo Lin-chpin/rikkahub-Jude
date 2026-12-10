@@ -82,7 +82,8 @@ internal fun FilesPicker(
         additionalPrompt: String,
         targetTokens: Int,
         keepRecentMessages: Int,
-        autoCompress: Boolean
+        autoCompress: Boolean,
+        triggerTokens: Int?,
     ) -> Job,
     onSaveAutoCompressConfig: (AutoCompressConfig) -> Unit,
     onUpdateAssistant: (Assistant) -> Unit,
@@ -236,20 +237,21 @@ internal fun FilesPicker(
                 onShowCompressDialogChange(false)
                 onDismiss()
             },
-            onSaveConfig = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress ->
+            onSaveConfig = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens ->
                 onSaveAutoCompressConfig(
                     AutoCompressConfig(
                         enabled = autoCompress,
                         additionalPrompt = additionalPrompt,
                         targetTokens = targetTokens,
-                        keepRecentMessages = keepRecentMessages.coerceAtLeast(1),
+                        keepRecentMessages = keepRecentMessages,
+                        triggerTokens = triggerTokens,
                     )
                 )
                 onShowCompressDialogChange(false)
                 onDismiss()
             },
-            onConfirm = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress ->
-                onCompressContext(additionalPrompt, targetTokens, keepRecentMessages, autoCompress)
+            onConfirm = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens ->
+                onCompressContext(additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens)
             },
         )
     }

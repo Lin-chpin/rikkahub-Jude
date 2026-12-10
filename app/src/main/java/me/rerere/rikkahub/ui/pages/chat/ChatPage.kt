@@ -607,12 +607,13 @@ private fun ChatPageContent(
                             )
                         )
                     },
-                    onCompressContext = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress ->
+                    onCompressContext = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens ->
                         vm.handleCompressContext(
                             additionalPrompt,
                             targetTokens,
                             keepRecentMessages,
                             autoCompress,
+                            triggerTokens,
                         ).also { job ->
                             scope.launch {
                                 job.join()

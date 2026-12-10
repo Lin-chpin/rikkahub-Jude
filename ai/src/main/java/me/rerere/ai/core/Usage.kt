@@ -10,6 +10,8 @@ data class TokenUsage(
     val cachedTokensReported: Boolean = cachedTokens > 0,
     val totalTokens: Int = 0,
     val promptTokensReported: Boolean = promptTokens > 0,
+    // Opaque local context version, not an API request parameter.
+    val contextVersion: String? = null,
 )
 
 fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
@@ -37,5 +39,6 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
         totalTokens = totalTokens,
         cachedTokens = cachedTokens,
         cachedTokensReported = cachedTokensReported,
+        contextVersion = other.contextVersion ?: this?.contextVersion,
     )
 }

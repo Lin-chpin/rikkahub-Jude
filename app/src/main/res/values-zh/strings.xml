@@ -1340,4 +1340,12 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_photo_stack_all_photos">%1$d 张照片</string>
   <string name="chat_hide_tool_thinking_cards">隐藏工具/思考卡片</string>
   <string name="chat_show_tool_thinking_cards">显示工具/思考卡片</string>
+  <string name="chat_page_compress_auto">自动滚动摘要</string>
+  <string name="chat_page_compress_trigger_tokens">自动触发阈值（k tokens）</string>
+  <string name="chat_page_compress_trigger_hint">如 80（表示 80k）</string>
+  <string name="chat_page_compress_trigger_help">开启自动压缩时必填。1k 为 1000 tokens，当前上下文达到此阈值时自动压缩。</string>
+  <string name="chat_page_compress_trigger_error">请填写有效的正整数 k 阈值，开启自动压缩时不可留空。</string>
+  <string name="chat_page_compress_keep_hint">填写要保留的最近消息条数</string>
+  <string name="chat_page_compress_keep_help">请根据平时消息长短和实际上下文 token 数填写。短消息角色聊天可保留 30–60 条保持连贯，长回复或多工具场景可适当减少。</string>
+  <string name="chat_page_compress_keep_error">请填写要保留的最近消息条数，必须为大于 0 的整数。</string>
 </resources>

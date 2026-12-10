@@ -153,7 +153,8 @@ fun ChatInput(
         additionalPrompt: String,
         targetTokens: Int,
         keepRecentMessages: Int,
-        autoCompress: Boolean
+        autoCompress: Boolean,
+        triggerTokens: Int?,
     ) -> Job,
     onSaveAutoCompressConfig: (AutoCompressConfig) -> Unit,
     onCancelClick: () -> Unit,

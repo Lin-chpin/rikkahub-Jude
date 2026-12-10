@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.ai.mcp.mcpToolName
 import me.rerere.rikkahub.data.datastore.McpToolLoadingPolicy
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 
 internal enum class ToolCatalogTier {
     FULL_SCHEMA,
@@ -30,6 +31,7 @@ internal data class ToolCatalogPlan(
     val mcpTools: List<CatalogMcpTool>,
     val residentMcpTools: List<CatalogMcpTool>,
     val deferredMcpTools: List<CatalogMcpTool>,
+    val deferredBuiltInTools: List<Tool>,
     val toolByName: Map<String, Tool>,
 ) {
     val isDynamic: Boolean get() = tier != ToolCatalogTier.FULL_SCHEMA
@@ -45,12 +47,18 @@ class ToolCatalog {
     ): ToolCatalogPlan {
         val mcpTools = createMcpTools(settings, assistant, allTools)
         val mcpRuntimeNames = mcpTools.mapTo(mutableSetOf()) { it.runtimeTool.name }
-        val baseTools = allTools.filter { it.name !in mcpRuntimeNames }
+        val deferredBuiltInTools = allTools.filter {
+            settings.mcpToolLoadingPolicy == McpToolLoadingPolicy.ALWAYS_ON_DEMAND &&
+                it.name == CHAT_VOICE_REPLY_TOOL_NAME
+        }
+        val deferredBuiltInNames = deferredBuiltInTools.mapTo(mutableSetOf()) { it.name }
+        val baseTools = allTools.filter { it.name !in mcpRuntimeNames && it.name !in deferredBuiltInNames }
         val tier = tierFor(
             totalToolCount = totalToolCount,
             mcpToolCount = mcpTools.size,
             policy = settings.mcpToolLoadingPolicy,
             semanticSearchEnabled = settings.mcpToolSemanticConfig.enabled,
+            hasDeferredBuiltInTools = deferredBuiltInTools.isNotEmpty(),
         )
 
         val frequent = mcpTools.asSequence()
@@ -84,6 +92,7 @@ class ToolCatalog {
             mcpTools = mcpTools,
             residentMcpTools = resident,
             deferredMcpTools = deferred,
+            deferredBuiltInTools = deferredBuiltInTools,
             toolByName = allTools.associateBy { it.name },
         )
     }
@@ -160,6 +169,10 @@ class ToolCatalog {
             }
         }
 
+        plan.deferredBuiltInTools.filterNot { it.name in visibleMcpToolNames }.forEach { tool ->
+            appendLine("- ${tool.name}: Send a spoken voice message reply to the user (call load_tools with [\"${tool.name}\"] first to load its schema and voice performance instructions before sending a voice reply).")
+        }
+
         val visibleServerIds = plan.mcpTools.asSequence()
             .filter { it.runtimeTool.name in visibleMcpToolNames }
             .map { it.document.serverId }
@@ -184,8 +197,11 @@ class ToolCatalog {
             mcpToolCount: Int,
             policy: McpToolLoadingPolicy,
             semanticSearchEnabled: Boolean = false,
+            hasDeferredBuiltInTools: Boolean = false,
         ): ToolCatalogTier {
-            if (mcpToolCount <= 0 || policy == McpToolLoadingPolicy.ALWAYS_FULL) {
+            if (policy == McpToolLoadingPolicy.ALWAYS_FULL ||
+                (mcpToolCount <= 0 && !hasDeferredBuiltInTools)
+            ) {
                 return ToolCatalogTier.FULL_SCHEMA
             }
             return when (policy) {

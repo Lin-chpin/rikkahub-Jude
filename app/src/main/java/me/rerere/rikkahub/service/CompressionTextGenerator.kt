@@ -28,20 +28,22 @@ internal class CompressionTextGenerator(
 
     suspend fun generate(
         content: String,
-        targetTokens: Int,
+        targetTokens: Int?,
         additionalContext: String,
+        requiredInstructions: String = "",
     ): String? {
         val prompt = renderCompressionPrompt(
             settings = settings,
             content = content,
             targetTokens = targetTokens,
             additionalContext = additionalContext,
+            requiredInstructions = requiredInstructions,
         )
         return providerHandler.generateText(
             providerSetting = compressionProvider,
             messages = listOf(UIMessage.user(prompt)),
-            params = TextGenerationParams(model = compressionModel),
-        ).choices.firstOrNull()?.message?.toText()?.trim()
+            params = TextGenerationParams(model = compressionModel, maxTokens = null),
+        ).choices.firstOrNull()?.message?.toText()?.let(::cleanCompressionSummary)
             ?.takeIf { it.isNotBlank() }
     }
 }
@@ -49,15 +51,29 @@ internal class CompressionTextGenerator(
 internal fun renderCompressionPrompt(
     settings: Settings,
     content: String,
-    targetTokens: Int,
+    targetTokens: Int?,
     additionalContext: String,
     locale: String = Locale.getDefault().displayName,
-): String = settings.compressPrompt.applyPlaceholders(
-    "content" to content,
-    "target_tokens" to targetTokens.toString(),
-    "additional_context" to additionalContext,
-    "locale" to locale,
-)
+    requiredInstructions: String = "",
+): String {
+    val rendered = settings.compressPrompt.applyPlaceholders(
+        "content" to content,
+        "target_tokens" to (targetTokens?.toString() ?: "a compact length appropriate to the important information"),
+        "additional_context" to additionalContext,
+        "locale" to locale,
+    )
+    return buildString {
+        append(rendered)
+        if (requiredInstructions.isNotBlank()) append("\n\n$requiredInstructions")
+        if (targetTokens != null && "{target_tokens}" !in settings.compressPrompt) {
+            append("\n\nSummary budget: approximately $targetTokens tokens; use complete sentences.")
+        }
+    }
+}
+
+internal fun cleanCompressionSummary(text: String): String = text
+    .replace(Regex("<think\\b[^>]*>.*?(?:</think\\s*>|$)", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
+    .trim()
 
 internal fun ProviderSetting.withCompressionApiOverride(
     config: CompressOpenAIConfig,

@@ -9,6 +9,15 @@ import org.junit.Test
 
 class TokenUsageCacheReportingTest {
     @Test
+    fun `local context version is compatible with older usage and survives partial chunks`() {
+        val legacy = Json.decodeFromString<TokenUsage>("""{"promptTokens":1000}""")
+        assertEquals(null, legacy.contextVersion)
+        val first = legacy.copy(contextVersion = "summary-a")
+        assertEquals("summary-a", first.merge(TokenUsage(completionTokens = 50)).contextVersion)
+        assertEquals("summary-b", first.merge(TokenUsage(promptTokens = 20, contextVersion = "summary-b")).contextVersion)
+    }
+
+    @Test
     fun `older usage infers a reported cache count only when it is positive`() {
         val oldPositive = Json.decodeFromString<TokenUsage>("""{"cachedTokens":17}""")
         val oldZero = Json.decodeFromString<TokenUsage>("""{"cachedTokens":0}""")

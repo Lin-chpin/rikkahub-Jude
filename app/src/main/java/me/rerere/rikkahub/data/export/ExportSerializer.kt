@@ -100,11 +100,28 @@ object ModeInjectionSerializer : ExportSerializer<PromptInjection.ModeInjection>
             if (documentType != null) {
                 importDocument(context, uri, fileName, documentType)
             } else {
-                val json = readUri(context, uri)
-                tryImportNative(json)
-                    ?: throw IllegalArgumentException("Unsupported format")
+                importTextContent(readUri(context, uri), fileName, mimeType)
             }
         }
+    }
+
+    internal fun importTextContent(
+        text: String,
+        fileName: String,
+        mimeType: String?,
+    ): PromptInjection.ModeInjection {
+        val content = text.removePrefix("\uFEFF")
+        val extension = fileName.substringAfterLast('.', "").lowercase()
+        // File providers may label native JSON exports as text/plain, so native decoding takes precedence.
+        tryImportNative(content)?.let { return it }
+        require(extension != "json" && (extension == "txt" || mimeType?.startsWith("text/plain") == true)) {
+            "Unsupported format"
+        }
+        require(content.isNotBlank()) { "Document contains no text" }
+        return PromptInjection.ModeInjection(
+            name = fileName.substringBeforeLast('.', fileName).ifBlank { "Mode Injection" },
+            content = content,
+        )
     }
 
     private fun importDocument(

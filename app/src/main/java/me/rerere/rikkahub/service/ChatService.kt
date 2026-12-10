@@ -16,8 +16,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
@@ -40,8 +38,7 @@ import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
@@ -68,6 +65,7 @@ import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.data.ai.GenerationChunk
+import me.rerere.rikkahub.data.ai.compressionUsageContextVersion
 import me.rerere.rikkahub.data.ai.GenerationHandler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
@@ -88,6 +86,7 @@ import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
 import me.rerere.rikkahub.local.LocalBuildIntegration
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.files.copyWithForkedFiles
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Assistant
@@ -147,8 +146,6 @@ import me.rerere.tts.provider.isElevenLabsV4Family
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatService"
-private const val MIN_COMPRESSION_CHUNK_TOKENS = 8000
-private const val COMPRESSION_CHUNK_TOKENS_PER_TARGET_TOKEN = 8
 private const val VOICE_CALL_SYSTEM_PROMPT_COMMON = """
 你正在语音通话模式中回复用户。
 不要再次发起、邀请、请求或切换到另一通语音通话，也不要调用 request_voice_call、generate_image 或 text_to_speech 工具。
@@ -233,6 +230,7 @@ class ChatService(
     private val momentRepository: MomentRepository,
     private val anonymousQuestionRepository: AnonymousQuestionRepository,
     private val chatVoiceReplyMaterializer: ChatVoiceReplyMaterializer,
+    private val skillManager: SkillManager,
 ) {
     // 统一会话管理
     private val sessions = ConcurrentHashMap<Uuid, ConversationSession>()
@@ -1210,6 +1208,9 @@ class ChatService(
                 voiceCallTiming = turnTiming,
                 conversationSystemPrompt = conversation.customSystemPrompt,
                 conversationContextSummary = conversation.compressedSummary,
+                conversationUsageContextVersion = compressionUsageContextVersion(
+                    conversation.compressedSummary, conversation.activeCompressedMessageNodeIds,
+                ),
                 conversationModeInjectionIds = conversation.modeInjectionIds,
                 conversationLorebookIds = conversation.lorebookIds,
                 runtimeStateSystemPrompt = runtimeStateSystemPrompt,
@@ -1840,93 +1841,39 @@ class ChatService(
             )
         }
 
-        suspend fun generateCompressedSummary(contentToCompress: String, extraContext: String): String {
-            return textGenerator.generate(
-                content = contentToCompress,
-                targetTokens = targetTokens,
-                additionalContext = extraContext,
-            )
-                ?: throw IllegalStateException("Failed to generate compressed summary")
-        }
-
-        suspend fun mergeSummaries(summaries: List<String>, extraContext: String): String {
-            val nonBlankSummaries = summaries.map { it.trim() }.filter { it.isNotBlank() }
-            if (nonBlankSummaries.size <= 1) return nonBlankSummaries.singleOrNull().orEmpty()
-
-            val mergedSummaries = splitTextsForCompression(nonBlankSummaries, targetTokens)
-                .map { chunk ->
-                    val contentToMerge = chunk.mapIndexed { index, summary ->
-                        "Partial summary ${index + 1}:\n$summary"
-                    }.joinToString("\n\n")
-                    generateCompressedSummary(
-                        contentToCompress = contentToMerge,
-                        extraContext = extraContext
-                    )
-                }
-
-            return if (mergedSummaries.size == nonBlankSummaries.size) {
-                mergedSummaries.joinToString("\n\n")
-            } else {
-                mergeSummaries(mergedSummaries, extraContext)
-            }
-        }
-
-        suspend fun compressMessages(messages: List<UIMessage>): String {
-            val contentToCompress = messages.joinToString("\n\n") { it.summaryAsText() }
-            val extraContext = buildString {
-                append("Summarize only the new messages below.")
-                if (additionalPrompt.isNotBlank()) {
-                    appendLine()
-                    append("Additional instructions from user: $additionalPrompt")
-                }
-            }
-            return generateCompressedSummary(contentToCompress, extraContext)
-        }
-
-        // 压缩请求体大、耗时长，限制并发，避免网关同时掐断多个连接。
-        val compressionSemaphore = Semaphore(2)
-        val compressedSummaries = coroutineScope {
-            splitMessagesForCompression(messagesToCompress, targetTokens)
-                .map { chunk -> async { compressionSemaphore.withPermit { compressMessages(chunk) } } }
-                .awaitAll()
-        }
-
-        val compressedSummary = mergeSummaries(
-            summaries = compressedSummaries,
-            extraContext = buildString {
-                append("Merge these partial summaries into one coherent current conversation summary. ")
-                append("Remove duplicate headings and duplicate facts, preserve important decisions, ")
-                append("user preferences, constraints, open tasks, and current state.")
-                if (additionalPrompt.isNotBlank()) {
-                    appendLine()
-                    append("Additional instructions from user: $additionalPrompt")
-                }
-            }
+        val summaryRange = compressionBase.messageNodes
+            .filter { it.id in expectedCompressedNodeIds }
+            .map { it.currentMessage.createdAt.date }
+            .let { dates -> if (dates.isEmpty()) "unknown" else "${dates.min()} to ${dates.max()}" }
+        val compressionToday = kotlin.time.Clock.System.now()
+            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()).date
+        val compressionAssistant = settings.getAssistantById(compressionBase.assistantId) ?: settings.getCurrentAssistant()
+        val knownContext = compressionKnownContext(
+            settings, compressionAssistant, compressionBase,
+            if (compressionAssistant.enableMemory) memoryRepository.getMemories(MemoryScope.assistant(compressionAssistant.id)) else emptyList(),
+            if (compressionAssistant.enabledSkills.isNotEmpty()) skillManager.listSkills() else emptyList(),
+            (compressionAssistant.chatModelId ?: settings.chatModelId)?.let(settings::findModelById)?.modelId,
         )
-        val previousSummary = expectedSummary?.takeIf { it.isNotBlank() }
-        val summaryForPrompt = if (previousSummary == null) {
-            compressedSummary.ifBlank { null }
-        } else {
-            val rollingSummaryInput = buildString {
-                appendLine("Existing rolling summary:")
-                appendLine(previousSummary)
-                appendLine()
-                appendLine("New summary to merge:")
-                appendLine(compressedSummary)
-            }
-            generateCompressedSummary(
-                contentToCompress = rollingSummaryInput,
-                extraContext = buildString {
-                    append("Merge the existing rolling summary and the new summary into one current conversation summary. ")
-                    append("Remove duplicate facts, preserve important decisions, user preferences, constraints, open tasks, and current state. ")
-                    append("Mark superseded or corrected information as outdated only when it matters.")
-                    if (additionalPrompt.isNotBlank()) {
-                        appendLine()
-                        append("Additional instructions from user: $additionalPrompt")
-                    }
-                }
-            ).ifBlank { null }
-        }
+        val compressionResult = ConversationCompressionWorkflow(
+            estimateInput = { request ->
+                estimateCompressionTokens(renderCompressionPrompt(settings, request.content, request.targetTokens,
+                    request.additionalContext, requiredInstructions = request.requiredInstructions))
+            },
+            generate = { request -> textGenerator.generate(request.content, request.targetTokens,
+                request.additionalContext, request.requiredInstructions) },
+        ).compress(
+            messageTexts = renderConversationCompressionMessages(messagesToCompress, compressionToday),
+            previousSummary = expectedSummary,
+            previousSummaryRange = summaryRange,
+            targetTokens = targetTokens,
+            additionalInstructions = "",
+            knownContext = knownContext,
+        )
+        val summaryForPrompt = compressionResult.summary
+        compressionDiagnostics.record(
+            conversationId, "compress.generated", compressionBase,
+            details = compressionResult.diagnosticDetails(),
+        )
         val selectedNodeIds = nodesToCompress.mapTo(mutableSetOf()) { it.id }
         val coveredNodeIds = expectedCompressedNodeIds + selectedNodeIds
         val voiceCallRecordNodeIdsToCompress =
@@ -1951,6 +1898,7 @@ class ChatService(
             conversationId = conversationId,
             stage = "compress.saved",
             conversation = getConversationFlow(conversationId).value,
+            details = compressionResult.diagnosticDetails(),
         )
     }
 
@@ -1965,17 +1913,8 @@ class ChatService(
         } else {
             assistant.autoCompressConfig
         } ?: return
-        val needsSummaryRecovery = conversation.compressedSummary.isNullOrBlank() &&
-            conversation.activeCompressedMessageNodeIds.isNotEmpty()
-        if (!config.enabled && !needsSummaryRecovery) return
-
-        val triggerMessageCount = assistant.contextMessageSize
-        if (!needsSummaryRecovery && triggerMessageCount <= 0) return
-
-        val keepRecentMessages = config.keepRecentMessages.coerceAtLeast(1)
-        if (!needsSummaryRecovery &&
-            conversation.visibleMessageNodes.size < keepRecentMessages + triggerMessageCount
-        ) return
+        val plan = autoCompressionPlan(conversation, config) ?: return
+        val keepRecentMessages = plan.keepRecentMessages
 
         compressConversation(
             conversationId = conversationId,
@@ -1987,7 +1926,7 @@ class ChatService(
             } else {
                 null
             },
-            compressVisibleNodes = config.enabled,
+            compressVisibleNodes = plan.compressVisibleNodes,
         ).onFailure {
             // 自动压缩是后台优化：失败时只记录日志、跳过本次压缩，不弹错误卡片打断聊天。
             Logging.log(TAG, "autoCompressConversationIfNeeded: ${it.safeFailureDiagnostic()}")
@@ -2785,10 +2724,8 @@ internal fun splitTextsForCompression(
 )
 
 internal fun compressionChunkTokenBudget(targetTokens: Int): Int {
-    return maxOf(
-        MIN_COMPRESSION_CHUNK_TOKENS,
-        targetTokens.coerceAtLeast(1) * COMPRESSION_CHUNK_TOKENS_PER_TARGET_TOKEN,
-    )
+    // Only voice-call summaries still use this helper; chat compression has its own window fallback.
+    return maxOf(8000, targetTokens.coerceAtLeast(1) * 8)
 }
 
 internal fun effectiveCompressionKeepRecentMessages(keepRecentMessages: Int): Int {
