@@ -16,7 +16,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import kotlin.uuid.Uuid
 
-/** Adapter that exposes autonomous wake planning to normal chat conversations. */
+/** Shared tool for managing wake plans; the master switch controls execution, not tool availability. */
 class HeartbeatScheduleTool(
     private val context: Context,
     private val assistantId: Uuid?,
@@ -24,7 +24,7 @@ class HeartbeatScheduleTool(
     val tool: Tool = Tool(
         name = NAME,
         description = """
-            Control when the private heartbeat wakes up. This tool is available in normal chat only.
+            Control when the private heartbeat wakes up. The same scheduling tool is available in chat and live heartbeat requests.
             Use action=set to replace the current plan, action=status to inspect it, or action=cancel to clear it.
             Set trigger_type=once for a one-time plan. For mode=at provide an ISO timestamp in at. For
             mode=interval provide interval_minutes; count creates that many one-time future wakes. For

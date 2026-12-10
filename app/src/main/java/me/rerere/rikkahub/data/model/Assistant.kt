@@ -28,8 +28,10 @@ data class Assistant(
     val contextMessageLimitEnabled: Boolean = contextMessageSize > 0,
     val streamOutput: Boolean = true,
     val enableMemory: Boolean = false,
-    val useGlobalMemory: Boolean = false, // 使用全局共享记忆而非助手隔离记忆
-    val useConversationMemory: Boolean = false, // 使用当前会话独立记忆，避免同一助手的不同窗口互相读取
+    val enableEmergentMemory: Boolean = false,
+    // Retained for older serialized assistants; request paths no longer use these legacy switches.
+    val useGlobalMemory: Boolean = false,
+    val useConversationMemory: Boolean = false,
     val enableRecentChatsReference: Boolean = false,
     val messageTemplate: String = "{{ message }}",
     val presetMessages: List<UIMessage> = emptyList(),
@@ -244,6 +246,7 @@ data class Lorebook(
     val entries: List<PromptInjection.RegexInjection> = emptyList(),
     val responseRegexes: List<AssistantRegex> = emptyList(),
     val folderId: Uuid? = null,
+    val emergentMemoryOwnerKey: String? = null,
 )
 
 @Serializable

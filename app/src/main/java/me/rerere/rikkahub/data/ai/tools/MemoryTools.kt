@@ -32,6 +32,7 @@ fun buildMemoryTools(
             - Existing relevant record: `edit` + `id` + `content`
             - Outdated/irrelevant record: `delete` + `id`
             Memories will automatically appear in the <memories> tag in later conversations.
+            If emergent_memory is enabled, keep only always-present core information here (names, lasting preferences, relationships and boundaries). Store specific events, people, places and agreements with emergent_memory instead; do not duplicate them.
             Do not store sensitive information (e.g., ethnicity, religion, sexual orientation, political views, sex life, criminal records).
             You may store: preferred name, preferences, plans, work-related notes, chat style preferences, first chat time, etc.
             Do not show memory content directly in the conversation unless the user explicitly asks.

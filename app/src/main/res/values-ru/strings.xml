@@ -102,9 +102,9 @@
   <string name="assistant_page_max_tokens_limit">Ограничение: %d токенов</string>
   <string name="assistant_page_max_tokens_no_limit">Без ограничений</string>
   <string name="assistant_page_max_tokens_no_token_limit">Без ограничения токенов</string>
-  <string name="assistant_page_memory">Память</string>
+  <string name="assistant_page_memory">Долговременная память</string>
   <string name="assistant_page_memory_count">Память: %d</string>
-  <string name="assistant_page_memory_desc">Когда память включена, модель будет стараться активно записывать вашу информацию во время разговоров и использовать её в последующих беседах. Для работы этой функции модель должна поддерживать вызовы инструментов</string>
+  <string name="assistant_page_memory_desc">Всегда включается в контекст беседы: обращения, предпочтения и постоянные сведения</string>
   <string name="assistant_page_message_template">Шаблон содержимого сообщения</string>
   <string name="assistant_page_message_template_desc">Управляет форматом содержимого сообщений чата перед отправкой в LLM, обычно изменять не требуется</string>
   <string name="assistant_page_message_template_missing_message">Шаблон не содержит {{ message }}, сообщения пользователя не будут отправлены</string>
@@ -1090,5 +1090,7 @@
   <string name="chat_photo_stack_all_photos">Фото: %1$d</string>
   <string name="chat_hide_tool_thinking_cards">Скрыть карточки инструментов и рассуждений</string>
   <string name="chat_show_tool_thinking_cards">Показать карточки инструментов и рассуждений</string>
+  <string name="assistant_page_emergent_memory">Всплывающие воспоминания</string>
+  <string name="assistant_page_emergent_memory_desc">ИИ записывает события в книгу мира и вспоминает их при появлении связанных ключевых слов</string>
 </resources>
 

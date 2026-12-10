@@ -184,64 +184,16 @@ private fun AssistantMemoryContent(
                 }
             )
             item(
-                headlineContent = { Text(stringResource(R.string.assistant_page_global_memory)) },
+                headlineContent = { Text(stringResource(R.string.assistant_page_emergent_memory)) },
                 supportingContent = {
-                    Text(
-                        text = stringResource(R.string.assistant_page_global_memory_desc),
-                    )
+                    Text(stringResource(R.string.assistant_page_emergent_memory_desc))
                 },
                 trailingContent = {
                     Switch(
-                        checked = assistant.useGlobalMemory,
+                        checked = assistant.enableEmergentMemory,
                         onCheckedChange = {
-                        onUpdateAssistant(
-                            assistant.copy(
-                                    useGlobalMemory = it,
-                                    useConversationMemory = false,
-                                )
-                            )
+                            onUpdateAssistant(assistant.copy(enableEmergentMemory = it))
                         },
-                        enabled = assistant.enableMemory
-                    )
-                }
-            )
-            item(
-                headlineContent = { Text(stringResource(R.string.assistant_page_conversation_memory)) },
-                supportingContent = {
-                    Text(stringResource(R.string.assistant_page_conversation_memory_desc))
-                },
-                trailingContent = {
-                    Switch(
-                        checked = assistant.useConversationMemory,
-                        onCheckedChange = {
-                            onUpdateAssistant(
-                                assistant.copy(
-                                    useConversationMemory = it,
-                                    useGlobalMemory = false,
-                                )
-                            )
-                        },
-                        enabled = assistant.enableMemory
-                    )
-                }
-            )
-            item(
-                headlineContent = { Text(stringResource(R.string.assistant_page_recent_chats)) },
-                supportingContent = {
-                    Text(
-                        text = stringResource(R.string.assistant_page_recent_chats_desc),
-                    )
-                },
-                trailingContent = {
-                    Switch(
-                        checked = assistant.enableRecentChatsReference,
-                        onCheckedChange = {
-                            onUpdateAssistant(
-                                assistant.copy(
-                                    enableRecentChatsReference = it
-                                )
-                            )
-                        }
                     )
                 }
             )

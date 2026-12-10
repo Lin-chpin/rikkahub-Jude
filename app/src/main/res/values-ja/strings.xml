@@ -102,9 +102,9 @@
   <string name="assistant_page_max_tokens_limit">制限：%d トークン</string>
   <string name="assistant_page_max_tokens_no_limit">制限なし</string>
   <string name="assistant_page_max_tokens_no_token_limit">トークン制限なし</string>
-  <string name="assistant_page_memory">記憶</string>
+  <string name="assistant_page_memory">長期記憶</string>
   <string name="assistant_page_memory_count">記憶: %d</string>
-  <string name="assistant_page_memory_desc">記憶を有効にすると、モデルは会話中にあなたの情報を積極的に記録し、後続の会話で使用しようとします。この機能が正常に動作するには、モデルがツール呼び出しをサポートしている必要があります</string>
+  <string name="assistant_page_memory_desc">呼び名、好み、長期的な設定を記憶し、常に会話の文脈に含めます</string>
   <string name="assistant_page_message_template">チャットコンテンツテンプレート</string>
   <string name="assistant_page_message_template_desc">チャットメッセージがLLMに送信される前のコンテンツ形式を制御します。通常は変更する必要がありません</string>
   <string name="assistant_page_message_template_missing_message">テンプレートに{{ message }}が含まれていないため、ユーザーのメッセージは送信されません</string>
@@ -1090,5 +1090,7 @@ mDNSアドレス: .localホスト名を使用し、IPを知らなくても同じ
   <string name="chat_photo_stack_all_photos">写真 %1$d 枚</string>
   <string name="chat_hide_tool_thinking_cards">ツール/思考カードを非表示</string>
   <string name="chat_show_tool_thinking_cards">ツール/思考カードを表示</string>
+  <string name="assistant_page_emergent_memory">想起される記憶</string>
+  <string name="assistant_page_emergent_memory_desc">AI が具体的な出来事を世界書に記録し、関連するキーワードで思い出します</string>
 </resources>
 

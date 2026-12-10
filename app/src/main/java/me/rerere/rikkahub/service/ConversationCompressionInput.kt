@@ -13,11 +13,13 @@ import kotlin.time.Clock
 internal fun renderConversationCompressionInput(
     messages: List<UIMessage>,
     today: LocalDate = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date,
-): String = renderConversationCompressionMessages(messages, today).joinToString("\n\n")
+    speakers: CompressionSpeakers? = null,
+): String = renderConversationCompressionMessages(messages, today, speakers).joinToString("\n\n")
 
 internal fun renderConversationCompressionMessages(
     messages: List<UIMessage>,
     today: LocalDate,
+    speakers: CompressionSpeakers? = null,
 ): List<String> = buildList {
     val systemReceipts = mutableSetOf<String>()
     for (message in messages) {
@@ -32,7 +34,12 @@ internal fun renderConversationCompressionMessages(
             in 2..Int.MAX_VALUE -> "${days}天前"
             else -> "${-days}天后"
         }
-        add("[$label $date]\n[${message.role.name}]: $body")
+        val speaker = when (message.role) {
+            MessageRole.USER -> speakers?.userName
+            MessageRole.ASSISTANT -> speakers?.assistantName
+            else -> null
+        } ?: message.role.name
+        add("[$label $date]\n[$speaker]: $body")
     }
 }
 

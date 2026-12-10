@@ -6,6 +6,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isTriggered
+import me.rerere.rikkahub.data.ai.transformers.resolveEffectiveLorebookIds
 
 // This exclusion reference is request-only; it must never rewrite the normal chat prefix or saved summary.
 internal fun compressionKnownContext(
@@ -19,7 +20,13 @@ internal fun compressionKnownContext(
     val systemPrompt = conversation.customSystemPrompt
         ?.takeIf { assistant.allowConversationSystemPrompt && it.isNotBlank() } ?: assistant.systemPrompt
     val modeIds = if (assistant.allowConversationPromptInjection) conversation.modeInjectionIds else assistant.modeInjectionIds
-    val lorebookIds = if (assistant.allowConversationPromptInjection) conversation.lorebookIds else assistant.lorebookIds
+    val lorebookIds = resolveEffectiveLorebookIds(
+        assistant = assistant,
+        lorebooks = settings.lorebooks,
+        conversationId = conversation.id,
+        conversationLorebookIds = conversation.lorebookIds,
+        hasActiveConversationSystemPrompt = assistant.allowConversationSystemPrompt && !conversation.customSystemPrompt.isNullOrBlank(),
+    )
     val residentEntries = settings.lorebooks.filter { it.enabled && it.id in lorebookIds }
         .flatMap { it.entries }.filter { it.constantActive && it.isTriggered("", chatModelId) }
     val reference = buildString {

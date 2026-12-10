@@ -122,9 +122,9 @@
   <string name="assistant_page_max_tokens_limit">限制：%d 個Token</string>
   <string name="assistant_page_max_tokens_no_limit">無限制</string>
   <string name="assistant_page_max_tokens_no_token_limit">無Token限制</string>
-  <string name="assistant_page_memory">記憶</string>
+  <string name="assistant_page_memory">長期記憶</string>
   <string name="assistant_page_memory_count">記憶: %d</string>
-  <string name="assistant_page_memory_desc">啟用記憶後，模型在與你對話時嘗試主動記錄你的資訊，並在後續其他對話中使用，此功能需要模型支援工具調用才能正常工作</string>
+  <string name="assistant_page_memory_desc">常駐對話上下文，用於記住稱呼、偏好與長期設定</string>
   <string name="assistant_page_message_template">聊天內容模板</string>
   <string name="assistant_page_message_template_desc">控制聊天訊息在發送給LLM之前的內容格式，通常不需要修改</string>
   <string name="assistant_page_message_template_missing_message">範本未包含 {{ message }}，使用者訊息將不會被傳送</string>
@@ -1195,5 +1195,7 @@
   <string name="chat_photo_stack_all_photos">%1$d 張相片</string>
   <string name="chat_hide_tool_thinking_cards">隱藏工具/思考卡片</string>
   <string name="chat_show_tool_thinking_cards">顯示工具/思考卡片</string>
+  <string name="assistant_page_emergent_memory">浮現記憶</string>
+  <string name="assistant_page_emergent_memory_desc">AI 將具體事件寫入世界書，聊到相關關鍵詞時自動浮現</string>
 </resources>
 

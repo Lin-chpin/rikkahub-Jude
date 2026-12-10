@@ -15,7 +15,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -27,12 +26,11 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationHandler
-import me.rerere.rikkahub.data.ai.mcp.McpManager
-import me.rerere.rikkahub.data.ai.mcp.buildMcpTools
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
-import me.rerere.rikkahub.data.ai.tools.LocalTools
+import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.buildAssistantMemoryTools
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.ai.tools.REQUEST_VOICE_CALL_TOOL_NAME
-import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
@@ -54,8 +52,6 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
 import me.rerere.rikkahub.data.voice.chatVoiceReply
-import me.rerere.rikkahub.data.model.momentScopeId
-import me.rerere.rikkahub.service.MomentsPostTarget
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.VoiceCallInviteDeadlines
 import me.rerere.rikkahub.service.HEARTBEAT_VOICE_CALL_METADATA
@@ -75,8 +71,7 @@ class HeartbeatGenerationWorkflow(
     private val generationHandler: GenerationHandler by inject()
     private val voiceReplyMaterializer: ChatVoiceReplyMaterializer by inject()
     private val templateTransformer: TemplateTransformer by inject()
-    private val localTools: LocalTools by inject()
-    private val mcpManager: McpManager by inject()
+    private val chatToolFactory: ChatToolFactory by inject()
     private val chatService: ChatService by inject()
     private val json: Json by inject()
     private val deliveryGuard by lazy { HeartbeatDeliveryGuard(context, chatService, conversationRepository) }
@@ -188,15 +183,14 @@ class HeartbeatGenerationWorkflow(
         var modelCompleted = false
         try {
             val sentinelTool = sentinelRun?.tool()
-            val momentsPostTarget = MomentsPostTarget(
-                scopeId = assistant.id,
-                conversationId = conversationId.takeIf {
-                    storedConversation == null || storedConversation.momentScopeId(assistant) == assistant.id
-                },
-                assistantName = assistant.name,
+            val toolConversation = storedConversation ?: Conversation(
+                id = conversationId, assistantId = assistant.id, messageNodes = emptyList(),
             )
-            val allAvailableTools = buildAvailableTools(
-                settings, assistant, conversationId, effectiveConfig.sentinel.enabled, momentsPostTarget,
+            val allAvailableTools = buildAssistantMemoryTools(json, assistant, memoryRepository) + chatToolFactory.createConversationTools(
+                settings = settings, assistant = assistant, model = model, conversation = toolConversation,
+                onBindConversationLorebook = { bookId ->
+                    chatService.bindEmergentMemoryLorebook(toolConversation, assistant, bookId)
+                },
             ) +
                 listOfNotNull(sentinelTool)
             val invitation = VoiceCallInviteDeadlines.latest(context, conversationId.toString())
@@ -207,24 +201,16 @@ class HeartbeatGenerationWorkflow(
                     }.orEmpty(),
             )
             val requestMessages = history + prompt
-            val filteredTools = HeartbeatToolPolicy(effectiveConfig).filter(allAvailableTools, mode).map { tool ->
-                // Approval is resumed by the call UI after the pending invocation has been stored.
-                if (isLiveRun && tool.name == REQUEST_VOICE_CALL_TOOL_NAME && settings.getSelectedTTSProvider() != null) {
-                    tool.copy(needsApproval = true)
-                } else tool
-            }
+            val filteredTools = HeartbeatToolPolicy(effectiveConfig).filter(allAvailableTools, mode)
             val allowedTools = sentinelRun?.guard(filteredTools) ?: filteredTools
-            // Heartbeat is bound to the conversation it is about; assistant/global scopes
-            // would reintroduce cross-window memory leakage during background runs.
-            val conversationMemoryScope = MemoryScope.conversation(conversationId)
+            val assistantMemoryScope = MemoryScope.assistant(assistant.id)
             val memories = if (assistant.enableMemory) {
-                memoryRepository.getMemories(conversationMemoryScope)
+                memoryRepository.getMemories(assistantMemoryScope)
             } else {
                 emptyList()
             }
             val generationAssistant = assistant.copy(
                 enableMemory = false,
-                enableRecentChatsReference = false,
                 streamOutput = false,
             )
             var generatedMessages: List<UIMessage> = requestMessages
@@ -546,78 +532,6 @@ class HeartbeatGenerationWorkflow(
             store.close()
         }
     }
-    private fun buildAvailableTools(
-        settings: Settings,
-        assistant: Assistant,
-        conversationId: Uuid,
-        suppressContentLogs: Boolean,
-        momentsPostTarget: MomentsPostTarget,
-    ): List<Tool> = buildList {
-        val conversationMemoryScope = MemoryScope.conversation(conversationId)
-        val voiceCallConfigured = settings.getSelectedTTSProvider() != null
-        addAll(
-            localTools.getTools(
-                options = assistant.localTools,
-                usageLockEnabled = settings.usageReminderConfig.lockEnabled,
-                voiceCallConfigured = voiceCallConfigured,
-                momentsPostTarget = momentsPostTarget,
-                anonymousQuestionScopeId = assistant.id,
-                includeBuildTools = false,
-                allowMomentImageGeneration = false,
-            ).map { tool ->
-                when {
-                    tool.name == "ask_user" -> tool.copy(
-                        needsApproval = false,
-                        execute = { arguments ->
-                            val questions = arguments.jsonObject["questions"]
-                                ?.jsonArray
-                                .orEmpty()
-                                .mapNotNull { question ->
-                                    question.jsonObject["question"]
-                                        ?.jsonPrimitive
-                                        ?.contentOrNull
-                                        ?.trim()
-                                        ?.takeIf(String::isNotEmpty)
-                                }
-                            val questionText = questions.joinToString("\n")
-                                .ifBlank { "The assistant has a question for you." }
-                            HeartbeatNotifications.showQuestion(
-                                context = context,
-                                conversationId = conversationId.toString(),
-                                senderName = assistant.name.ifBlank { "AI" },
-                                question = questionText,
-                            )
-                            listOf(
-                                UIMessagePart.Text(
-                                    buildJsonObject {
-                                        put("delivered", true)
-                                        put("delivery", "notification")
-                                        put("question", questionText)
-                                        put("instruction", "Repeat the question in the final assistant message.")
-                                    }.toString(),
-                                ),
-                            )
-                        },
-                    )
-                    else -> tool
-                }
-            },
-        )
-        addAll(
-            buildMemoryTools(
-                json = json,
-                onCreation = { memoryRepository.addMemory(conversationMemoryScope, it) },
-                onUpdate = { id, content ->
-                    memoryRepository.updateMemory(conversationMemoryScope, id, content)
-                },
-                onDelete = { memoryRepository.deleteMemory(conversationMemoryScope, it) },
-            ),
-        )
-        addAll(buildMcpTools(mcpManager.getAllAvailableTools(settings, assistant)) { serverId, name, arguments ->
-            mcpManager.callTool(serverId, name, arguments, suppressContentLogs = suppressContentLogs)
-        })
-    }
-
     private suspend fun appendReply(
         conversationId: Uuid,
         assistant: Assistant,

@@ -6,9 +6,57 @@ import me.rerere.rikkahub.data.datastore.CompressOpenAIConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import kotlinx.datetime.LocalDate
+import me.rerere.ai.ui.UIMessage
 import org.junit.Test
 
 class CompressionTextGeneratorTest {
+    @Test
+    fun `speaker names are trimmed and blank names use explicit fallbacks`() {
+        assertEquals(CompressionSpeakers("小林", "莉卡"), CompressionSpeakers.from(" 小林 ", " 莉卡 "))
+        assertEquals(CompressionSpeakers("用户", "助手"), CompressionSpeakers.from(" \n", "\t"))
+    }
+
+    @Test
+    fun `compression projection labels both speakers without changing original messages`() {
+        val messages = listOf(UIMessage.user("我只是开玩笑"), UIMessage.assistant("你说的那件事"))
+        val projected = renderConversationCompressionMessages(messages, LocalDate.parse("2026-12-10"),
+            CompressionSpeakers.from(" 小林 ", " 莉卡 ")).joinToString("\n")
+        assertTrue(projected.contains("[小林]: 我只是开玩笑"))
+        assertTrue(projected.contains("[莉卡]: 你说的那件事"))
+        assertFalse(projected.contains("[USER]"))
+        assertFalse(projected.contains("[ASSISTANT]"))
+        assertEquals("我只是开玩笑", messages.first().toText())
+        assertEquals("你说的那件事", messages.last().toText())
+    }
+
+    @Test
+    fun `custom prompt without slots still receives names and fact quality rules`() {
+        val prompt = renderCompressionPrompt(Settings.dummy().copy(compressPrompt = "Summarize: {content}"),
+            "history", null, "", speakers = CompressionSpeakers.from("小林", "莉卡"))
+        assertTrue(prompt.startsWith("Summarize: history"))
+        assertTrue(prompt.contains("小林 = the historical user speaker"))
+        assertTrue(prompt.contains("莉卡 = the historical assistant speaker"))
+        assertTrue(prompt.contains("never guess"))
+        assertTrue(prompt.contains("existing summaries and intermediate fact notes"))
+        assertTrue(prompt.contains("玩笑、调侃、自嘲、反话、气话或一次性临时情绪"))
+        assertTrue(prompt.contains("当时/临时情绪"))
+    }
+
+    @Test
+    fun `default prompt renders name map and fact checks without unresolved slots or duplicated rules`() {
+        val prompt = renderCompressionPrompt(Settings.dummy(), "history", null, "",
+            speakers = CompressionSpeakers.from("小林", "莉卡"))
+        assertTrue(prompt.contains("小林 = the historical user speaker"))
+        assertTrue(prompt.contains("莉卡 = the historical assistant speaker"))
+        assertEquals(1, Regex("Fact quality rules:").findAll(prompt).count())
+        assertEquals(1, Regex("Speaker identity rules:").findAll(prompt).count())
+        listOf("{speaker_rules}", "{fact_quality_rules}", "{user_name}", "{assistant_name}").forEach {
+            assertFalse(prompt.contains(it))
+        }
+    }
     @Test
     fun `custom prompt retains budget and refinement instructions without placeholders`() {
         val prompt = renderCompressionPrompt(Settings.dummy().copy(compressPrompt = "My style: {content}"),
@@ -51,16 +99,16 @@ class CompressionTextGeneratorTest {
             compressPrompt = "{locale}|{target_tokens}|{additional_context}|{content}",
         )
 
-        assertEquals(
-            "zh-CN|700|preserve decisions|conversation text",
-            renderCompressionPrompt(
-                settings = settings,
-                content = "conversation text",
-                targetTokens = 700,
-                additionalContext = "preserve decisions",
-                locale = "zh-CN",
-            ),
+        val prompt = renderCompressionPrompt(
+            settings = settings,
+            content = "conversation text",
+            targetTokens = 700,
+            additionalContext = "preserve decisions",
+            locale = "zh-CN",
         )
+        assertTrue(prompt.startsWith("zh-CN|700|preserve decisions|conversation text"))
+        assertTrue(prompt.contains("Fact quality rules:"))
+        assertFalse(prompt.contains("Speaker identity rules:"))
     }
 
     @Test

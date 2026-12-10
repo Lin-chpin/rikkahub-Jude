@@ -54,7 +54,6 @@ import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
-import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
 import me.rerere.rikkahub.data.ai.tools.DynamicToolSession
 import me.rerere.rikkahub.data.ai.tools.ToolCatalog
 import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
@@ -68,7 +67,8 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
-import me.rerere.rikkahub.data.model.MemoryScope
+import me.rerere.rikkahub.data.ai.tools.buildAssistantMemoryTools
+import me.rerere.rikkahub.data.ai.transformers.resolveEffectiveLorebookIds
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.voice.supportsVoiceCallImages
@@ -252,19 +252,10 @@ class GenerationHandler(
         var messages: List<UIMessage> = initialMessages
         var startNewAssistantMessagePending = startNewAssistantMessage
         val repetitionGuard = if (assistant.streamOutput) StreamRepetitionGuard() else null
-        val memoryTools = if (assistant.enableMemory) {
-            val memoryScope = MemoryScope.assistant(assistant.id)
-            buildMemoryTools(
-                json = json,
-                onCreation = { content -> memoryRepo.addMemory(memoryScope, content) },
-                onUpdate = { id, content -> memoryRepo.updateMemory(memoryScope, id, content) },
-                onDelete = { id -> memoryRepo.deleteMemory(memoryScope, id) },
-            )
-        } else {
-            emptyList()
-        }
+        val memoryTools = buildAssistantMemoryTools(json, assistant, memoryRepo)
         val allToolDefinitions = memoryTools + tools
-        val dynamicSession = if (requestSource.equals("Normal", ignoreCase = true) && voiceCallTiming == null) {
+        val dynamicSession = if ((requestSource.equals("Normal", ignoreCase = true) ||
+                requestSource.equals("Heartbeat", ignoreCase = true)) && voiceCallTiming == null) {
             val plan = toolCatalog.createPlan(
                 settings = settings,
                 assistant = assistant,
@@ -679,11 +670,9 @@ class GenerationHandler(
             } else {
                 assistant.systemPrompt
             }
-        val effectiveLorebookIds = if (assistant.allowConversationPromptInjection) {
-            conversationLorebookIds
-        } else {
-            assistant.lorebookIds
-        }
+        val hasActiveConversationSystemPrompt = assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()
+        val effectiveLorebookIds = resolveEffectiveLorebookIds(assistant, settings.lorebooks, conversationId,
+            conversationLorebookIds, hasActiveConversationSystemPrompt)
         val systemPromptIsPresetSlot = settings.lorebooks.any { lorebook ->
             lorebook.enabled && lorebook.id in effectiveLorebookIds &&
                 lorebook.entries.any {
@@ -724,10 +713,6 @@ class GenerationHandler(
                     appendLine()
                     append(buildMemoryPrompt(memories = memories))
                 }
-                if (assistant.enableRecentChatsReference) {
-                    appendLine()
-                    append(buildRecentChatsPrompt(assistant, conversationRepo))
-                }
 
                 // 工具prompt
                 tools.forEach { tool ->
@@ -762,6 +747,8 @@ class GenerationHandler(
             conversationModeInjectionIds = conversationModeInjectionIds,
             conversationLorebookIds = conversationLorebookIds,
             systemPrompt = configuredSystemPrompt,
+            conversationId = conversationId,
+            hasActiveConversationSystemPrompt = hasActiveConversationSystemPrompt,
             processingStatus = processingStatus,
             onWarning = onInputWarning,
         ).withRequestMessageParts(requestMessageParts)

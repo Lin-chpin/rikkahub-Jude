@@ -203,22 +203,21 @@ object LorebookSerializer : ExportSerializer<Lorebook> {
         }
     }
 
-    private fun tryImportNative(json: String): Lorebook? {
+    internal fun tryImportNative(json: String): Lorebook? {
         return runCatching {
             val exportData = ExportSerializer.DefaultJson.decodeFromString(
                 ExportData.serializer(),
                 json
             )
             if (exportData.type != type) return null
-            ExportSerializer.DefaultJson
-                .decodeFromJsonElement<Lorebook>(exportData.data)
-                .copy(
-                    id = Uuid.random(),
-                    folderId = null,
-                    entries = ExportSerializer.DefaultJson
-                        .decodeFromJsonElement<Lorebook>(exportData.data)
-                        .entries.map { it.copy(id = Uuid.random()) }
-                )
+            val original = ExportSerializer.DefaultJson.decodeFromJsonElement<Lorebook>(exportData.data)
+            original.copy(
+                id = Uuid.random(),
+                folderId = null,
+                // Standalone imports are ordinary copies; scope ownership belongs to the original book only.
+                emergentMemoryOwnerKey = null,
+                entries = original.entries.map { it.copy(id = Uuid.random()) },
+            )
         }.getOrNull()
     }
 

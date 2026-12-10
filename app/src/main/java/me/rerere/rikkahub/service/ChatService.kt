@@ -90,6 +90,7 @@ import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.files.copyWithForkedFiles
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.emergentMemoryTarget
 import me.rerere.rikkahub.data.voice.VOICE_CALL_UNAVAILABLE_MESSAGE
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
 import me.rerere.rikkahub.data.voice.inspectChatVoiceReplyMaterialization
@@ -1126,17 +1127,6 @@ class ChatService(
                 )
             }
             val voiceCallToolEnabled = LocalToolOption.VoiceCall in assistant.localTools
-            val voiceCallConfigured = settings.getSelectedTTSProvider() != null
-            val localToolOptions = assistant.localTools.filterNot {
-                it == LocalToolOption.Tts && !voiceCallConfigured
-            }
-            val ttsVoiceDirectorGuidance = settings.getSelectedTTSProvider()
-                ?.voiceCallAudioTagFormatOrNull()
-                ?.takeIf {
-                    LocalToolOption.Tts in localToolOptions &&
-                        (it == VoiceCallAudioTagFormat.ELEVEN_LABS_V3 || it == VoiceCallAudioTagFormat.ELEVEN_LABS_V4)
-                }
-                ?.let { settings.elevenLabsVoiceDirectorPrompt }
             val proactiveVoiceCallEnabled = voiceCallToolEnabled
             val momentScopeId = conversation.momentScopeId(assistant)
             val anonymousQuestionScopeId = conversation.personaScopeId(assistant)
@@ -1234,25 +1224,16 @@ class ChatService(
                     add(templateTransformer)
                 },
                 outputTransformers = outputTransformers,
-                tools = chatToolFactory.createTools(
+                tools = chatToolFactory.createConversationTools(
                     settings = settings,
                     assistant = assistant,
                     model = requestModel,
                     legacyToolNames = conversation.currentMessages.lastOrNull()?.getTools()
                         ?.filterNot { it.isExecuted }?.mapTo(mutableSetOf()) { it.toolName }.orEmpty(),
-                    localToolOptions = localToolOptions,
-                    usageLockEnabled = settings.usageReminderConfig.lockEnabled,
-                    voiceCallConfigured = voiceCallConfigured,
-                    momentsPostTarget = if (assistant.momentsEnabled) {
-                        MomentsPostTarget(momentScopeId, conversation.id, conversation.momentPersonaName(assistant))
-                    } else {
-                        null
+                    conversation = conversation,
+                    onBindConversationLorebook = { bookId ->
+                        bindEmergentMemoryLorebook(conversation, assistant, bookId)
                     },
-                    anonymousQuestionScopeId = anonymousQuestionScopeId.takeIf { assistant.anonymousQuestionBoxEnabled },
-                    includeBuildTools = true,
-                    buildToolAssistantId = assistant.id,
-                    enabledSkills = assistant.enabledSkills,
-                    ttsVoiceDirectorGuidance = ttsVoiceDirectorGuidance,
                     voiceCallActive = requestMode == ChatRequestMode.VoiceCall,
                 ),
             )
@@ -1802,7 +1783,9 @@ class ChatService(
             conversation = compressionBase,
             details = "targetTokens=$targetTokens keepRecent=$keepRecentMessages",
         )
-        val textGenerator = CompressionTextGenerator(providerManager, settings)
+        val compressionAssistant = settings.getAssistantById(compressionBase.assistantId) ?: settings.getCurrentAssistant()
+        val speakers = CompressionSpeakers.from(settings.displaySetting.userNickname, compressionAssistant.name)
+        val textGenerator = CompressionTextGenerator(providerManager, settings, speakers)
 
         val visibleNodes = compressionBase.visibleMessageNodes
         val voiceCallMessageIds = compressionBase.messageNodes
@@ -1847,7 +1830,6 @@ class ChatService(
             .let { dates -> if (dates.isEmpty()) "unknown" else "${dates.min()} to ${dates.max()}" }
         val compressionToday = kotlin.time.Clock.System.now()
             .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()).date
-        val compressionAssistant = settings.getAssistantById(compressionBase.assistantId) ?: settings.getCurrentAssistant()
         val knownContext = compressionKnownContext(
             settings, compressionAssistant, compressionBase,
             if (compressionAssistant.enableMemory) memoryRepository.getMemories(MemoryScope.assistant(compressionAssistant.id)) else emptyList(),
@@ -1857,12 +1839,12 @@ class ChatService(
         val compressionResult = ConversationCompressionWorkflow(
             estimateInput = { request ->
                 estimateCompressionTokens(renderCompressionPrompt(settings, request.content, request.targetTokens,
-                    request.additionalContext, requiredInstructions = request.requiredInstructions))
+                    request.additionalContext, requiredInstructions = request.requiredInstructions, speakers = speakers))
             },
             generate = { request -> textGenerator.generate(request.content, request.targetTokens,
                 request.additionalContext, request.requiredInstructions) },
         ).compress(
-            messageTexts = renderConversationCompressionMessages(messagesToCompress, compressionToday),
+            messageTexts = renderConversationCompressionMessages(messagesToCompress, compressionToday, speakers),
             previousSummary = expectedSummary,
             previousSummaryRange = summaryRange,
             targetTokens = targetTokens,
@@ -2060,6 +2042,18 @@ class ChatService(
 
     suspend fun mutateConversation(conversationId: Uuid, update: (Conversation) -> Conversation): Conversation =
         conversationPersistence.mutateConversation(conversationId, update)
+
+    suspend fun bindEmergentMemoryLorebook(base: Conversation, assistant: Assistant, bookId: Uuid) {
+        val session = getOrCreateSession(base.id)
+        // Background binding must load the current conversation without changing the user's selected assistant.
+        session.initializeState { conversationPersistence.loadPersistedConversation(session) ?: base }
+        val ownerKey = base.emergentMemoryTarget(assistant).ownerKey
+        mutateConversation(base.id) { latest ->
+            if (latest.assistantId == assistant.id && latest.emergentMemoryTarget(assistant).ownerKey == ownerKey) {
+                latest.copy(lorebookIds = latest.lorebookIds + bookId)
+            } else latest
+        }
+    }
 
     suspend fun deleteAssistantAlbumImage(image: AssistantAlbumImage): Boolean =
         conversationPersistence.deleteAssistantAlbumImage(image) {

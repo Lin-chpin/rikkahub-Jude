@@ -63,8 +63,8 @@ internal class DynamicToolSession(
     @Suppress("DEPRECATION")
     private fun visibleHistoricalToolNames(messages: List<UIMessage>): List<String> {
         if (deferredBuiltInNames.isEmpty()) return historicalToolNames(messages)
-        // Completed voice history is projected as spoken text; only a pending call in this turn
-        // may restore a deferred built-in schema without an explicit load_tools activation.
+        // Completed calls must not make deferred built-in schemas resident in later turns.
+        // Only a pending call in this turn can restore one without explicit load_tools activation.
         val turnStart = messages.indexOfLast { message ->
             message.role == MessageRole.USER && message.parts.none { it is UIMessagePart.ToolResult }
         }

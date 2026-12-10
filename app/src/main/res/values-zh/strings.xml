@@ -122,9 +122,9 @@
   <string name="assistant_page_max_tokens_limit">限制：%d 个Token</string>
   <string name="assistant_page_max_tokens_no_limit">无限制</string>
   <string name="assistant_page_max_tokens_no_token_limit">无Token限制</string>
-  <string name="assistant_page_memory">记忆</string>
+  <string name="assistant_page_memory">长期记忆</string>
   <string name="assistant_page_memory_count">记忆: %d</string>
-  <string name="assistant_page_memory_desc">启用记忆后，模型在与你对话时尝试主动记录你的信息，并在后续其他对话中使用，此功能需要模型支持工具调用才能正常工作</string>
+  <string name="assistant_page_memory_desc">常驻对话上下文，用于记住称呼、偏好与长期设定</string>
   <string name="assistant_page_message_template">聊天内容模板</string>
   <string name="assistant_page_message_template_desc">控制聊天消息在发送给LLM之前的内容格式，通常不需要修改</string>
   <string name="assistant_page_message_template_missing_message">模板不包含 {{ message }}，用户消息将不会被发送</string>
@@ -1348,4 +1348,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_compress_keep_hint">填写要保留的最近消息条数</string>
   <string name="chat_page_compress_keep_help">请根据平时消息长短和实际上下文 token 数填写。短消息角色聊天可保留 30–60 条保持连贯，长回复或多工具场景可适当减少。</string>
   <string name="chat_page_compress_keep_error">请填写要保留的最近消息条数，必须为大于 0 的整数。</string>
+  <string name="assistant_page_emergent_memory">浮现记忆</string>
+  <string name="assistant_page_emergent_memory_desc">AI 将具体事件写入世界书，聊到相关关键词时自动浮现</string>
 </resources>

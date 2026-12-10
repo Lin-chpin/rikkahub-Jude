@@ -167,17 +167,8 @@ object LocalBuildIntegration {
     }
 
     fun additionalTools(context: Context, assistantId: Uuid?): List<Tool> {
-        val assistantKey = assistantId?.toString() ?: return emptyList()
-        val store = HeartbeatConfigStore(context, assistantKey)
-        return try {
-            if (store.read().enabled) {
-                listOf(HeartbeatScheduleTool(context, assistantId).tool)
-            } else {
-                emptyList()
-            }
-        } finally {
-            store.close()
-        }
+        if (assistantId == null) return emptyList()
+        return listOf(HeartbeatScheduleTool(context, assistantId).tool)
     }
 
     fun additionalConversationModeTools(context: Context, assistantId: Uuid?, conversationId: Uuid?): List<Tool> = emptyList()

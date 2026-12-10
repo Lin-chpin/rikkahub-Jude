@@ -128,9 +128,9 @@
   <string name="assistant_page_max_tokens_limit">Limit: %d tokens</string>
   <string name="assistant_page_max_tokens_no_limit">No limit</string>
   <string name="assistant_page_max_tokens_no_token_limit">No token limit</string>
-  <string name="assistant_page_memory">Memory</string>
+  <string name="assistant_page_memory">Long-term Memory</string>
   <string name="assistant_page_memory_count">Memory: %d</string>
-  <string name="assistant_page_memory_desc">When memory is enabled, the model will try to actively record your information during conversations and use it in subsequent conversations. This feature requires the model to support tool calls to work properly</string>
+  <string name="assistant_page_memory_desc">Always included in conversation context to remember names, preferences, and long-term details</string>
   <string name="assistant_page_message_template">Message Content Template</string>
   <string name="assistant_page_message_template_desc">Controls the content format of chat messages before being sent to the LLM, usually no need to modify</string>
   <string name="assistant_page_message_template_missing_message">Template does not contain {{ message }}, user messages will not be sent</string>
@@ -1384,5 +1384,7 @@
   <string name="chat_page_compress_keep_hint">Enter the number of recent messages to keep</string>
   <string name="chat_page_compress_keep_help">Choose based on message length and actual context tokens. Short roleplay messages may need 30–60 messages for continuity; long replies or many tools may need fewer.</string>
   <string name="chat_page_compress_keep_error">Enter a positive whole number of recent messages to keep.</string>
+  <string name="assistant_page_emergent_memory">Emergent Memory</string>
+  <string name="assistant_page_emergent_memory_desc">AI stores specific events in a lorebook and recalls them when related keywords appear</string>
 </resources>
 

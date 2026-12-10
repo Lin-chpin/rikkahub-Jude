@@ -9,6 +9,30 @@ import org.junit.Test
 
 class CompressionKnownContextTest {
     @Test
+    fun `independent persona excludes foreign books and triggered memories from already known context`() {
+        val assistant = Assistant(allowConversationSystemPrompt = true)
+        val conversation = Conversation(assistantId = assistant.id, messageNodes = emptyList(), customSystemPrompt = "independent persona")
+        val resident = PromptInjection.RegexInjection(content = "own resident setting", constantActive = true)
+        val keyword = PromptInjection.RegexInjection(content = "own event must be summarized", keywords = listOf("topic"))
+        val own = Lorebook(entries = listOf(resident, keyword), emergentMemoryOwnerKey = emergentMemoryConversationOwnerKey(conversation.id))
+        val inherited = Lorebook(entries = listOf(resident.copy(content = "assistant setting must be absent")),
+            emergentMemoryOwnerKey = emergentMemoryAssistantOwnerKey(assistant.id))
+        val foreign = Lorebook(entries = listOf(resident.copy(content = "foreign setting must be absent")),
+            emergentMemoryOwnerKey = emergentMemoryConversationOwnerKey(kotlin.uuid.Uuid.random()))
+        val settings = Settings.dummy().copy(lorebooks = listOf(own, inherited, foreign))
+        val selected = assistant.copy(lorebookIds = setOf(own.id, inherited.id, foreign.id))
+        val result = compressionKnownContext(settings, selected, conversation, emptyList(), emptyList(), null)
+        assertTrue("own resident setting" in result)
+        assertFalse("own event must be summarized" in result)
+        assertFalse("assistant setting must be absent" in result)
+        assertFalse("foreign setting must be absent" in result)
+
+        val deselected = compressionKnownContext(settings, selected.copy(allowConversationPromptInjection = true),
+            conversation.copy(lorebookIds = emptySet()), emptyList(), emptyList(), null)
+        assertFalse("own resident setting" in deselected)
+    }
+
+    @Test
     fun `reference uses effective conversation overrides enabled memory resident lore and skill descriptions`() {
         val mode = PromptInjection.ModeInjection(name = "mode", content = "resident mode")
         val resident = PromptInjection.RegexInjection(content = "resident lore", constantActive = true)

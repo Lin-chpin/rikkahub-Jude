@@ -60,6 +60,7 @@ data class HeartbeatConfig(
             "delete_anonymous_question",
             "delete_moment",
             "memory_tool",
+            "emergent_memory",
             "request_voice_call",
             "usage_lock_control",
         )

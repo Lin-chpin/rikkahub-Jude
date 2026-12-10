@@ -38,10 +38,9 @@ class HeartbeatToolPolicyTest {
 
         val heartbeatWeather = HeartbeatToolPolicy(savedConfig).filter(listOf(weather)).single()
 
-        assertFalse(heartbeatWeather.needsApproval)
+        assertSame(weather, heartbeatWeather)
         assertTrue(weather.needsApproval)
-        assertTrue(heartbeatWeather.description.contains("Android location permission"))
-        assertFalse(heartbeatWeather.description.contains("user approval"))
+        assertEquals(weather.description, heartbeatWeather.description)
         assertSame(weather.execute, heartbeatWeather.execute)
     }
 
@@ -56,7 +55,7 @@ class HeartbeatToolPolicyTest {
     }
 
     @Test
-    fun heartbeatRemovesMomentImageFieldsAndRejectsForcedImageRequests() = runBlocking {
+    fun liveHeartbeatPreservesMomentImageFieldsAndExecution() = runBlocking {
         var executed = false
         val postMoment = Tool(
             name = "post_moment",
@@ -85,16 +84,29 @@ class HeartbeatToolPolicyTest {
 
         val filtered = policy.filter(listOf(postMoment)).single()
         val schema = filtered.parameters() as InputSchema.Obj
-        assertFalse("image_prompt" in schema.properties)
-        assertFalse("reference_subjects" in schema.properties)
+        assertTrue("image_prompt" in schema.properties)
+        assertTrue("reference_subjects" in schema.properties)
+        assertSame(postMoment, filtered)
 
-        val result = filtered.execute(buildJsonObject {
+        filtered.execute(buildJsonObject {
             put("content", "A quiet afternoon")
             put("image_prompt", "draw the assistant")
             put("reference_subjects", kotlinx.serialization.json.buildJsonArray { add("assistant") })
-        }).single()
+        })
 
-        assertFalse(executed)
-        assertTrue((result as me.rerere.ai.ui.UIMessagePart.Text).text.contains("\"published\":false"))
+        assertTrue(executed)
+    }
+
+    @Test
+    fun liveToolsDoNotDependOnHeartbeatSwitchButReadOnlyFiltersMemoryWrites() {
+        val memory = Tool(name = "memory_tool", description = "Long-term memory", execute = { emptyList() })
+        val emergent = Tool(name = "emergent_memory", description = "Event memory", execute = { emptyList() })
+        val unknown = Tool(name = "new_chat_tool", description = "Other enabled tool", needsApproval = true, execute = { emptyList() })
+        val tools = listOf(memory, emergent, unknown)
+        for (enabled in listOf(false, true)) {
+            val policy = HeartbeatToolPolicy(HeartbeatConfig(enabled = enabled, readOnlyToolNames = tools.map { it.name }.toSet()))
+            assertSame(tools, policy.filter(tools))
+            assertTrue(policy.filter(listOf(memory, emergent), HeartbeatExecutionMode.READ_ONLY_TEST).isEmpty())
+        }
     }
 }

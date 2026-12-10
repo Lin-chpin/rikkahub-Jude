@@ -18,6 +18,15 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.EmergentMemoryTarget
+import me.rerere.rikkahub.data.model.emergentMemoryTarget
+import me.rerere.rikkahub.data.model.momentScopeId
+import me.rerere.rikkahub.data.model.momentPersonaName
+import me.rerere.rikkahub.data.model.personaScopeId
+import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
+import me.rerere.rikkahub.data.voice.VoiceCallAudioTagFormat
+import me.rerere.rikkahub.data.voice.voiceCallAudioTagFormatOrNull
 import me.rerere.rikkahub.service.MomentsPostTarget
 import java.util.Base64
 import kotlin.uuid.Uuid
@@ -30,6 +39,34 @@ class ChatToolFactory(
     private val settingsStore: SettingsStore,
     private val filesManager: FilesManager,
 ) {
+    fun createConversationTools(
+        settings: Settings,
+        assistant: Assistant,
+        model: Model,
+        conversation: Conversation,
+        onBindConversationLorebook: (suspend (Uuid) -> Unit)? = null,
+        voiceCallActive: Boolean = false,
+        legacyToolNames: Set<String> = emptySet(),
+    ): List<Tool> {
+        val tts = settings.getSelectedTTSProvider()
+        val options = assistant.localTools.filterNot { it == LocalToolOption.Tts && tts == null }
+        val director = tts?.voiceCallAudioTagFormatOrNull()?.takeIf {
+            LocalToolOption.Tts in options &&
+                it in setOf(VoiceCallAudioTagFormat.ELEVEN_LABS_V3, VoiceCallAudioTagFormat.ELEVEN_LABS_V4)
+        }?.let { settings.elevenLabsVoiceDirectorPrompt }
+        return createTools(
+            settings, assistant, model, options, settings.usageReminderConfig.lockEnabled, tts != null,
+            momentsPostTarget = if (assistant.momentsEnabled) MomentsPostTarget(
+                conversation.momentScopeId(assistant), conversation.id, conversation.momentPersonaName(assistant),
+            ) else null,
+            anonymousQuestionScopeId = conversation.personaScopeId(assistant).takeIf { assistant.anonymousQuestionBoxEnabled },
+            includeBuildTools = true, buildToolAssistantId = assistant.id, enabledSkills = assistant.enabledSkills,
+            ttsVoiceDirectorGuidance = director, voiceCallActive = voiceCallActive, legacyToolNames = legacyToolNames,
+            emergentMemoryTarget = conversation.emergentMemoryTarget(assistant),
+            onBindConversationLorebook = onBindConversationLorebook,
+        )
+    }
+
     fun createTools(
         settings: Settings,
         assistant: Assistant,
@@ -45,6 +82,8 @@ class ChatToolFactory(
         ttsVoiceDirectorGuidance: String? = null,
         voiceCallActive: Boolean = false,
         legacyToolNames: Set<String> = emptySet(),
+        emergentMemoryTarget: EmergentMemoryTarget? = null,
+        onBindConversationLorebook: (suspend (Uuid) -> Unit)? = null,
     ): List<Tool> {
         val imageGenerationTool = createImageGenerationTool(
             readSettings = { settingsStore.settingsFlowRaw.first() },
@@ -104,7 +143,9 @@ class ChatToolFactory(
             searchTools = searchTools,
             configuredLocalTools = configuredLocalTools,
             allowedLocalNames = allowedLocalNames,
-            skillTools = skillTools,
+            skillTools = skillTools + if (assistant.enableEmergentMemory && emergentMemoryTarget != null) {
+                listOf(buildEmergentMemoryTool(settingsStore, emergentMemoryTarget, onBindConversationLorebook))
+            } else emptyList(),
             mcpTools = mcpTools,
             voiceCallActive = voiceCallActive,
         )

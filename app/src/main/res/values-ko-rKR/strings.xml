@@ -102,9 +102,9 @@
   <string name="assistant_page_max_tokens_limit">%d 토큰 제한</string>
   <string name="assistant_page_max_tokens_no_limit">제한 없음</string>
   <string name="assistant_page_max_tokens_no_token_limit">토큰 제한 없음</string>
-  <string name="assistant_page_memory">기억 기능</string>
+  <string name="assistant_page_memory">장기 기억</string>
   <string name="assistant_page_memory_count">기억: %d</string>
-  <string name="assistant_page_memory_desc">기억 기능 활성화 시, 모델이 대화 중 사용자 정보를 적극적으로 기록하고 이후 대화에서 활용합니다. 이 기능은 모델이 도구 호출을 지원해야 제대로 작동합니다</string>
+  <string name="assistant_page_memory_desc">호칭, 취향, 장기 설정을 기억하며 항상 대화 맥락에 포함됩니다</string>
   <string name="assistant_page_message_template">메시지 내용 템플릿</string>
   <string name="assistant_page_message_template_desc">LLM에 전송되기 전 채팅 메시지 형식을 제어. 일반적으로 수정할 필요 없음</string>
   <string name="assistant_page_message_template_missing_message">템플릿에 {{ message }}가 없어 사용자 메시지가 전송되지 않습니다</string>
@@ -1090,5 +1090,7 @@ mDNS 주소: .local 호스트네임을 사용하며, IP를 몰라도 같은 네�
   <string name="chat_photo_stack_all_photos">사진 %1$d장</string>
   <string name="chat_hide_tool_thinking_cards">도구/생각 카드 숨기기</string>
   <string name="chat_show_tool_thinking_cards">도구/생각 카드 표시</string>
+  <string name="assistant_page_emergent_memory">연상 기억</string>
+  <string name="assistant_page_emergent_memory_desc">AI가 구체적인 사건을 세계관 책에 기록하고 관련 키워드가 나오면 떠올립니다</string>
 </resources>
 

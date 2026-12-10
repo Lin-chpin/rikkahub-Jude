@@ -18,6 +18,8 @@ class TransformerContext(
     val conversationLorebookIds: Set<Uuid> = emptySet(),
     val processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
     val onWarning: suspend (Throwable) -> Unit = {},
+    val conversationId: Uuid? = null,
+    val hasActiveConversationSystemPrompt: Boolean = false,
 )
 
 interface MessageTransformer {
@@ -73,6 +75,8 @@ suspend fun List<UIMessage>.transforms(
     conversationLorebookIds: Set<Uuid> = emptySet(),
     processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
     onWarning: suspend (Throwable) -> Unit = {},
+    conversationId: Uuid? = null,
+    hasActiveConversationSystemPrompt: Boolean = false,
 ): List<UIMessage> {
     val ctx = TransformerContext(
         context = context,
@@ -84,6 +88,8 @@ suspend fun List<UIMessage>.transforms(
         conversationLorebookIds = conversationLorebookIds,
         processingStatus = processingStatus,
         onWarning = onWarning,
+        conversationId = conversationId,
+        hasActiveConversationSystemPrompt = hasActiveConversationSystemPrompt,
     )
     return transformers.fold(this) { acc, transformer ->
         transformer.transform(ctx, acc)

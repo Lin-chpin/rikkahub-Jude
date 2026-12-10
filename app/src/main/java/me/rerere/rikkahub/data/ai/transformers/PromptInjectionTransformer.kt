@@ -16,6 +16,8 @@ import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.extractContextForMatching
 import me.rerere.rikkahub.data.model.isTriggered
+import me.rerere.rikkahub.data.model.emergentMemoryAssistantOwnerKey
+import me.rerere.rikkahub.data.model.emergentMemoryConversationOwnerKey
 import kotlin.uuid.Uuid
 
 /**
@@ -36,6 +38,8 @@ object PromptInjectionTransformer : InputMessageTransformer {
             conversationModeInjectionIds = ctx.conversationModeInjectionIds,
             conversationLorebookIds = ctx.conversationLorebookIds,
             modelId = ctx.model.modelId,
+            conversationId = ctx.conversationId,
+            hasActiveConversationSystemPrompt = ctx.hasActiveConversationSystemPrompt,
         )
     }
 }
@@ -51,6 +55,8 @@ internal fun transformMessages(
     conversationModeInjectionIds: Set<Uuid> = emptySet(),
     conversationLorebookIds: Set<Uuid> = emptySet(),
     modelId: String? = null,
+    conversationId: Uuid? = null,
+    hasActiveConversationSystemPrompt: Boolean = false,
 ): List<UIMessage> {
     // 收集所有需要注入的内容
     val injections = collectInjections(
@@ -61,6 +67,8 @@ internal fun transformMessages(
         conversationModeInjectionIds = conversationModeInjectionIds,
         conversationLorebookIds = conversationLorebookIds,
         modelId = modelId,
+        conversationId = conversationId,
+        hasActiveConversationSystemPrompt = hasActiveConversationSystemPrompt,
     )
 
     if (injections.isEmpty()) {
@@ -87,6 +95,8 @@ internal fun collectInjections(
     conversationModeInjectionIds: Set<Uuid> = emptySet(),
     conversationLorebookIds: Set<Uuid> = emptySet(),
     modelId: String? = null,
+    conversationId: Uuid? = null,
+    hasActiveConversationSystemPrompt: Boolean = false,
 ): List<PromptInjection> {
     val injections = mutableListOf<PromptInjection>()
     val effectiveModeInjectionIds = if (assistant.allowConversationPromptInjection) {
@@ -94,11 +104,9 @@ internal fun collectInjections(
     } else {
         assistant.modeInjectionIds
     }
-    val effectiveLorebookIds = if (assistant.allowConversationPromptInjection) {
-        conversationLorebookIds
-    } else {
-        assistant.lorebookIds
-    }
+    val effectiveLorebookIds = resolveEffectiveLorebookIds(
+        assistant, lorebooks, conversationId, conversationLorebookIds, hasActiveConversationSystemPrompt,
+    )
 
     // 1. 获取关联的 ModeInjection
     modeInjections
@@ -119,11 +127,42 @@ internal fun collectInjections(
                     val context = extractContextForMatching(nonSystemMessages, entry.scanDepth)
                     entry.isTriggered(context, modelId)
                 }
-                .forEach { injections.add(it) }
+                .forEach { entry ->
+                    injections.add(if (lorebook.emergentMemoryOwnerKey == null) entry else entry.copy(
+                        content = buildString {
+                            appendLine("[相关回忆浮现 · 非用户当前发言，仅作背景参考]")
+                            if (entry.name.isNotBlank()) appendLine("事件：${entry.name}")
+                            append(entry.content)
+                        },
+                    ))
+                }
         }
     }
 
     return injections
+}
+
+internal fun resolveEffectiveLorebookIds(
+    assistant: Assistant,
+    lorebooks: List<Lorebook>,
+    conversationId: Uuid?,
+    conversationLorebookIds: Set<Uuid>,
+    hasActiveConversationSystemPrompt: Boolean,
+): Set<Uuid> {
+    val selectedIds = if (assistant.allowConversationPromptInjection) conversationLorebookIds else assistant.lorebookIds
+    val assistantOwner = emergentMemoryAssistantOwnerKey(assistant.id)
+    val conversationOwner = conversationId?.let(::emergentMemoryConversationOwnerKey)
+    return lorebooks.asSequence().filter { book ->
+        if (!book.enabled) return@filter false
+        when (book.emergentMemoryOwnerKey) {
+            null -> book.id in selectedIds
+            assistantOwner -> !hasActiveConversationSystemPrompt && book.id in selectedIds
+            // Ownership remains authoritative even if another window's book was manually selected.
+            conversationOwner -> conversationOwner != null && hasActiveConversationSystemPrompt &&
+                (!assistant.allowConversationPromptInjection || book.id in selectedIds)
+            else -> false
+        }
+    }.mapTo(linkedSetOf()) { it.id }
 }
 
 /**
