@@ -1,7 +1,8 @@
 <resources>
     <string name="compression_context_unknown_toast">未识别当前模型上下文上限，暂按 128k 估算，点击输入栏进度环可手动填写</string>
     <string name="compression_context_automatic_hint">可以在进度条满之前手动压缩，否则自动压缩。</string>
-    <string name="compression_context_usage">当前约 %1$s / %2$s（%3$d%%）</string>
+    <string name="compression_context_model_window">模型上下文上限：%1$s</string>
+    <string name="compression_context_usage">当前约 %1$s / 自动压缩触发线 %2$s（%3$d%%）</string>
     <string name="compression_context_manual_title">★ 手动填写模型上下文上限</string>
     <string name="compression_context_manual_label">模型上下文上限（k）</string>
     <string name="compression_context_manual_hint">未获取到该模型窗口，暂按 128k 估算，按实际填写可防提前压缩或爆窗。</string>

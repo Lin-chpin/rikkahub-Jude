@@ -8,6 +8,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.koin.androidx.compose.koinViewModel
+import me.rerere.hugeicons.stroke.Message01
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -31,7 +36,8 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
 
 @Composable
-fun SettingPreferencesPage() {
+fun SettingPreferencesPage(vm: SettingVM = koinViewModel()) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val navController = LocalNavController.current
 
@@ -72,6 +78,21 @@ fun SettingPreferencesPage() {
                         headlineContent = { Text(stringResource(R.string.liquid_glass_title)) },
                         supportingContent = {
                             Text(stringResource(R.string.liquid_glass_settings_desc), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                    )
+                    item(
+                        leadingContent = { Icon(HugeIcons.Message01, null) },
+                        headlineContent = { Text(stringResource(R.string.imessage_chat_style_title)) },
+                        supportingContent = { Text(stringResource(R.string.imessage_chat_style_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.displaySetting.imessageChatStyle,
+                                onCheckedChange = { enabled ->
+                                    vm.updateSettings { current ->
+                                        current.copy(displaySetting = current.displaySetting.copy(imessageChatStyle = enabled))
+                                    }
+                                },
+                            )
                         },
                     )
                     item(

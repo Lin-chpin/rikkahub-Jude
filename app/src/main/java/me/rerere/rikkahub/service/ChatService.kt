@@ -640,12 +640,21 @@ class ChatService(
                         require(index >= 0) { "Message not found" }
                         latest.copy(messageNodes = latest.messageNodes.take(index + 1))
                     }
+                    autoCompressConversationIfNeeded(conversationId, getConversationFlow(conversationId).value)
                     handleMessageComplete(conversationId)
                 } else {
                     if (regenerateAssistantMsg) {
                         val node = conversation.getMessageNodeByMessage(message)
                         val nodeIndex = conversation.messageNodes.indexOf(node)
-                        handleMessageComplete(conversationId, messageRange = 0..<nodeIndex)
+                        require(nodeIndex >= 0) { "Message not found" }
+                        val isTailRegenerate = shouldAutoCompressBeforeRegeneration(conversation, message)
+                        if (isTailRegenerate) autoCompressConversationIfNeeded(conversationId, conversation)
+                        val latestNodeIndex = getConversationFlow(conversationId).value.messageNodes.indexOfFirst { it.id == node?.id }
+                        require(latestNodeIndex >= 0) { "Message not found after compression" }
+                        handleMessageComplete(
+                            conversationId, messageRange = 0..<latestNodeIndex,
+                            allowMidTurnAutoCompression = isTailRegenerate,
+                        )
                     } else {
                         persistConversation(conversationId)
                     }
@@ -1045,6 +1054,7 @@ class ChatService(
         requestTiming: GenerationTimingTrace? = null,
         requestMessageParts: List<UIMessagePart> = emptyList(),
         onVoiceCallVisualSendStatus: ((VoiceCallVisualSendStatus) -> Unit)? = null,
+        allowMidTurnAutoCompression: Boolean = requestMode == ChatRequestMode.Normal && messageRange == null,
     ) {
         val timing = requestTiming ?: if (requestMode == ChatRequestMode.VoiceCall) {
             GenerationTimingTrace("voice_call:$conversationId")
@@ -1170,7 +1180,41 @@ class ChatService(
             Log.i("PromptCacheContext", "conversation=$conversationId requestMode=$requestMode runtimeState=$voiceCallRuntimeState " +
                 "connectionEvent=${voiceCallUserEventState != null} historyProjection=spoken_text " +
                 "runtimePlacement=${if (runtimeUserContextPrompt != null) "last_user" else "none"}")
+            val streamProjection = ConversationStreamProjection()
+            val midTurnCompression = if (allowMidTurnAutoCompression && requestMode == ChatRequestMode.Normal) {
+                MidTurnAutoCompression(
+                    settings = settings,
+                    assistant = assistant,
+                    initialMessages = generationMessages,
+                    publish = { messages ->
+                        if (session.getJob() !== generationJob || !generationJob.isActive) {
+                            throw CancellationException("Generation replaced")
+                        }
+                        session.updateGenerationState(generationJob) { current ->
+                            streamProjection.publish(current, messages, System.nanoTime(), force = true)
+                        }
+                    },
+                    currentConversation = { getConversationFlow(conversationId).value },
+                    persist = { persistConversation(conversationId) },
+                    compress = { plan, config, protectedCount ->
+                        session.processingStatus.value = context.getString(R.string.chat_page_compressing)
+                        try {
+                            compressConversation(
+                                conversationId, config?.additionalPrompt.orEmpty(), config?.targetTokens ?: 2000,
+                                keepRecentMessages = plan.keepRecentMessages,
+                                autoCompressConfig = if (assistant.allowConversationSystemPrompt) config else null,
+                                compressVisibleNodes = plan.compressVisibleNodes,
+                                protectedTrailingNodeCount = protectedCount,
+                            )
+                        } finally {
+                            session.processingStatus.value = null
+                        }
+                    },
+                    onFailure = { Logging.log(TAG, "midTurnCompression: ${it.safeFailureDiagnostic()}") },
+                )
+            } else null
             val generationFlow = generationHandler.generateText(
+                onAfterToolsStep = midTurnCompression?.let { coordinator -> coordinator::afterToolsStep },
                 requestMessageParts = requestMessageParts,
                 requestMessagePartsEnabled = {
                     if (requestMode != ChatRequestMode.VoiceCall || requestMessageParts.isEmpty()) {
@@ -1244,7 +1288,6 @@ class ChatService(
                 ),
             )
             var latestPrimaryMessages: List<UIMessage>? = null
-            val streamProjection = ConversationStreamProjection()
 
             coroutineScope {
                 generationFlow.onStart {
@@ -1780,6 +1823,7 @@ class ChatService(
         keepRecentMessages: Int = 32,
         autoCompressConfig: AutoCompressConfig? = null,
         compressVisibleNodes: Boolean = true,
+        protectedTrailingNodeCount: Int = 0,
     ): Result<Unit> = runCatching {
         val settings = settingsStore.settingsFlow.first()
         initializeConversation(conversationId)
@@ -1819,6 +1863,7 @@ class ChatService(
             throw IllegalStateException(context.getString(R.string.chat_page_compress_not_enough_messages))
         }
         val effectiveKeepRecentMessages = effectiveCompressionKeepRecentMessages(keepRecentMessages)
+            .coerceAtLeast(protectedTrailingNodeCount)
 
         // Split messages into those to compress and those to keep
         val nodesToCompress = compressionBase.compressionCandidates(
@@ -1832,6 +1877,11 @@ class ChatService(
         if (nodesToCompress.isEmpty()) {
             throw IllegalStateException(context.getString(R.string.chat_page_compress_not_enough_messages))
         }
+        require(nodesToCompress.none { node ->
+            node.currentMessage.getTools().any { it.isPending || it.canResumeExecution }
+        }) { "Cannot compress messages with unfinished tools" }
+        val protectedIds = visibleNodes.takeLast(protectedTrailingNodeCount.coerceAtLeast(0)).mapTo(mutableSetOf()) { it.id }
+        require(nodesToCompress.none { it.id in protectedIds }) { "Cannot compress the active turn" }
         val messagesToCompress = nodesToCompress.map { node ->
             node.currentMessage.forConversationCompression(
                 isVoiceCallTranscript = node.currentMessage.id.toString() in voiceCallMessageIds,
@@ -1927,6 +1977,7 @@ class ChatService(
             },
             compressVisibleNodes = plan.compressVisibleNodes,
         ).onFailure {
+            if (it is CancellationException) throw it
             // 自动压缩是后台优化：失败时只记录日志、跳过本次压缩，不弹错误卡片打断聊天。
             Logging.log(TAG, "autoCompressConversationIfNeeded: ${it.safeFailureDiagnostic()}")
         }

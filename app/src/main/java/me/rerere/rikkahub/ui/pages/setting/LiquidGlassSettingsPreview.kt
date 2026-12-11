@@ -19,6 +19,8 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.ui.components.message.ImessageBubble
 import me.rerere.rikkahub.ui.pages.chat.AssistantBackground
 import me.rerere.rikkahub.ui.theme.*
 
@@ -26,12 +28,23 @@ import me.rerere.rikkahub.ui.theme.*
 internal fun LiquidGlassBubbleSettingsPreview(settings: Settings, opacity: Float, blur: Float) {
     LiquidGlassPreviewScene(settings, opacity, blur) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PreviewGlassSurface {
-                Text(stringResource(R.string.liquid_glass_preview_assistant), Modifier.padding(14.dp))
-            }
-            Box(Modifier.align(Alignment.End)) {
+            if (settings.displaySetting.imessageChatStyle) {
+                ImessageBubble(isUser = false) {
+                    Text(stringResource(R.string.liquid_glass_preview_assistant))
+                }
+                Box(Modifier.align(Alignment.End)) {
+                    ImessageBubble(isUser = true) {
+                        Text(stringResource(R.string.liquid_glass_preview_user))
+                    }
+                }
+            } else {
                 PreviewGlassSurface {
-                    Text(stringResource(R.string.liquid_glass_preview_user), Modifier.padding(14.dp))
+                    Text(stringResource(R.string.liquid_glass_preview_assistant), Modifier.padding(14.dp))
+                }
+                Box(Modifier.align(Alignment.End)) {
+                    PreviewGlassSurface {
+                        Text(stringResource(R.string.liquid_glass_preview_user), Modifier.padding(14.dp))
+                    }
                 }
             }
         }
@@ -83,20 +96,30 @@ private fun LiquidGlassPreviewScene(
         workspaceOpacity = opacity,
         workspaceBlurRadius = blur,
     ) {
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))) {
-            Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.background).hazeSource(backdrop)) {
-                AssistantBackground(setting = settings, modifier = Modifier.fillMaxSize())
-            }
-            val glass = if (workspace) LocalLiquidGlassWorkspace.current else LocalLiquidGlass.current
-            CompositionLocalProvider(
-                LocalLiquidGlass provides glass,
-                LocalLiquidGlassHaze provides backdrop,
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.widthIn(max = 260.dp).fillMaxWidth(0.72f)
+                    .aspectRatio(9f / 16f).clip(RoundedCornerShape(24.dp))
             ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    content = content,
-                )
+                Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.background).hazeSource(backdrop)) {
+                    AssistantBackground(
+                        setting = settings,
+                        assistant = settings.getCurrentAssistant(),
+                        modifier = Modifier.fillMaxSize(),
+                        dimWallpaperForDarkMode = true,
+                    )
+                }
+                val glass = if (workspace) LocalLiquidGlassWorkspace.current else LocalLiquidGlass.current
+                CompositionLocalProvider(
+                    LocalLiquidGlass provides glass,
+                    LocalLiquidGlassHaze provides backdrop,
+                ) {
+                    Column(
+                        Modifier.fillMaxSize().padding(12.dp),
+                        verticalArrangement = if (workspace) Arrangement.Bottom else Arrangement.Center,
+                        content = content,
+                    )
+                }
             }
         }
     }

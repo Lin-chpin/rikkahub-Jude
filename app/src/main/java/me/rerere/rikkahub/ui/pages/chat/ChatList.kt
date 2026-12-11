@@ -92,6 +92,9 @@ import androidx.compose.ui.util.fastCoerceAtLeast
 import androidx.compose.ui.zIndex
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -438,7 +441,7 @@ private fun ChatListNormal(
                     state = state,
                     contentPadding = PaddingValues(16.dp) + PaddingValues(bottom = 32.dp + if (liquidGlass) 0.dp else innerPadding.calculateBottomPadding()),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (settings.displaySetting.imessageChatStyle) 18.dp else 12.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .hazeSource(state = hazeState),
@@ -450,6 +453,13 @@ private fun ChatListNormal(
             ) { index, displayItem ->
                 val node = displayItem.node
                 Column {
+                    if (settings.displaySetting.imessageChatStyle) {
+                        val currentTime = displayItem.sourceNodes.first().currentMessage.createdAt
+                        val previousTime = displayItems.getOrNull(index - 1)?.sourceNodes?.last()?.currentMessage?.createdAt
+                        if (shouldShowImessageTimeDivider(previousTime, currentTime)) {
+                            ChatTimeDivider(formatImessageTimeDivider(currentTime, Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())))
+                        }
+                    }
                     ListSelectableItem(
                         key = node.id,
                         onSelectChange = {

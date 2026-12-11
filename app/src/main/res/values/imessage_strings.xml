@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="imessage_chat_style_title">iMessage chat style</string>
+    <string name="imessage_chat_style_desc">Hide avatars and sender headers, use iMessage bubbles, and show time dividers after 30 minutes</string>
+</resources>

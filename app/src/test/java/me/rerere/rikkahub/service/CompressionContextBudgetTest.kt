@@ -10,7 +10,24 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class CompressionContextBudgetTest {
-    private val settings = Settings.dummy().copy(providers = emptyList())
+    private val settings = Settings(providers = emptyList())
+
+    @Test
+    fun `startup placeholder never asks to identify a model`() {
+        for (model in listOf(null, Model(modelId = "custom-relay"))) {
+            val budget = resolveCompressionContextBudget(Settings.dummy(), model)
+            assertFalse(budget.showUnknownHintBadge)
+            assertFalse(budget.showManualContextField)
+        }
+    }
+
+    @Test
+    fun `no selected or compression model is not an unknown model`() {
+        val budget = resolveCompressionContextBudget(settings, null)
+        assertEquals("chat:unavailable", budget.targetKey)
+        assertFalse(budget.showUnknownHintBadge)
+        assertFalse(budget.showManualContextField)
+    }
 
     @Test
     fun `unknown model uses safe 128k fallback until confirmed or filled`() {

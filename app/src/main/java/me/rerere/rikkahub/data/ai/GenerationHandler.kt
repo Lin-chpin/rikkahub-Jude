@@ -226,6 +226,7 @@ class GenerationHandler(
         onInputWarning: (Throwable) -> Unit = {},
         voiceCallTiming: GenerationTimingTrace? = null,
         diagnosticTurn: Int? = null,
+        onAfterToolsStep: (suspend (Int, List<UIMessage>, List<UIMessagePart.Tool>) -> MidTurnCompressionRefresh?)? = null,
     ): Flow<GenerationChunk> = flow {
         val provider = providerOverride ?: model.findProvider(settings.providers)
             ?: error("Provider not found")
@@ -235,7 +236,9 @@ class GenerationHandler(
         val initialMessages = messages
         val resumesPendingTools = initialMessages.lastOrNull()?.getTools()?.any { it.canResumeExecution } == true
         val continuationBoundary = initialMessages.size - if (resumesPendingTools) 1 else 0
-        val stablePrefix = contextMessagesForGeneration(assistant, initialMessages.take(continuationBoundary))
+        var stablePrefix = contextMessagesForGeneration(assistant, initialMessages.take(continuationBoundary))
+        var activeContextSummary = conversationContextSummary
+        var activeUsageContextVersion = conversationUsageContextVersion
         val initialContextMessages = generationStepContextMessages(stablePrefix, continuationBoundary, initialMessages)
         val protectReferencedImages = requestSource != "Heartbeat"
         val historicalImageSupplementUrl = initialContextMessages.historicalImageSupplementUrl(protectReferencedImages)
@@ -375,8 +378,8 @@ class GenerationHandler(
                         processingStatus = processingStatus,
                         onInputWarning = onInputWarning,
                         conversationSystemPrompt = conversationSystemPrompt,
-                        conversationContextSummary = conversationContextSummary,
-                        conversationUsageContextVersion = conversationUsageContextVersion,
+                        conversationContextSummary = activeContextSummary,
+                        conversationUsageContextVersion = activeUsageContextVersion,
                         conversationModeInjectionIds = conversationModeInjectionIds,
                         conversationLorebookIds = conversationLorebookIds,
                         extraSystemPrompt = extraSystemPrompt,
@@ -618,6 +621,16 @@ class GenerationHandler(
             if (executedTools.all {
                     it.toolName == CHAT_VOICE_REPLY_TOOL_NAME && it.chatVoiceReplyError() == null
                 }) break
+            val waitingForTools = messages.lastOrNull()?.getTools()?.any {
+                it.isPending || it.canResumeExecution
+            } == true
+            if (!waitingForTools && stepIndex + 1 < stepLimit.requestCount) {
+                onAfterToolsStep?.invoke(stepIndex, messages, executedTools)?.let { refreshed ->
+                    stablePrefix = refreshed.stablePrefix
+                    activeContextSummary = refreshed.conversationContextSummary
+                    activeUsageContextVersion = refreshed.conversationUsageContextVersion
+                }
+            }
         }
 
         if (pendingHistoricalImages.isNotEmpty()) {

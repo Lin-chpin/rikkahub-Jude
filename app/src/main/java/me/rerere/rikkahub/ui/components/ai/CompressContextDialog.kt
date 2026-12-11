@@ -111,6 +111,14 @@ internal fun CompressContextDialog(
                         Text(stringResource(R.string.compression_context_automatic_hint))
                         Text(
                             stringResource(
+                                R.string.compression_context_model_window,
+                                formatCompressionTokens(budget.modelContextTokens.toLong()),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            stringResource(
                                 R.string.compression_context_usage,
                                 formatCompressionTokens(usedTokens), formatCompressionTokens(triggerTokens.toLong()),
                                 compressionUsagePercent(usedTokens, triggerTokens),

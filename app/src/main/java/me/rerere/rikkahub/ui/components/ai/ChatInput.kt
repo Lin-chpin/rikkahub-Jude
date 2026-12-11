@@ -560,6 +560,7 @@ fun ChatInput(
                                 SubscriptionQuotaButton(model = compressionChatModel, compact = true)
                                 if (!assistant.contextMessageLimitEnabled) {
                                     CompressionProgressButton(
+                                        isSettingsReady = !settings.init,
                                         budget = compressionBudget,
                                         usedTokens = compressionUsedTokens,
                                         triggerTokens = compressionTrigger,

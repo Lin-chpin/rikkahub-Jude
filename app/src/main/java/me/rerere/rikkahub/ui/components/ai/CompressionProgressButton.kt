@@ -34,11 +34,15 @@ internal fun CompressionProgressButton(
     usedTokens: Long,
     triggerTokens: Int,
     onClick: () -> Unit,
+    isSettingsReady: Boolean = true,
 ) {
     val context = LocalContext.current
     val unknownMessage = stringResource(R.string.compression_context_unknown_toast)
-    LaunchedEffect(budget.targetKey, budget.showUnknownHintBadge) {
-        if (budget.showUnknownHintBadge && notifiedUnknownCompressionModels.add(budget.targetKey)) {
+    LaunchedEffect(isSettingsReady, budget.targetKey, budget.showUnknownHintBadge) {
+        if (!isSettingsReady || !budget.showUnknownHintBadge || budget.targetKey == "chat:unavailable") {
+            return@LaunchedEffect
+        }
+        if (notifiedUnknownCompressionModels.add(budget.targetKey)) {
             Toast.makeText(context, unknownMessage, Toast.LENGTH_SHORT).show()
         }
     }
@@ -68,7 +72,7 @@ internal fun CompressionProgressButton(
             trackColor = MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier.size(20.dp),
         )
-        if (budget.showUnknownHintBadge) {
+        if (isSettingsReady && budget.showUnknownHintBadge) {
             Text("?", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
         }
     }

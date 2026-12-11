@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.compressionUsageContextVersion
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
@@ -53,14 +54,15 @@ internal fun resolveCompressionContextBudget(settings: Settings, chatModel: Mode
     val hasManual = savedWindow != null && model?.contextLengthFromApi != true
     val autoResolved = (savedWindow != null && model?.contextLengthFromApi == true) || registeredWindow != null
     val window = savedWindow ?: registeredWindow ?: DEFAULT_FALLBACK_MODEL_CONTEXT_TOKENS
+    val canIdentifyModel = !settings.init && model != null
     return CompressionContextBudget(
         targetKey = targetKey,
         modelContextTokens = window,
         autoCompressTriggerTokens = modelContextSafetyTriggerTokens(window),
         isAutoResolved = autoResolved,
         hasManualContextLength = hasManual,
-        showUnknownHintBadge = !autoResolved && !hasManual && model?.contextLengthFallbackConfirmed != true,
-        showManualContextField = !autoResolved,
+        showUnknownHintBadge = canIdentifyModel && !autoResolved && !hasManual && model.contextLengthFallbackConfirmed != true,
+        showManualContextField = canIdentifyModel && !autoResolved,
     )
 }
 
@@ -75,6 +77,10 @@ private fun modelContextSafetyTriggerTokens(window: Int): Int {
 internal fun chatModelSafetyTriggerTokens(model: Model?): Int? = model?.let {
     (it.contextLength?.takeIf { length -> length > 0 } ?: ModelRegistry.resolveContextLength(it.modelId))
         ?.let(::modelContextSafetyTriggerTokens)
+}
+
+internal fun chatModelContextWindowTokens(model: Model?): Int? = model?.let {
+    it.contextLength?.takeIf { length -> length > 0 } ?: ModelRegistry.resolveContextLength(it.modelId)
 }
 
 internal fun effectiveAutoCompressionTriggerTokens(
@@ -115,6 +121,36 @@ internal fun currentCompressionContextTokens(conversation: Conversation): Long {
     }
     return messages.sumOf { estimateContextMessageTokens(it).toLong() } +
         conversation.compressedSummary?.takeIf { it.isNotBlank() }?.let(::estimateCompressionTokens).orZero()
+}
+
+internal fun estimateToolOutputsTokens(executedTools: List<UIMessagePart.Tool>): Long =
+    executedTools.sumOf { estimateCompressionTokens("${it.toolName}: ${it.output}").toLong() }
+
+internal fun midTurnCompressionPlan(
+    conversation: Conversation,
+    config: AutoCompressConfig?,
+    budget: CompressionContextBudget,
+    chatModelSafetyTriggerTokens: Int? = null,
+    chatModelWindowTokens: Int? = null,
+    executedToolsInStep: List<UIMessagePart.Tool>,
+): AutoCompressionPlan? {
+    val visibleCount = conversation.visibleMessageNodes.size
+    if (visibleCount <= 2) return null
+    val keep = (config?.keepRecentMessages?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_KEEP_RECENT).coerceAtLeast(2)
+    val contextVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.activeCompressedMessageNodeIds)
+    val latest = conversation.visibleMessageNodes.lastOrNull()?.currentMessage
+    val latestUsage = latest?.usage
+    // A matching usage snapshot precedes this step's in-place tool outputs. Fallback estimation
+    // already reads the completed parts, so adding them a second time would overestimate.
+    val hasCurrentUsage = latest?.role == MessageRole.ASSISTANT &&
+        latestUsage?.promptTokensReported == true && latestUsage.contextVersion == contextVersion
+    val estimated = currentCompressionContextTokens(conversation) +
+        if (hasCurrentUsage) estimateToolOutputsTokens(executedToolsInStep) else 0L
+    if (estimated < effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens)) return null
+    if (visibleCount > keep) return AutoCompressionPlan(keep, compressVisibleNodes = true)
+    val physicalWindow = minOf(budget.modelContextTokens, chatModelWindowTokens ?: budget.modelContextTokens)
+    if (estimated < (physicalWindow * 0.95).toLong()) return null
+    return AutoCompressionPlan((visibleCount / 2).coerceIn(2, visibleCount - 1), compressVisibleNodes = true)
 }
 
 private fun estimateContextMessageTokens(message: UIMessage): Int =

@@ -1,0 +1,60 @@
+package me.rerere.rikkahub.service
+
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.AutoCompressConfig
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.uuid.Uuid
+
+class MidTurnCompressionPlanTest {
+    private val budget = CompressionContextBudget("test", 10_000, 8_500, true, false, false, false)
+    private val config = AutoCompressConfig(keepRecentMessages = 2)
+    private fun history(outputSize: Int, usage: TokenUsage? = TokenUsage(promptTokens = 8_000)): Pair<Conversation, UIMessagePart.Tool> {
+        val tool = UIMessagePart.Tool("call", "search", "{}", listOf(UIMessagePart.Text("中".repeat(outputSize))))
+        return Conversation(assistantId = Uuid.random(), messageNodes = listOf(
+            MessageNode.of(UIMessage.user("old")), MessageNode.of(UIMessage.assistant("old answer")),
+            MessageNode.of(UIMessage.user("current")), MessageNode.of(UIMessage.assistant("").copy(parts = listOf(tool), usage = usage)),
+        )) to tool
+    }
+
+    @Test fun completedToolOutputInTheUsageMessageCrossesTheThreshold() {
+        val (conversation, tool) = history(800)
+        assertEquals(8_000L, currentCompressionContextTokens(conversation))
+        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(conversation, config, budget, executedToolsInStep = listOf(tool)))
+    }
+
+    @Test fun currentTurnAloneIsNeverCompressed() {
+        val (conversation, tool) = history(30_000)
+        assertNull(midTurnCompressionPlan(conversation.copy(messageNodes = conversation.messageNodes.takeLast(2)), config, budget, executedToolsInStep = listOf(tool)))
+    }
+
+    @Test fun emergencyUsesTheActualSmallerChatWindow() {
+        val (conversation, tool) = history(1_700)
+        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(
+            conversation, config.copy(keepRecentMessages = 32), budget.copy(modelContextTokens = 100_000),
+            chatModelSafetyTriggerTokens = 8_500, chatModelWindowTokens = 10_000, executedToolsInStep = listOf(tool),
+        ))
+        assertNull(midTurnCompressionPlan(conversation, config.copy(keepRecentMessages = 32), budget.copy(modelContextTokens = 100_000),
+            chatModelSafetyTriggerTokens = 8_500, chatModelWindowTokens = 20_000, executedToolsInStep = listOf(tool)))
+    }
+
+    @Test fun fallbackAlreadyIncludesOutputsAndDoesNotCountThemTwice() {
+        val (conversation, tool) = history(5_000, usage = null)
+        val estimate = currentCompressionContextTokens(conversation)
+        assertTrue(estimate < 8_500)
+        assertNull(midTurnCompressionPlan(conversation, config, budget, executedToolsInStep = listOf(tool)))
+        val staleUsage = conversation.copy(compressedSummary = "new summary", messageNodes = conversation.messageNodes.map { node ->
+            if (node == conversation.messageNodes.last()) node.copy(messages = listOf(node.currentMessage.copy(usage = TokenUsage(promptTokens = 90_000)))) else node
+        })
+        assertNull(midTurnCompressionPlan(staleUsage, config, budget, executedToolsInStep = listOf(tool)))
+    }
+
+    @Test fun configuredSingleMessageRetentionStillKeepsAtLeastTwoNodes() {
+        val (conversation, tool) = history(800)
+        assertEquals(2, midTurnCompressionPlan(conversation, config.copy(keepRecentMessages = 1), budget, executedToolsInStep = listOf(tool))?.keepRecentMessages)
+    }
+}

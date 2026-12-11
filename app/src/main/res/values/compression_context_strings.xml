@@ -1,7 +1,8 @@
 <resources>
     <string name="compression_context_unknown_toast">Model context window is unknown. Estimating 128k; tap the input progress ring to enter its size.</string>
     <string name="compression_context_automatic_hint">You can compress manually before the ring fills; otherwise compression starts automatically.</string>
-    <string name="compression_context_usage">About %1$s / %2$s (%3$d%%)</string>
+    <string name="compression_context_model_window">Model context window: %1$s</string>
+    <string name="compression_context_usage">Current context: %1$s / auto-compression threshold: %2$s (%3$d%%)</string>
     <string name="compression_context_manual_title">★ Enter the model context window</string>
     <string name="compression_context_manual_label">Model context window (k)</string>
     <string name="compression_context_manual_hint">The window is unknown; estimating 128k. Enter the actual limit to avoid early compression or overflow.</string>
