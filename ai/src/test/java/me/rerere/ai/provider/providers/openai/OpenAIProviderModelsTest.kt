@@ -123,4 +123,45 @@ class OpenAIProviderModelsTest {
         assertTrue(models.first().tools.isEmpty())
         assertEquals("gpt-image-2", models.last().modelId)
     }
+
+    @Test
+    fun `model metadata reads positive API windows and ordered compatibility fallbacks`() {
+        val models = parseOpenAIModels("""{"data":[
+            {"id":"root","context_length":128000,"max_context_length":256000},
+            {"id":"compat","context_length":0,"max_context_length":64000},
+            {"id":"router","top_provider":{"context_length":200000}},
+            {"id":"string","context_length":"32000"}
+        ]}""")
+        assertEquals(listOf(128_000, 64_000, 200_000, 32_000), models.map { it.contextLength })
+        assertTrue(models.all { it.contextLengthFromApi })
+        assertTrue(models.none { it.contextLengthFallbackConfirmed })
+    }
+
+    @Test
+    fun `invalid or missing API windows remain unresolved without failing the catalog`() {
+        val models = parseOpenAIModels("""{"data":[
+            {"id":"absent"},
+            {"id":"zero","context_length":0},
+            {"id":"negative","context_length":-1},
+            {"id":"fraction","context_length":1.5},
+            {"id":"overflow","context_length":2147483648},
+            {"id":"object","context_length":{}},
+            {"id":"array","context_length":[]},
+            {"id":"null","context_length":null}
+        ]}""")
+        assertEquals(8, models.size)
+        assertTrue(models.all { it.contextLength == null })
+        assertTrue(models.none { it.contextLengthFromApi })
+    }
+
+    @Test
+    fun `model context fields deserialize compatibly and survive a save round trip`() {
+        val legacy = Json.decodeFromString<me.rerere.ai.provider.Model>("""{"modelId":"unknown"}""")
+        assertNull(legacy.contextLength)
+        assertTrue(!legacy.contextLengthFromApi)
+        assertTrue(!legacy.contextLengthFallbackConfirmed)
+        val saved = legacy.copy(contextLength = 64_000, contextLengthFromApi = true, contextLengthFallbackConfirmed = true)
+        val encoded = Json.encodeToString(me.rerere.ai.provider.Model.serializer(), saved)
+        assertEquals(saved, Json.decodeFromString<me.rerere.ai.provider.Model>(encoded))
+    }
 }

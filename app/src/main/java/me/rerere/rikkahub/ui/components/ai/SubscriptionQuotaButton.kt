@@ -92,7 +92,7 @@ private fun titleMentionsWindow(title: String, windowLabel: String): Boolean {
 }
 
 @Composable
-internal fun SubscriptionQuotaButton(model: Model?) {
+internal fun SubscriptionQuotaButton(model: Model?, compact: Boolean = false) {
     val settings = LocalSettings.current
     val provider = model?.findProvider(settings.providers)
     val isGeminiSubscription = provider is ProviderSetting.Google &&
@@ -143,6 +143,7 @@ internal fun SubscriptionQuotaButton(model: Model?) {
     }
 
     ToggleSurface(
+        modifier = if (compact) Modifier.size(36.dp) else Modifier,
         checked = showDialog,
         onClick = {
             rows = emptyList()
@@ -156,13 +157,13 @@ internal fun SubscriptionQuotaButton(model: Model?) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = HugeIcons.Time02,
                     contentDescription = stringResource(R.string.subscription_quota_button),
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                 )
             }
         }

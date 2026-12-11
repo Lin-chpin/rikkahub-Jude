@@ -310,4 +310,31 @@ class GoogleProviderReasoningTest {
         val builtInKeys = builtInBody.keys.toList()
         assertTrue(builtInKeys.indexOf("tools") < builtInKeys.indexOf("contents"))
     }
+
+    @Test
+    fun `model list preserves positive input windows without confusing output limits`() {
+        val models = parseGoogleModelList(Json.parseToJsonElement("""{"models":[
+            {"name":"models/gemini-2.5-pro","inputTokenLimit":1048576,"outputTokenLimit":65536},
+            {"name":"models/gemini-3.8-flash","inputTokenLimit":"64000"},
+            {"name":"models/gemini-unknown","outputTokenLimit":128000}
+        ]}""").jsonObject)
+        assertEquals(listOf(1_048_576, 64_000, null), models.map { it.contextLength })
+        assertEquals(listOf(true, true, false), models.map { it.contextLengthFromApi })
+        assertTrue(models.none { it.contextLengthFallbackConfirmed })
+    }
+
+    @Test
+    fun `model list ignores malformed input limits while retaining each model`() {
+        val models = parseGoogleModelList(Json.parseToJsonElement("""{"models":[
+            {"name":"models/gemini-zero","inputTokenLimit":0},
+            {"name":"models/gemini-negative","inputTokenLimit":-1},
+            {"name":"models/gemini-fraction","inputTokenLimit":1.5},
+            {"name":"models/gemini-overflow","inputTokenLimit":2147483648},
+            {"name":"models/gemini-object","inputTokenLimit":{}},
+            {"name":"models/gemini-null","inputTokenLimit":null}
+        ]}""").jsonObject)
+        assertEquals(6, models.size)
+        assertTrue(models.all { it.contextLength == null })
+        assertTrue(models.none { it.contextLengthFromApi })
+    }
 }

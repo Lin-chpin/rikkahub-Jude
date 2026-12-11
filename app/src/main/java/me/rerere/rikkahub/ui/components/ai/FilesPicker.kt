@@ -42,7 +42,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
@@ -60,7 +59,6 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.components.ui.ExtensionSelector
 import me.rerere.rikkahub.ui.components.ui.permission.PermissionCamera
@@ -78,21 +76,11 @@ internal fun FilesPicker(
     assistant: Assistant,
     state: ChatInputState,
     mcpManager: McpManager,
-    onCompressContext: (
-        additionalPrompt: String,
-        targetTokens: Int,
-        keepRecentMessages: Int,
-        autoCompress: Boolean,
-        triggerTokens: Int?,
-    ) -> Job,
-    onSaveAutoCompressConfig: (AutoCompressConfig) -> Unit,
     onUpdateAssistant: (Assistant) -> Unit,
     onUpdateConversation: (Conversation) -> Unit,
     showInjectionSheet: Boolean,
     onShowInjectionSheetChange: (Boolean) -> Unit,
-    showCompressDialog: Boolean,
-    onShowCompressDialogChange: (Boolean) -> Unit,
-    onDismiss: () -> Unit,
+    onOpenCompressDialog: () -> Unit,
     onTakePic: () -> Unit,
     onPickImage: () -> Unit,
     onPickVideo: () -> Unit,
@@ -102,11 +90,6 @@ internal fun FilesPicker(
     val glass = LocalLiquidGlass.current.enabled
     val settings = LocalSettings.current
     val provider = settings.getCurrentChatModel()?.findProvider(providers = settings.providers)
-    val autoCompressConfig = if (assistant.allowConversationSystemPrompt) {
-        conversation.autoCompressConfig
-    } else {
-        assistant.autoCompressConfig
-    }
 
     CompositionLocalProvider(LocalWorkspaceGlass provides glass) {
         Column(
@@ -211,7 +194,7 @@ internal fun FilesPicker(
                     .clip(MaterialTheme.shapes.large)
                     .then(if (glass) Modifier.liquidGlassChrome(MaterialTheme.shapes.large) else Modifier)
                     .clickable {
-                        onShowCompressDialogChange(true)
+                        onOpenCompressDialog()
                     },
             )
         }
@@ -227,33 +210,6 @@ internal fun FilesPicker(
             onUpdateAssistant = onUpdateAssistant,
             onUpdateConversation = onUpdateConversation,
             onDismiss = { onShowInjectionSheetChange(false) })
-    }
-
-    // Compress Context Dialog
-    if (showCompressDialog) {
-        CompressContextDialog(
-            autoCompressConfig = autoCompressConfig,
-            onDismiss = {
-                onShowCompressDialogChange(false)
-                onDismiss()
-            },
-            onSaveConfig = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens ->
-                onSaveAutoCompressConfig(
-                    AutoCompressConfig(
-                        enabled = autoCompress,
-                        additionalPrompt = additionalPrompt,
-                        targetTokens = targetTokens,
-                        keepRecentMessages = keepRecentMessages,
-                        triggerTokens = triggerTokens,
-                    )
-                )
-                onShowCompressDialogChange(false)
-                onDismiss()
-            },
-            onConfirm = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens ->
-                onCompressContext(additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens)
-            },
-        )
     }
 }
 

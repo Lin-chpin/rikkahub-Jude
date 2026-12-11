@@ -177,6 +177,13 @@ fun ChatMessage(
         }
         return
     }
+    if (hideThinkingAndToolCardsInChat && !loading && message.role == MessageRole.ASSISTANT &&
+        chatVoiceReply == null && !pendingChatVoiceReply && message.translation == null &&
+        message.annotations.none { it is UIMessageAnnotation.UrlCitation || it is UIMessageAnnotation.StreamOutputStopped } &&
+        !message.parts.hasChatDisplayContent(message.annotations, hideThinkingAndToolCards = true)
+    ) {
+        return
+    }
     val appSettings = LocalSettings.current
     val settings = appSettings.displaySetting
     val chatTts = rememberChatTtsPlayback()
@@ -197,7 +204,7 @@ fun ChatMessage(
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (!message.parts.isEmptyUIMessage()) {
+        if (!hideThinkingAndToolCardsInChat && !message.parts.isEmptyUIMessage()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth(),
@@ -244,6 +251,7 @@ fun ChatMessage(
                         onClearSegmentTranslation = onClearChatVoiceSegmentTranslation,
                         onToolApproval = onToolApproval,
                         onToolAnswer = onToolAnswer,
+                        hideThinkingAndToolCardsInChat = hideThinkingAndToolCardsInChat,
                     )
                 }
 
@@ -339,7 +347,7 @@ fun ChatMessage(
             }
         }
 
-        if (!pendingChatVoiceReply) {
+        if (!pendingChatVoiceReply && !hideThinkingAndToolCardsInChat) {
             ProvideTextStyle(textStyle) {
                 ChatMessageNerdLine(
                     message = message,

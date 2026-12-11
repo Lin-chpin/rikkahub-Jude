@@ -10,6 +10,10 @@ import android.os.PowerManager
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +25,16 @@ class SentinelObservationFailure(val code: String, val pause: Boolean) : Excepti
 
 /** Only system-authorized screenshots and window ownership; no text or titles are inspected. */
 class SentinelCaptureService : AccessibilityService() {
-    override fun onServiceConnected() { connected = this; availability.value = ready() }
+    private val recoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        connected = this
+        availability.value = ready()
+        if (ready()) recoveryScope.launch {
+            SentinelReadiness.onAccessibilityConnected(applicationContext)
+        }
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) { windowRevision.incrementAndGet() }
     override fun onInterrupt() = Unit
     override fun onUnbind(intent: android.content.Intent?): Boolean {
@@ -29,6 +42,7 @@ class SentinelCaptureService : AccessibilityService() {
         return super.onUnbind(intent)
     }
     override fun onDestroy() {
+        recoveryScope.cancel()
         if (connected === this) { connected = null; availability.value = false }
         super.onDestroy()
     }

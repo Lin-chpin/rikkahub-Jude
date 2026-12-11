@@ -17,6 +17,10 @@ data class Model(
     val abilities: List<ModelAbility> = emptyList(),
     val tools: Set<BuiltInTools> = emptySet(),
     val providerOverwrite: ProviderSetting? = null,
+    val contextLength: Int? = null,
+    val contextLengthFallbackConfirmed: Boolean = false,
+    // API metadata may refresh; a manual override must survive model-list refreshes.
+    val contextLengthFromApi: Boolean = false,
 )
 
 @Serializable

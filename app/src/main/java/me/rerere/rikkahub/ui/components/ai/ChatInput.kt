@@ -56,9 +56,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlassWorkspace
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlassHaze
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -118,6 +120,10 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.QuickMessage
+import me.rerere.rikkahub.service.resolveCompressionContextBudget
+import me.rerere.rikkahub.service.currentCompressionContextTokens
+import me.rerere.rikkahub.service.chatModelSafetyTriggerTokens
+import me.rerere.rikkahub.service.effectiveAutoCompressionTriggerTokens
 import me.rerere.rikkahub.ui.components.ui.KeepScreenOn
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
@@ -157,12 +163,38 @@ fun ChatInput(
         triggerTokens: Int?,
     ) -> Job,
     onSaveAutoCompressConfig: (AutoCompressConfig) -> Unit,
+    onSaveCompressionContext: (targetKey: String, contextLength: Int?, fallbackConfirmed: Boolean) -> Job,
+    showCompressDialog: Boolean,
+    onShowCompressDialogChange: (Boolean) -> Unit,
+    onOpenCompressDialog: () -> Unit,
+    compressSuggestedContextTokens: Int? = null,
+    forceShowManualContextField: Boolean = false,
     onCancelClick: () -> Unit,
     onSendClick: () -> Unit,
     onLongSendClick: () -> Unit,
 ) {
     val toaster = LocalToaster.current
     val assistant = settings.getAssistantById(conversation.assistantId) ?: settings.getCurrentAssistant()
+    val compressionChatModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+    val compressionBudget = remember(settings, compressionChatModel) {
+        resolveCompressionContextBudget(settings, compressionChatModel)
+    }
+    val compressionTrigger = effectiveAutoCompressionTriggerTokens(
+        compressionBudget, chatModelSafetyTriggerTokens(compressionChatModel),
+    )
+    val compressionUsedTokens by produceState(0L, conversation, assistant.contextMessageLimitEnabled, showCompressDialog) {
+        value = if (assistant.contextMessageLimitEnabled && !showCompressDialog) 0L else withContext(Dispatchers.Default) {
+            currentCompressionContextTokens(conversation)
+        }
+    }
+    val autoCompressConfig = if (assistant.allowConversationSystemPrompt) conversation.autoCompressConfig else assistant.autoCompressConfig
+    val independentCompressionApi = settings.compressOpenAIConfig.takeIf { it.enabled && it.modelId.isNotBlank() }
+    val selectedCompressionModel = settings.compressModelId?.let(settings::findModelById) ?: compressionChatModel
+    val manualCompressionContextLength = if (independentCompressionApi != null) {
+        independentCompressionApi.contextLength?.takeIf { it > 0 && !independentCompressionApi.contextLengthFromApi }
+    } else {
+        selectedCompressionModel?.takeUnless { it.contextLengthFromApi }?.contextLength?.takeIf { it > 0 }
+    }
     val liquidGlass = LocalLiquidGlass.current.enabled
     val hazeTintColor = MaterialTheme.colorScheme.surfaceContainerLow
     val inputHazeStyle = HazeMaterials.thin(containerColor = hazeTintColor)
@@ -187,11 +219,10 @@ fun ChatInput(
 
     var expand by remember { mutableStateOf(ExpandState.Collapsed) }
     var showInjectionSheet by remember { mutableStateOf(false) }
-    var showCompressDialog by remember { mutableStateOf(false) }
     fun dismissExpand() {
         expand = ExpandState.Collapsed
         showInjectionSheet = false
-        showCompressDialog = false
+        onShowCompressDialogChange(false)
     }
 
     fun expandToggle(type: ExpandState) {
@@ -463,7 +494,7 @@ fun ChatInput(
                                     .weight(1f)
                                     .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                horizontalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
                                 // Model Picker
                                 ModelSelector(
@@ -475,13 +506,14 @@ fun ChatInput(
                                     },
                                     type = ModelType.CHAT,
                                     onlyIcon = true,
+                                    compact = true,
                                     modifier = Modifier,
                                 )
 
                                 // Search
                                 val enableSearchMsg = stringResource(R.string.web_search_enabled)
                                 val disableSearchMsg = stringResource(R.string.web_search_disabled)
-                                val chatModel = settings.getCurrentChatModel()
+                                val chatModel = compressionChatModel
                                 val chatProvider = chatModel?.findProvider(settings.providers)
                                 SearchPickerButton(
                                     enableSearch = enableSearch,
@@ -501,10 +533,11 @@ fun ChatInput(
                                     onUpdateSearchService = onUpdateSearchService,
                                     model = chatModel,
                                     provider = chatProvider,
+                                    compact = true,
                                 )
 
                                 // Reasoning
-                                val model = settings.getCurrentChatModel()
+                                val model = compressionChatModel
                                 if (model?.let {
                                         ModelAbility.REASONING in (
                                             it.abilities + ModelRegistry.MODEL_ABILITIES.getData(it.modelId)
@@ -516,6 +549,7 @@ fun ChatInput(
                                             onUpdateAssistant(assistant.copy(reasoningLevel = it))
                                         },
                                         onlyIcon = true,
+                                        compact = true,
                                         supportedLevels = ((chatProvider as? ProviderSetting.Google)
                                             ?.takeIf { it.isOfficialGoogleEndpoint() }
                                             ?.let { officialGoogleReasoningLevels(model.modelId) })
@@ -523,10 +557,17 @@ fun ChatInput(
                                     )
                                 }
 
-                                SubscriptionQuotaButton(
-                                    model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId),
-                                )
+                                SubscriptionQuotaButton(model = compressionChatModel, compact = true)
+                                if (!assistant.contextMessageLimitEnabled) {
+                                    CompressionProgressButton(
+                                        budget = compressionBudget,
+                                        usedTokens = compressionUsedTokens,
+                                        triggerTokens = compressionTrigger,
+                                        onClick = { dismissExpand(); onOpenCompressDialog() },
+                                    )
+                                }
                             }
+                            Spacer(Modifier.width(8.dp))
 
                             ActionIconButton(
                                 onClick = {
@@ -627,15 +668,11 @@ fun ChatInput(
                                 state = state,
                                 assistant = assistant,
                                 mcpManager = mcpManager,
-                                onCompressContext = onCompressContext,
-                                onSaveAutoCompressConfig = onSaveAutoCompressConfig,
                                 onUpdateAssistant = onUpdateAssistant,
                                 onUpdateConversation = onUpdateConversation,
                                 showInjectionSheet = showInjectionSheet,
                                 onShowInjectionSheetChange = { showInjectionSheet = it },
-                                showCompressDialog = showCompressDialog,
-                                onShowCompressDialogChange = { showCompressDialog = it },
-                                onDismiss = { dismissExpand() },
+                                onOpenCompressDialog = { dismissExpand(); onOpenCompressDialog() },
                                 onTakePic = onLaunchCamera,
                                 onPickImage = { imagePickerLauncher.launch("image/*") },
                                 onPickVideo = { videoPickerLauncher.launch("video/*") },
@@ -646,6 +683,44 @@ fun ChatInput(
                     }
                 }
             }
+        }
+    }
+    if (showCompressDialog) {
+        // Overflow feedback corrects the chat model's limit even when compression uses another model.
+        val dialogBudget = if (forceShowManualContextField) {
+            resolveCompressionContextBudget(
+                settings.copy(compressModelId = null, compressOpenAIConfig = settings.compressOpenAIConfig.copy(enabled = false)),
+                compressionChatModel,
+            )
+        } else compressionBudget
+        val dialogTrigger = effectiveAutoCompressionTriggerTokens(dialogBudget, chatModelSafetyTriggerTokens(compressionChatModel))
+        val dialogManualContextLength = if (forceShowManualContextField) {
+            compressionChatModel?.takeUnless { it.contextLengthFromApi }?.contextLength
+        } else manualCompressionContextLength
+        key(conversation.id, dialogBudget.targetKey, forceShowManualContextField, compressSuggestedContextTokens) {
+            CompressContextDialog(
+                autoCompressConfig = autoCompressConfig,
+                budget = dialogBudget,
+                usedTokens = compressionUsedTokens,
+                triggerTokens = dialogTrigger,
+                manualContextLength = dialogManualContextLength,
+                suggestedContextTokens = compressSuggestedContextTokens,
+                forceShowManualContextField = forceShowManualContextField,
+                onDismiss = { onShowCompressDialogChange(false) },
+                onSaveModelContext = { contextLength, fallbackConfirmed ->
+                    onSaveCompressionContext(dialogBudget.targetKey, contextLength, fallbackConfirmed)
+                },
+                onSaveConfig = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens ->
+                    onSaveAutoCompressConfig(AutoCompressConfig(
+                        enabled = autoCompress,
+                        additionalPrompt = additionalPrompt,
+                        targetTokens = targetTokens,
+                        keepRecentMessages = keepRecentMessages,
+                        triggerTokens = triggerTokens,
+                    ))
+                },
+                onConfirm = onCompressContext,
+            )
         }
     }
 }

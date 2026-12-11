@@ -69,12 +69,13 @@ fun SearchPickerButton(
     onUpdateSearchService: (Int) -> Unit,
     model: Model?,
     provider: ProviderSetting?,
+    compact: Boolean = false,
 ) {
     var showSearchPicker by remember { mutableStateOf(false) }
     val currentService = settings.searchServices.getOrNull(settings.searchServiceSelected)
 
     ToggleSurface(
-        modifier = modifier,
+        modifier = if (compact) modifier.size(36.dp) else modifier,
         checked = enableSearch,
         onClick = {
             showSearchPicker = true
@@ -87,7 +88,7 @@ fun SearchPickerButton(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (enableSearch && model?.tools?.contains(BuiltInTools.Search) == true) {
@@ -98,7 +99,7 @@ fun SearchPickerButton(
                 } else if (enableSearch && currentService != null) {
                     AutoAIIcon(
                         name = currentService.displayName,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                         color = Color.Transparent,
                         iconPadding = 0.dp,
                     )

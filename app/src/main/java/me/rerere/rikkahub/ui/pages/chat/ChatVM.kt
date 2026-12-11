@@ -34,6 +34,9 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.mergeSettingsUpdate
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.service.withCompressionContextLength
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.voice.VoiceCallCompletion
@@ -334,6 +337,15 @@ class ChatVM(
     fun clearCompressionDiagnostics() {
         chatService.clearCompressionDiagnostics(_conversationId)
     }
+
+    fun saveCompressionContext(targetKey: String, contextLength: Int?, fallbackConfirmed: Boolean): Job =
+        viewModelScope.launch {
+            settingsStore.update { current ->
+                val assistant = current.getAssistantById(conversation.value.assistantId) ?: current.getCurrentAssistant()
+                val chatModel = current.findModelById(assistant.chatModelId ?: current.chatModelId)
+                current.withCompressionContextLength(chatModel, targetKey, contextLength, fallbackConfirmed)
+            }
+        }
 
     fun saveAutoCompressConfig(config: AutoCompressConfig) {
         viewModelScope.launch {

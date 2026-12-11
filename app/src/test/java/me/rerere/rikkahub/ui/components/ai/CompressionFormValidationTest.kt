@@ -5,59 +5,65 @@ import org.junit.Test
 
 class CompressionFormValidationTest {
     @Test
-    fun `automatic compression rejects missing invalid and overflowing fields for both actions`() {
-        for (compressNow in listOf(false, true)) {
-            for (invalid in listOf("", "0", "-1", "abc", "1.5", " 80", "+80", "2147483648")) {
-                assertTrue(validateCompressionForm(true, invalid, "32", compressNow).triggerError)
-                assertTrue(validateCompressionForm(true, "80", invalid, compressNow).keepRecentError)
-            }
-            assertTrue(validateCompressionForm(true, "2147484", "32", compressNow).triggerError)
+    fun `both save and compression require positive retention`() {
+        for (invalid in listOf("", "0", "-1", "abc", "1.5", " 32", "+32", "2147483648")) {
+            val result = validateCompressionForm(invalid, "", true)
+            assertTrue(result.keepRecentError)
+            assertFalse(result.isValid)
         }
+        assertEquals(47, validateCompressionForm("47", "", true).keepRecentMessages)
     }
 
     @Test
-    fun `manual confirmation requires retention and allows empty threshold`() {
-        assertFalse(validateCompressionForm(false, "", "", true).isValid)
-        val valid = validateCompressionForm(false, "", "1", true)
-        assertTrue(valid.isValid)
-        assertNull(valid.triggerTokens)
-        assertEquals(1, valid.keepRecentMessages)
+    fun `unknown window can be left blank to confirm fallback`() {
+        val result = validateCompressionForm("32", "", true)
+        assertTrue(result.isValid)
+        assertNull(result.manualContextTokens)
+        assertFalse(result.manualContextError)
     }
 
     @Test
-    fun `disabled automation may be saved without performing manual compression`() {
-        val valid = validateCompressionForm(false, "", "", false)
-        assertTrue(valid.isValid)
-        assertNull(valid.keepRecentMessages)
-        assertFalse(validateCompressionForm(false, "", "invalid", false).isValid)
-    }
-
-    @Test
-    fun `valid automatic values retain exact user choices`() {
-        for (compressNow in listOf(false, true)) {
-            val valid = validateCompressionForm(true, "80", "47", compressNow)
-            assertTrue(valid.isValid)
-            assertEquals(80000, valid.triggerTokens)
-            assertEquals(47, valid.keepRecentMessages)
+    fun `manual window validates minimum digits and overflow`() {
+        for (invalid in listOf("0", "15", "-16", "abc", "16.5", " 128", "+128", "2147484", "2147483648")) {
+            assertTrue(validateCompressionForm("1", invalid, true).manualContextError)
         }
-        assertTrue(validateCompressionForm(true, "1", "1", false).isValid)
+        assertEquals(16_000, validateCompressionForm("1", "16", true).manualContextTokens)
+        assertEquals(2_147_483_000, validateCompressionForm("1", "2147483", true).manualContextTokens)
     }
 
     @Test
-    fun `k threshold is restored without rounding legacy thresholds down`() {
-        assertEquals("", compressionTriggerTokensK(null))
-        assertEquals("80", compressionTriggerTokensK(80_000))
-        assertEquals("81", compressionTriggerTokensK(80_500))
-        assertEquals("0", compressionTriggerTokensK(0))
+    fun `hidden manual field never blocks known model window`() {
+        val result = validateCompressionForm("1", "invalid", false)
+        assertTrue(result.isValid)
+        assertNull(result.manualContextTokens)
+    }
+    @Test
+    fun `overflow correction accepts small windows without relaxing normal form`() {
+        assertTrue(validateCompressionForm("32", "4", true, minimumContextTokensK = 4).isValid)
+        assertEquals(4000, validateCompressionForm("32", "4", true, minimumContextTokensK = 4).manualContextTokens)
+        assertTrue(validateCompressionForm("32", "3", true, minimumContextTokensK = 4).manualContextError)
+        assertTrue(validateCompressionForm("32", "4", true).manualContextError)
     }
 
     @Test
-    fun `k multiplication accepts integer boundary and rejects overflow`() {
-        val maximum = validateCompressionForm(true, "2147483", "1", false)
-        assertTrue(maximum.isValid)
-        assertEquals(2_147_483_000, maximum.triggerTokens)
-        assertFalse(validateCompressionForm(true, "2147484", "1", false).isValid)
-        assertEquals(1000, validateCompressionForm(true, "1", "1", false).triggerTokens)
+    fun `reported window is conservative suggestion rather than old manual window`() {
+        assertEquals("64", initialCompressionContextTokensK(256_000, 65_536, true))
+        assertEquals("4", initialCompressionContextTokensK(null, 4096, true))
+        assertEquals("", initialCompressionContextTokensK(256_000, null, true))
+        assertEquals("256", initialCompressionContextTokensK(256_000, 65_536, false))
     }
 
+    @Test
+    fun `missing server limit placeholder stays conservative and bounded below`() {
+        assertEquals("85", compressionContextPlaceholderK(100_000))
+        assertEquals("16", compressionContextPlaceholderK(0))
+        assertEquals("16", compressionContextPlaceholderK(-1000))
+    }
+    @Test
+    fun `overflow repair requires explicit window while ordinary fallback remains optional`() {
+        val forced = validateCompressionForm("32", "", true, minimumContextTokensK = 4, manualContextRequired = true)
+        assertTrue(forced.manualContextError)
+        assertFalse(forced.isValid)
+        assertTrue(validateCompressionForm("32", "", true).isValid)
+    }
 }

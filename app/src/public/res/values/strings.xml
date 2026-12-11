@@ -178,11 +178,12 @@
   <string name="sentinel_recheck">重新检查并恢复观察</string>
   <string name="sentinel_vision_problem">请检查识图模型、接口和网络。</string>
   <string name="sentinel_permission_problem">无障碍截图服务不可用，请检查授权。</string>
-  <string name="sentinel_both_prereqs_problem">无障碍截图服务与识图模型均未就绪，哨兵已自动关闭，原参数已保留；请检查两项前置条件后重新开启。</string>
-  <string name="sentinel_auto_disabled_title">哨兵已自动关闭</string>
-  <string name="sentinel_auto_disabled_both">“%1$s”的无障碍截图权限和识图模型均未就绪，已自动关闭哨兵开关（频率、识图模型、黑名单等参数已保留），后台已切换回普通心跳。请检查无障碍与识图设置后再重新开启。</string>
-  <string name="sentinel_auto_disabled_accessibility">“%1$s”的无障碍截图权限已关闭或失效，已自动关闭哨兵开关（频率、识图模型、黑名单等参数已保留），后台已切换回普通心跳。重新开启前请一并确认无障碍权限与识图模型就绪。</string>
-  <string name="sentinel_auto_disabled_vision">“%1$s”的识图模型配置不可用或不支持图片识别，已自动关闭哨兵开关（频率、无障碍权限、黑名单等参数已保留），后台已切换回普通心跳。重新开启前请一并确认识图模型与无障碍权限就绪。</string>
+  <string name="sentinel_both_prereqs_problem">无障碍截图服务与识图模型均未就绪，哨兵已暂停，开关保持开启；请检查两项前置条件并恢复观察。</string>
+  <string name="sentinel_accessibility_paused">无障碍未开启，哨兵已暂停（点击下方按钮前往开启，开启后自动恢复）</string>
+  <string name="sentinel_auto_disabled_title">哨兵已暂停</string>
+  <string name="sentinel_auto_disabled_both">“%1$s”的系统无障碍已关闭且识图模型未就绪，哨兵已暂停，开关保持开启，后台按普通心跳运行。重新开启无障碍并修复识图配置后可恢复观察。</string>
+  <string name="sentinel_auto_disabled_accessibility">“%1$s”的系统无障碍已关闭，哨兵已暂停；重新开启无障碍后将自动恢复。开关保持开启，等待期间按普通心跳运行。</string>
+  <string name="sentinel_auto_disabled_vision">“%1$s”的识图模型配置不可用或不支持图片识别，哨兵已暂停，后台按普通心跳运行。请检查识图模型配置。</string>
   <string name="sentinel_auto_disabled_action">去检查哨兵设置</string>
   <string name="sentinel_auto_disabled_dismiss">知道了</string>
   <string name="sentinel_capture_problem">截图工具发生故障，请重新检查服务；详细原因见日志。</string>

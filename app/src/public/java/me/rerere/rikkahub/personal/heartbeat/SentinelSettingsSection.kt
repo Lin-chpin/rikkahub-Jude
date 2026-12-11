@@ -93,7 +93,7 @@ internal fun SentinelSettingsSection(
             Text(stringResource(R.string.sentinel_blocked_apps_button, config.sentinel.blockedPackages.size))
         }
         if (config.sentinel.enabled && !captureReady) {
-            Text(stringResource(R.string.sentinel_service_unbound), color = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.sentinel_accessibility_paused), color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                 Text(stringResource(R.string.sentinel_grant_permission))
             }

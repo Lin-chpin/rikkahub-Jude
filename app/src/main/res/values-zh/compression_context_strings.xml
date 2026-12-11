@@ -1,0 +1,15 @@
+<resources>
+    <string name="compression_context_unknown_toast">未识别当前模型上下文上限，暂按 128k 估算，点击输入栏进度环可手动填写</string>
+    <string name="compression_context_automatic_hint">可以在进度条满之前手动压缩，否则自动压缩。</string>
+    <string name="compression_context_usage">当前约 %1$s / %2$s（%3$d%%）</string>
+    <string name="compression_context_manual_title">★ 手动填写模型上下文上限</string>
+    <string name="compression_context_manual_label">模型上下文上限（k）</string>
+    <string name="compression_context_manual_hint">未获取到该模型窗口，暂按 128k 估算，按实际填写可防提前压缩或爆窗。</string>
+    <string name="compression_context_manual_error">请填写不小于 16k 的正整数，或留空按 128k 使用。</string>
+    <string name="compression_context_manual_small_error">请填写实际窗口上限，须为不小于 4k 的正整数。</string>
+    <string name="compression_context_server_limit_hint">已识别接口报告的窗口上限并预填建议值，请确认，保存后才生效。</string>
+    <string name="compression_context_server_unknown_hint">接口提示上下文已满，但未给出窗口数字。请按实际填写，灰色占位仅为估算。</string>
+    <string name="compression_context_overflow_explanation">这段对话已超过模型能接收的上下文上限。请先压缩历史，并确认模型窗口大小，再继续发送。</string>
+    <string name="compression_context_open_repair">去压缩并检查窗口</string>
+    <string name="compression_context_overflow_known_explanation">当前对话已超出该模型上下文上限（约%1$dk），请先压缩历史并更新模型窗口上限。</string>
+</resources>

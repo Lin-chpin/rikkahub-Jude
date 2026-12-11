@@ -41,6 +41,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
+import me.rerere.rikkahub.data.datastore.withSelectedModelContext
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -942,12 +944,19 @@ private fun CompressOpenAIModelSelector(
         baseUrl = config.baseUrl,
         chatCompletionsPath = config.chatCompletionsPath,
         useResponseApi = config.useResponseApi,
-        onModelIdChange = { modelId ->
-            vm.updateSettings(
-                settings.copy(
-                    compressOpenAIConfig = config.copy(modelId = modelId)
+        onModelIdChange = {},
+        onModelSelected = { model ->
+            vm.updateSettings { current ->
+                current.copy(compressOpenAIConfig = current.compressOpenAIConfig.withSelectedModelContext(model))
+            }
+        },
+        onModelsLoaded = { models ->
+            vm.updateSettings { current ->
+                val selected = models.firstOrNull { it.modelId == current.compressOpenAIConfig.modelId }
+                if (selected == null) current else current.copy(
+                    compressOpenAIConfig = current.compressOpenAIConfig.withSelectedModelContext(selected)
                 )
-            )
+            }
         },
         modifier = modifier,
     )
@@ -980,7 +989,16 @@ private fun CompressOpenAIConfigForm(
         },
         onBaseUrlChange = { baseUrl ->
             vm.updateSettings { current ->
-                current.copy(compressOpenAIConfig = current.compressOpenAIConfig.copy(baseUrl = baseUrl))
+                current.copy(compressOpenAIConfig = current.compressOpenAIConfig.copy(
+                    baseUrl = baseUrl,
+                    contextLength = current.compressOpenAIConfig.contextLength.takeIf {
+                        current.compressOpenAIConfig.baseUrl.trimEnd('/') == baseUrl.trimEnd('/')
+                    },
+                    contextLengthFromApi = current.compressOpenAIConfig.contextLengthFromApi &&
+                        current.compressOpenAIConfig.baseUrl.trimEnd('/') == baseUrl.trimEnd('/'),
+                    contextLengthFallbackConfirmed = current.compressOpenAIConfig.contextLengthFallbackConfirmed &&
+                        current.compressOpenAIConfig.baseUrl.trimEnd('/') == baseUrl.trimEnd('/'),
+                ))
             }
         },
         onChatCompletionsPathChange = { path ->
@@ -1006,6 +1024,8 @@ internal fun SeparateOpenAIModelSelector(
     chatCompletionsPath: String = "/chat/completions",
     useResponseApi: Boolean = false,
     onModelIdChange: (String) -> Unit,
+    onModelSelected: ((Model) -> Unit)? = null,
+    onModelsLoaded: ((List<Model>) -> Unit)? = null,
     modelType: ModelType = ModelType.CHAT,
     modifier: Modifier = Modifier,
 ) {
@@ -1020,6 +1040,7 @@ internal fun SeparateOpenAIModelSelector(
         )
     }
     val availableModels by produceState<List<Model>>(emptyList(), provider) {
+        value = emptyList()
         runCatching {
             value = providerManager.getProviderByType(provider)
                 .listModels(provider)
@@ -1036,6 +1057,9 @@ internal fun SeparateOpenAIModelSelector(
         }.onFailure {
             Log.w("SettingModelPage", "listModels failed: ${it.safeFailureDiagnostic()}")
         }
+    }
+    LaunchedEffect(availableModels, modelId) {
+        if (availableModels.isNotEmpty()) onModelsLoaded?.invoke(availableModels)
     }
     val selectedFallback = remember(modelId, availableModels) {
         modelId
@@ -1056,7 +1080,9 @@ internal fun SeparateOpenAIModelSelector(
     ModelSelector(
         modelId = selectedModelId,
         type = modelType,
-        onSelect = { model -> onModelIdChange(model.modelId) },
+        onSelect = { model ->
+            if (onModelSelected != null) onModelSelected(model) else onModelIdChange(model.modelId)
+        },
         providers = listOf(provider.copy(models = models)),
         modifier = modifier
     )

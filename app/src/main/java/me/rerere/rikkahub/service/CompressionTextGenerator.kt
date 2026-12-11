@@ -9,7 +9,6 @@ import me.rerere.rikkahub.data.ai.prompts.COMPRESS_SPEAKER_RULES
 import me.rerere.rikkahub.data.ai.prompts.COMPRESS_FACT_QUALITY_RULES
 import me.rerere.rikkahub.data.datastore.CompressOpenAIConfig
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.utils.applyPlaceholders
@@ -27,14 +26,15 @@ internal class CompressionTextGenerator(
     providerManager: ProviderManager,
     private val settings: Settings,
     private val speakers: CompressionSpeakers? = null,
+    chatModel: Model? = settings.getCurrentChatModel(),
 ) {
-    private val model = settings.compressModelId?.let(settings::findModelById)
-        ?: settings.getCurrentChatModel()
+    private val compressionModel = resolveCompressionModel(settings, chatModel)
         ?: throw IllegalStateException("No model available for compression")
-    private val provider = model.findProvider(settings.providers)
-        ?: throw IllegalStateException("Provider not found")
-    private val compressionProvider = provider.withCompressionApiOverride(settings.compressOpenAIConfig)
-    private val compressionModel = model.withCompressionModelOverride(settings.compressOpenAIConfig)
+    private val compressionProvider = if (settings.compressOpenAIConfig.enabled) {
+        ProviderSetting.OpenAI().withCompressionApiOverride(settings.compressOpenAIConfig)
+    } else {
+        compressionModel.findProvider(settings.providers) ?: throw IllegalStateException("Provider not found")
+    }
     private val providerHandler = providerManager.getProviderByType(compressionProvider)
 
     suspend fun generate(
@@ -114,5 +114,10 @@ internal fun Model.withCompressionModelOverride(
     config: CompressOpenAIConfig,
 ): Model {
     if (!config.enabled || config.modelId.isBlank()) return this
-    return copy(modelId = config.modelId.trim())
+    return copy(
+        modelId = config.modelId.trim(),
+        contextLength = config.contextLength,
+        contextLengthFallbackConfirmed = config.contextLengthFallbackConfirmed,
+        contextLengthFromApi = config.contextLengthFromApi,
+    )
 }

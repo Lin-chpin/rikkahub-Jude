@@ -122,7 +122,7 @@ internal fun readSentinelAccessibilitySignals(
 /**
  * Evaluates Sentinel prerequisites (Accessibility capture + Vision model) without blocking app startup,
  * gates heartbeat wakes to fall back to ordinary heartbeats when incomplete, and preserves Sentinel
- * parameters when auto-disabling the switch.
+ * user intent while accessibility is unavailable.
  */
 object SentinelReadiness {
     private const val TAG = "Sentinel"
@@ -132,7 +132,7 @@ object SentinelReadiness {
     private val enforceLock = Any()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private const val REBIND_GRACE_MILLIS = 4_000L
+    private const val REBIND_GRACE_MILLIS = 8_000L
     @Volatile private var rebindGraceUntil = 0L
 
     fun beginRebindGrace() = synchronized(enforceLock) {
@@ -209,8 +209,8 @@ object SentinelReadiness {
 
     /**
      * Runs before a scheduled or manual heartbeat wake creates Sentinel tools/prompts.
-     * Incomplete prerequisites fall back to an ordinary heartbeat for this run. Persist the
-     * disabled switch only when Android confirms that the accessibility service is off.
+     * Incomplete prerequisites fall back to an ordinary heartbeat for this run. A confirmed
+     * accessibility shutdown pauses observation without overwriting the user's switch.
      */
     fun enforceBeforeWake(
         context: Context,
@@ -223,17 +223,16 @@ object SentinelReadiness {
         if (!config.enabled || !config.sentinel.enabled || result.allReady) {
             return SentinelWakeGateResult(ready = config.enabled && config.sentinel.enabled && result.allReady, config = config, check = result)
         }
-        val effective = if (mutateStore && result.shouldAutoDisable) {
-            applyAutoDisable(
+        if (mutateStore && result.shouldAutoDisable) {
+            applyAccessibilityPaused(
                 context = context.applicationContext,
                 assistant = assistant,
                 fallbackConfig = config,
                 check = result,
-                rescheduleOnDisable = false,
-            ).let(::buildAutoDisabledConfig)
-        } else {
-            buildAutoDisabledConfig(config)
+                rescheduleOnPause = false,
+            )
         }
+        val effective = buildAutoDisabledConfig(config)
         return SentinelWakeGateResult(ready = false, config = effective, check = result)
     }
 
@@ -266,13 +265,54 @@ object SentinelReadiness {
         configs.forEach { config ->
             val assistant = assistantsById[config.assistantId] ?: return@forEach
             val selection = SentinelVision.configured(settings, assistant)
-            applyAutoDisable(
+            applyAccessibilityPaused(
                 context = appContext,
                 assistant = assistant,
                 fallbackConfig = config,
                 check = SentinelReadinessCheck(accessibility, SentinelVision.ready(selection, config.sentinel)),
-                rescheduleOnDisable = true,
+                rescheduleOnPause = true,
             )
+        }
+    }
+
+    fun onAccessibilityConnected(context: Context) = synchronized(enforceLock) {
+        if (!SentinelCaptureService.ready()) return@synchronized
+        val appContext = context.applicationContext
+        val rootStore = HeartbeatConfigStore(appContext)
+        val configs = try {
+            rootStore.readAllConfigs()
+        } finally {
+            rootStore.close()
+        }
+        configs.filter { it.enabled && it.sentinel.enabled }.forEach { config ->
+            val assistantId = config.assistantId?.takeIf { it.isNotBlank() } ?: return@forEach
+            val store = HeartbeatConfigStore(appContext, assistantId)
+            try {
+                if (!SentinelCaptureService.ready()) return@synchronized
+                val latest = store.read()
+                if (!latest.enabled || !latest.sentinel.enabled) return@forEach
+                val pauseReason = store.readSentinelState().pauseReason
+                if (pauseReason != SentinelReadinessCheck.REASON_ACCESSIBILITY_DISCONNECTED &&
+                    pauseReason != SentinelReadinessCheck.REASON_BOTH_UNAVAILABLE
+                ) return@forEach
+                var recovered = false
+                store.updateSentinelState { state ->
+                    when (state.pauseReason) {
+                        SentinelReadinessCheck.REASON_ACCESSIBILITY_DISCONNECTED -> {
+                            recovered = true
+                            state.copy(pauseReason = null).invalidate()
+                        }
+                        SentinelReadinessCheck.REASON_BOTH_UNAVAILABLE -> {
+                            recovered = true
+                            state.copy(pauseReason = SentinelReadinessCheck.REASON_VISION_REQUIRED).invalidate()
+                        }
+                        else -> state
+                    }
+                }
+                if (recovered) clearPendingNotice(appContext, assistantId)
+            } finally {
+                store.close()
+            }
         }
     }
 
@@ -302,12 +342,12 @@ object SentinelReadiness {
         }
     }
 
-    private fun applyAutoDisable(
+    private fun applyAccessibilityPaused(
         context: Context,
         assistant: Assistant,
         fallbackConfig: HeartbeatConfig,
         check: SentinelReadinessCheck,
-        rescheduleOnDisable: Boolean,
+        rescheduleOnPause: Boolean,
     ): HeartbeatConfig = synchronized(enforceLock) {
         val assistantId = assistant.id.toString()
         val store = HeartbeatConfigStore(context, assistantId)
@@ -319,12 +359,10 @@ object SentinelReadiness {
             // The system may have rebound while another assistant was being checked.
             if (accessibilityState(context) != SentinelAccessibilityState.DISABLED) return latest
             val now = System.currentTimeMillis()
-            val disabled = buildAutoDisabledConfig(latest)
-            store.update(disabled)
             store.updateSentinelState { it.exit(now, check.reasonCode).invalidate() }
             store.updateSentinelDiagnostics { it.complete("unavailable", check.reasonCode, now, false) }
-            if (rescheduleOnDisable && disabled.enabled) {
-                HeartbeatScheduler.scheduleNext(context, disabled, preserveRegularPlan = true)
+            if (rescheduleOnPause && latest.enabled) {
+                HeartbeatScheduler.scheduleNext(context, latest, preserveRegularPlan = true)
             }
 
             val assistantName = assistant.name.ifBlank { context.getString(R.string.app_name) }
@@ -335,6 +373,11 @@ object SentinelReadiness {
                 missingVision = check.missingVision,
                 createdAtMillis = now,
             )
+            val existing = readPendingNotices(context).any {
+                it.assistantId == assistantId && it.missingAccessibility == notice.missingAccessibility &&
+                    it.missingVision == notice.missingVision
+            }
+            if (existing) return latest
             persistNotice(context, notice)
             publishNotice(context, notice)
             val (_, message) = formatNoticeText(context, notice)
@@ -344,9 +387,9 @@ object SentinelReadiness {
                 title = context.getString(R.string.sentinel_auto_disabled_title),
                 content = message,
             )
-            Logging.log("Heartbeat", "sentinel=auto_disabled assistant=$assistantId reason=${check.reasonCode}")
-            Log.w(TAG, "auto-disabled assistant=$assistantId reason=${check.reasonCode}")
-            disabled
+            Logging.log("Heartbeat", "sentinel=accessibility_paused assistant=$assistantId reason=${check.reasonCode}")
+            Log.w(TAG, "paused assistant=$assistantId reason=${check.reasonCode}")
+            latest
         } finally {
             store.close()
         }

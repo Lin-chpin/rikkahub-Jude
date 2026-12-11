@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +66,7 @@ fun ErrorCardsDisplay(
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenCompressContext: ((Int?) -> Unit)? = null,
 ) {
     AnimatedVisibility(
         visible = errors.isNotEmpty(),
@@ -108,6 +110,7 @@ fun ErrorCardsDisplay(
                 ErrorCard(
                     error = error,
                     onDismiss = { onDismissError(error.id) },
+                    onOpenCompressContext = onOpenCompressContext,
                 )
             }
         }
@@ -119,6 +122,7 @@ fun ErrorCard(
     error: ChatError,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenCompressContext: ((Int?) -> Unit)? = null,
 ) {
     val clipboard = LocalClipboard.current
     val navController = LocalNavController.current
@@ -133,8 +137,9 @@ fun ErrorCard(
         append(error.error.safeFailureDiagnostic())
     }
 
-    LaunchedEffect(error.id, showDetails, showExportConfirmation) {
-        if (!showDetails && !showExportConfirmation) {
+    val canRepairContext = error.solution == ChatErrorSolution.CompressContext && onOpenCompressContext != null
+    LaunchedEffect(error.id, showDetails, showExportConfirmation, canRepairContext) {
+        if (!showDetails && !showExportConfirmation && !canRepairContext) {
             delay(5000)
             onDismiss()
         }
@@ -198,11 +203,21 @@ fun ErrorCard(
                     )
                 }
                 Text(
-                    text = error.error.chatErrorExplanation(),
+                    text = if (error.solution == ChatErrorSolution.CompressContext) {
+                        error.suggestedContextTokens?.takeIf { it > 0 }?.let { suggested ->
+                            stringResource(R.string.compression_context_overflow_known_explanation, (suggested / 1024).coerceAtLeast(1))
+                        } ?: stringResource(R.string.compression_context_overflow_explanation)
+                    } else error.error.chatErrorExplanation(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (canRepairContext) {
+                    Button(onClick = {
+                        onDismiss()
+                        onOpenCompressContext?.invoke(error.suggestedContextTokens)
+                    }) { Text(stringResource(R.string.compression_context_open_repair)) }
+                }
                 TextButton(onClick = { showDetails = true }) { Text("查看错误详情") }
                 if (error.solution == ChatErrorSolution.CheckTitleModelSettings) {
                     Text(

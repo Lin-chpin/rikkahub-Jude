@@ -1,0 +1,15 @@
+<resources>
+    <string name="compression_context_unknown_toast">Model context window is unknown. Estimating 128k; tap the input progress ring to enter its size.</string>
+    <string name="compression_context_automatic_hint">You can compress manually before the ring fills; otherwise compression starts automatically.</string>
+    <string name="compression_context_usage">About %1$s / %2$s (%3$d%%)</string>
+    <string name="compression_context_manual_title">★ Enter the model context window</string>
+    <string name="compression_context_manual_label">Model context window (k)</string>
+    <string name="compression_context_manual_hint">The window is unknown; estimating 128k. Enter the actual limit to avoid early compression or overflow.</string>
+    <string name="compression_context_manual_error">Enter a whole number of at least 16k, or leave blank to use 128k.</string>
+    <string name="compression_context_manual_small_error">Enter the actual context window as a whole number of at least 4k.</string>
+    <string name="compression_context_server_limit_hint">A context limit was reported by the API. Check this suggested value; it takes effect only after saving.</string>
+    <string name="compression_context_server_unknown_hint">The API reported a full context without a numeric limit. Enter the actual model window; the placeholder is only an estimate.</string>
+    <string name="compression_context_overflow_explanation">This conversation is longer than the model can accept. Compress older messages and confirm the model context window to continue.</string>
+    <string name="compression_context_open_repair">Compress and check context window</string>
+    <string name="compression_context_overflow_known_explanation">This conversation exceeds the model context window (about %1$dk). Compress history and update the model context window first.</string>
+</resources>

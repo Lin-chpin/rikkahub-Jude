@@ -31,18 +31,47 @@ internal fun factExtractionRequest(content: String, budget: Int, additional: Str
     """.trimIndent(),
 )
 
+private val REPORTED_CONTEXT_LIMIT = Regex(
+    """\b(?:maximum\s+context\s+length\s+is|context[\s_]+window\s*(?:of|is|:|=)|""" +
+        """max(?:imum)?\s+(?:input\s+)?tokens?(?:\s+limit)?\s*(?:is|of|:|=))\s*""" +
+        """([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?![0-9]|,[0-9,]|\.[0-9]|[a-z])""",
+    RegexOption.IGNORE_CASE,
+)
+private val EXPLICIT_INPUT_TOKEN_LIMIT = Regex("""\bmax(?:imum)?\s+input\s+tokens?\b""")
+private val EXPLICIT_OUTPUT_TOKEN_LIMIT = Regex(
+    """(?:\b|_)(?:output|completion)[ _-]+(?:tokens?|length|limit)(?:\b|_)|\bmax_tokens\b"""
+)
+
+internal fun Throwable.extractReportedContextLimitTokens(): Int? {
+    val seen = mutableSetOf<Throwable>()
+    var current: Throwable? = this
+    while (current != null && seen.add(current)) {
+        REPORTED_CONTEXT_LIMIT.findAll(current.message.orEmpty()).forEach { match ->
+            match.groupValues[1].replace(",", "").toIntOrNull()
+                ?.takeIf { it in 4_096..10_000_000 }?.let { return it }
+        }
+        current = current.cause
+    }
+    return null
+}
+
 internal fun Throwable.isCompressionContextLimit(): Boolean {
     if (this is CancellationException) return false
     val seen = mutableSetOf<Throwable>()
     var current: Throwable? = this
     while (current != null && seen.add(current)) {
+        if (current is CancellationException) return false
         if (current is HttpException && current.statusCode != null && current.statusCode !in setOf(400, 413, 422)) {
             return false
         }
         val message = current.message.orEmpty().lowercase()
         val code = (current as? HttpException)?.providerCode.orEmpty().lowercase()
-        if (listOf("context_length", "maximum context", "too many tokens", "token limit", "context window")
+        if (listOf("context_length", "maximum context", "context window", "context_window")
                 .any { it in message || it in code }) return true
+        if (EXPLICIT_INPUT_TOKEN_LIMIT.containsMatchIn(message)) return true
+        if (!EXPLICIT_OUTPUT_TOKEN_LIMIT.containsMatchIn("$message $code") &&
+            listOf("too many tokens", "token limit").any { it in message || it in code }
+        ) return true
         current = current.cause
     }
     return false

@@ -104,6 +104,7 @@ fun ModelSelector(
     allowClear: Boolean = false,
     additionalTypes: Set<ModelType> = emptySet(),
     unselectedLabel: String? = null,
+    compact: Boolean = false,
     onSelect: (Model) -> Unit
 ) {
     var popup by remember { mutableStateOf(false) }
@@ -153,19 +154,19 @@ fun ModelSelector(
         ToggleSurface(
             checked = false,
             onClick = { popup = true },
-            modifier = modifier,
+            modifier = if (compact) modifier.size(36.dp) else modifier,
         ) {
             Row(
                 modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (model != null) {
                         AutoAIIcon(
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                             name = model.modelId,
                             color = Color.Transparent,
                             iconPadding = 0.dp,
@@ -174,7 +175,7 @@ fun ModelSelector(
                         Icon(
                             imageVector = HugeIcons.Brain02,
                             contentDescription = stringResource(R.string.setting_model_page_chat_model),
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                         )
                     }
                 }

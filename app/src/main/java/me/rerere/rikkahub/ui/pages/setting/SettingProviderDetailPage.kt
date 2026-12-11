@@ -70,6 +70,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
+import me.rerere.rikkahub.data.datastore.withFetchedContextLength
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -391,7 +393,8 @@ private fun ModelList(
     onUpdateProvider: (ProviderSetting) -> Unit
 ) {
     val providerManager = koinInject<ProviderManager>()
-    val modelList by produceState(emptyList(), providerSetting) {
+    val catalogProvider = providerSetting.copyProvider(models = emptyList())
+    val modelList by produceState(emptyList(), catalogProvider) {
         runCatching {
             println("loading models...")
             value = providerManager.getProviderByType(providerSetting)
@@ -400,6 +403,15 @@ private fun ModelList(
                 .toList()
         }.onFailure {
             Log.w("SettingProviderDetailPage", "listModels failed: ${it.safeFailureDiagnostic()}")
+        }
+    }
+    LaunchedEffect(modelList, providerSetting.models) {
+        val fetched = modelList.associateBy { it.modelId }
+        val updatedModels = providerSetting.models.map { saved ->
+            fetched[saved.modelId]?.let(saved::withFetchedContextLength) ?: saved
+        }
+        if (updatedModels != providerSetting.models) {
+            onUpdateProvider(providerSetting.copyProvider(models = updatedModels))
         }
     }
     var expanded by rememberSaveable { mutableStateOf(true) }

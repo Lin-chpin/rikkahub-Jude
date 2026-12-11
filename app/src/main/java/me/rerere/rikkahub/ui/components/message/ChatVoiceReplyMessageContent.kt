@@ -26,6 +26,7 @@ internal fun ChatVoiceReplyMessageContent(
     onClearSegmentTranslation: ((UIMessage, Int) -> Unit)?,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)?,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)?,
+    hideThinkingAndToolCardsInChat: Boolean = false,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val supportingParts = message.parts.filterNot { part ->
@@ -34,7 +35,9 @@ internal fun ChatVoiceReplyMessageContent(
                     part.toolName == CHAT_VOICE_REPLY_TOOL_NAME &&
                     part.chatVoiceReplyError() == null)
         }
-        if (supportingParts.isNotEmpty() || message.annotations.any { it is UIMessageAnnotation.HeartbeatToolCalls }) {
+        if (supportingParts.hasChatDisplayContent(message.annotations, hideThinkingAndToolCardsInChat) ||
+            message.annotations.any { it is UIMessageAnnotation.UrlCitation }
+        ) {
             MessagePartsBlock(
                 assistant = assistant,
                 role = message.role,
@@ -45,6 +48,7 @@ internal fun ChatVoiceReplyMessageContent(
                 showElevenLabsAudioTagAnnotations = false,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
+                hideThinkingAndToolCardsInChat = hideThinkingAndToolCardsInChat,
             )
         }
         ChatVoiceReplyContent(

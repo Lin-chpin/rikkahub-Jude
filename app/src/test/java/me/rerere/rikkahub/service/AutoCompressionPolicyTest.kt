@@ -23,20 +23,40 @@ class AutoCompressionPolicyTest {
     )
     private val config = AutoCompressConfig(enabled = true, keepRecentMessages = 1, triggerTokens = 1000)
 
+    private val budget = CompressionContextBudget(
+        targetKey = "test-model", modelContextTokens = 2000, autoCompressTriggerTokens = 1000,
+        isAutoResolved = true, hasManualContextLength = false,
+        showUnknownHintBadge = false, showManualContextField = false,
+    )
+
+    private fun plan(conversation: Conversation, config: AutoCompressConfig?) =
+        autoCompressionPlan(conversation, config, budget)
+
     @Test
-    fun `only token threshold and retained count control triggering`() {
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 800, completionTokens = 199)), config))
-        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 800, completionTokens = 200)), config)?.compressVisibleNodes)
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 2000)), config.copy(keepRecentMessages = 2)))
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 2000)), config.copy(enabled = false)))
+    fun `repaired tiny model compresses before reaching its actual capacity`() {
+        val tiny = resolveCompressionContextBudget(
+            me.rerere.rikkahub.data.datastore.Settings.dummy(),
+            me.rerere.ai.provider.Model(modelId = "tiny", contextLength = 4_000),
+        )
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 3_399)), config, tiny))
+        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 3_400)), config, tiny)?.compressVisibleNodes)
     }
 
     @Test
-    fun `legacy enabled config without threshold skips visible compression`() {
+    fun `budget threshold and retained count control triggering regardless of legacy switch`() {
+        assertNull(plan(conversation(TokenUsage(promptTokens = 800, completionTokens = 199)), config))
+        assertEquals(true, plan(conversation(TokenUsage(promptTokens = 800, completionTokens = 200)), config)?.compressVisibleNodes)
+        assertNull(plan(conversation(TokenUsage(promptTokens = 2000)), config.copy(keepRecentMessages = 2)))
+        assertEquals(true, plan(conversation(TokenUsage(promptTokens = 2000)), config.copy(enabled = false))?.compressVisibleNodes)
+    }
+
+    @Test
+    fun `legacy config without threshold uses the resolved budget`() {
         val legacy = Json.decodeFromString<AutoCompressConfig>("""{"enabled":true,"keepRecentMessages":1}""")
         assertNull(legacy.triggerTokens)
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 5000)), legacy))
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = 0)))
+        assertEquals(true, plan(conversation(TokenUsage(promptTokens = 5000)), legacy)?.compressVisibleNodes)
+        assertEquals(true, plan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = 0))?.compressVisibleNodes)
+        assertEquals(true, plan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = Int.MAX_VALUE))?.compressVisibleNodes)
     }
 
     @Test
@@ -46,7 +66,7 @@ class AutoCompressionPolicyTest {
         val last = previous.copy(messageNodes = previous.messageNodes +
             MessageNode.of(UIMessage.assistant("last").copy(usage = lastRequest)))
         assertEquals(700L, currentCompressionContextTokens(last))
-        assertNull(autoCompressionPlan(last, config))
+        assertNull(plan(last, config))
         val merged = TokenUsage(promptTokens = 9000, completionTokens = 2000).merge(lastRequest)
         assertEquals(600, merged.promptTokens)
         assertEquals(100, merged.completionTokens)
@@ -58,9 +78,9 @@ class AutoCompressionPolicyTest {
         val hidden = MessageNode.of(UIMessage.user("中".repeat(20_000)))
         val small = base.copy(messageNodes = listOf(hidden) + base.messageNodes, compressedMessageNodeIds = setOf(hidden.id))
         assertTrue(currentCompressionContextTokens(small) < 1000)
-        assertNull(autoCompressionPlan(small, config))
+        assertNull(plan(small, config))
         val big = small.copy(messageNodes = small.messageNodes + MessageNode.of(UIMessage.user("中".repeat(2000))))
-        assertEquals(true, autoCompressionPlan(big, config)?.compressVisibleNodes)
+        assertEquals(true, plan(big, config)?.compressVisibleNodes)
     }
 
     @Test
@@ -68,7 +88,7 @@ class AutoCompressionPolicyTest {
         val base = conversation(TokenUsage(promptTokens = 700, completionTokens = 100))
         val appended = base.copy(messageNodes = base.messageNodes + MessageNode.of(UIMessage.user("中".repeat(300))))
         assertTrue(currentCompressionContextTokens(appended) >= 1100)
-        assertNotNull(autoCompressionPlan(appended, config))
+        assertNotNull(plan(appended, config))
     }
 
     @Test
@@ -83,17 +103,17 @@ class AutoCompressionPolicyTest {
         )!!
         val next = compressed.copy(messageNodes = compressed.messageNodes + MessageNode.of(UIMessage.user("new")))
         assertTrue(currentCompressionContextTokens(next) < 1000)
-        assertNull(autoCompressionPlan(next, config))
+        assertNull(plan(next, config))
         val usageMessage = UIMessage.assistant("fresh").withResponseUsage(
             TokenUsage(promptTokens = 800, completionTokens = 200),
             compressionUsageContextVersion(next.compressedSummary, next.activeCompressedMessageNodeIds),
         )
         val generated = next.copy(messageNodes = next.messageNodes + MessageNode.of(usageMessage))
         assertEquals(1000L, currentCompressionContextTokens(generated))
-        assertNotNull(autoCompressionPlan(generated, config))
+        assertNotNull(plan(generated, config))
         assertEquals("short stable facts", next.compressedSummary)
         assertEquals(base.messageNodes.last().currentMessage.usage, next.messageNodes.first { it.id == base.messageNodes.last().id }.currentMessage.usage)
-        assertNull(autoCompressionPlan(generated.copy(compressedSummary = "edited facts"), config))
+        assertNull(plan(generated.copy(compressedSummary = "edited facts"), config))
         val sameSummary = generated.withCompressionResultIfBaseUnchanged(
             expectedSummary = generated.compressedSummary,
             expectedCompressedNodeIds = generated.activeCompressedMessageNodeIds,
@@ -103,7 +123,7 @@ class AutoCompressionPolicyTest {
         )!!
         assertEquals(generated.compressedSummary, sameSummary.compressedSummary)
         assertTrue(sameSummary.activeCompressedMessageNodeIds.size > generated.activeCompressedMessageNodeIds.size)
-        assertNull(autoCompressionPlan(sameSummary, config))
+        assertNull(plan(sameSummary, config))
 
     }
 
@@ -112,8 +132,32 @@ class AutoCompressionPolicyTest {
         val base = conversation()
         val hidden = base.messageNodes.first().id
         val recovering = base.copy(compressedMessageNodeIds = setOf(hidden))
-        val plan = autoCompressionPlan(recovering, config.copy(triggerTokens = null))
+        val plan = plan(recovering, config.copy(triggerTokens = null))
         assertNotNull(plan)
         assertEquals(false, plan?.compressVisibleNodes)
+    }
+
+    @Test
+    fun `missing or invalid saved keep count defaults to 32 messages`() {
+        fun history(count: Int) = Conversation(
+            assistantId = Uuid.random(),
+            messageNodes = List(count - 1) { MessageNode.of(UIMessage.user("old")) } +
+                MessageNode.of(UIMessage.assistant("reply").copy(usage = TokenUsage(promptTokens = 2000))),
+        )
+        assertNull(plan(history(32), null))
+        assertEquals(AutoCompressionPlan(32, true), plan(history(33), null))
+        assertEquals(AutoCompressionPlan(32, true), plan(history(33), config.copy(keepRecentMessages = 0)))
+        assertEquals(AutoCompressionPlan(32, true), plan(history(33), config.copy(keepRecentMessages = -1)))
+    }
+
+    @Test
+    fun `smaller chat window takes precedence over the compression model budget`() {
+        val largeBudget = budget.copy(autoCompressTriggerTokens = 108_800)
+        val chatTrigger = chatModelSafetyTriggerTokens(me.rerere.ai.provider.Model(contextLength = 32_000))
+        assertEquals(16_000, chatTrigger)
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 15_999)), config, largeBudget, chatTrigger))
+        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), config, largeBudget, chatTrigger)?.compressVisibleNodes)
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), config, largeBudget))
+        assertEquals(108_800, effectiveAutoCompressionTriggerTokens(largeBudget, 200_000))
     }
 }

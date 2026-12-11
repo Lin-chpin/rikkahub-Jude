@@ -56,6 +56,7 @@ fun ReasoningButton(
     reasoningLevel: ReasoningLevel,
     onUpdateReasoningLevel: (ReasoningLevel) -> Unit,
     supportedLevels: List<ReasoningLevel> = levels,
+    compact: Boolean = false,
 ) {
     val availableLevels = supportedLevels.ifEmpty { levels }
     val displayedLevel = reasoningLevel.takeIf { it in availableLevels }
@@ -81,7 +82,7 @@ fun ReasoningButton(
     ToggleSurface(
         checked = displayedLevel.isEnabled,
         onClick = { showPicker = true },
-        modifier = modifier.semantics { contentDescription = description },
+        modifier = (if (compact) modifier.size(36.dp) else modifier).semantics { contentDescription = description },
     ) {
         Row(
             modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
@@ -89,7 +90,7 @@ fun ReasoningButton(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 ReasoningIcon(displayedLevel)

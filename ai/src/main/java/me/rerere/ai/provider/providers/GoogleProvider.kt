@@ -121,9 +121,12 @@ internal fun parseGoogleModelList(body: JsonObject): List<Model> {
             modelId.contains("gemini", ignoreCase = true) && !modelId.contains("embedding", ignoreCase = true) -> ModelType.CHAT
             else -> return@mapNotNull null
         }
+        val contextLength = modelObject["inputTokenLimit"]?.jsonPrimitiveOrNull?.intOrNull?.takeIf { it > 0 }
         Model(
             modelId = modelId,
             displayName = modelObject["displayName"]?.jsonPrimitiveOrNull?.contentOrNull ?: modelId,
+            contextLength = contextLength,
+            contextLengthFromApi = contextLength != null,
             type = type,
             outputModalities = if (type == ModelType.IMAGE) listOf(Modality.IMAGE) else listOf(Modality.TEXT),
         )

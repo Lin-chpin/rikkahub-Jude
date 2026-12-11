@@ -715,6 +715,9 @@ data class CompressOpenAIConfig(
     val baseUrl: String = "https://api.openai.com/v1",
     val chatCompletionsPath: String = "/chat/completions",
     val useResponseApi: Boolean = false,
+    val contextLength: Int? = null,
+    val contextLengthFallbackConfirmed: Boolean = false,
+    val contextLengthFromApi: Boolean = false,
 )
 
 @Serializable

@@ -1,5 +1,8 @@
 package me.rerere.ai.provider.providers.openai
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -53,9 +56,17 @@ internal fun parseOpenAIModels(body: String, authType: OpenAIAuthType = OpenAIAu
             ModelRegistry.isOpenAIImageGenerationModel(id) -> ModelType.IMAGE
             else -> ModelType.CHAT
         }
+        val topProvider = modelObj["top_provider"] as? JsonObject
+        val contextLength = sequenceOf(
+            modelObj["context_length"],
+            modelObj["max_context_length"],
+            topProvider?.get("context_length"),
+        ).mapNotNull { (it as? JsonPrimitive)?.intOrNull?.takeIf { value -> value > 0 } }.firstOrNull()
         Model(
             modelId = id,
             displayName = displayName,
+            contextLength = contextLength,
+            contextLengthFromApi = contextLength != null,
             type = type,
             outputModalities = if (type == ModelType.IMAGE) listOf(Modality.IMAGE) else listOf(Modality.TEXT),
         )

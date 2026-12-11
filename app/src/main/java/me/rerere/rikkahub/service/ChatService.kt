@@ -197,6 +197,7 @@ data class ChatError(
     val conversationId: Uuid? = null,
     val timestamp: Long = System.currentTimeMillis(),
     val solution: ChatErrorSolution? = null,
+    val suggestedContextTokens: Int? = null,
 )
 
 data class GenerationDoneEvent(
@@ -206,6 +207,7 @@ data class GenerationDoneEvent(
 
 enum class ChatErrorSolution {
     CheckTitleModelSettings,
+    CompressContext,
 }
 
 private val outputTransformers by lazy {
@@ -248,10 +250,14 @@ class ChatService(
         conversationId: Uuid? = null,
         title: String? = null,
         solution: ChatErrorSolution? = null,
+        suggestedContextTokens: Int? = null,
     ) {
         if (error is CancellationException) return
         _errors.update {
-            it + ChatError(title = title, error = error, conversationId = conversationId, solution = solution)
+            it + ChatError(
+                title = title, error = error, conversationId = conversationId, solution = solution,
+                suggestedContextTokens = suggestedContextTokens,
+            )
         }
     }
 
@@ -1404,7 +1410,12 @@ class ChatService(
                 return@onFailure
             }
 
-            addError(it, conversationId, title = context.getString(R.string.error_title_generation))
+            val contextLimit = requestMode == ChatRequestMode.Normal && it.isCompressionContextLimit()
+            addError(
+                it, conversationId, title = context.getString(R.string.error_title_generation),
+                solution = ChatErrorSolution.CompressContext.takeIf { contextLimit },
+                suggestedContextTokens = if (contextLimit) it.extractReportedContextLimitTokens() else null,
+            )
             Logging.log(TAG, "handleMessageComplete failed: ${it.safeFailureDiagnostic()}")
         }.onSuccess {
             if (getOrCreateSession(conversationId).getJob() !== generationJob) {
@@ -1785,7 +1796,10 @@ class ChatService(
         )
         val compressionAssistant = settings.getAssistantById(compressionBase.assistantId) ?: settings.getCurrentAssistant()
         val speakers = CompressionSpeakers.from(settings.displaySetting.userNickname, compressionAssistant.name)
-        val textGenerator = CompressionTextGenerator(providerManager, settings, speakers)
+        val textGenerator = CompressionTextGenerator(
+            providerManager, settings, speakers,
+            settings.findModelById(compressionAssistant.chatModelId ?: settings.chatModelId),
+        )
 
         val visibleNodes = compressionBase.visibleMessageNodes
         val voiceCallMessageIds = compressionBase.messageNodes
@@ -1890,21 +1904,24 @@ class ChatService(
     ) {
         val settings = settingsStore.settingsFlow.first()
         val assistant = settings.getAssistantById(conversation.assistantId) ?: settings.getCurrentAssistant()
+        if (assistant.contextMessageLimitEnabled) return
         val config = if (assistant.allowConversationSystemPrompt) {
             conversation.autoCompressConfig
         } else {
             assistant.autoCompressConfig
-        } ?: return
-        val plan = autoCompressionPlan(conversation, config) ?: return
+        }
+        val chatModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+        val budget = resolveCompressionContextBudget(settings, chatModel)
+        val plan = autoCompressionPlan(conversation, config, budget, chatModelSafetyTriggerTokens(chatModel)) ?: return
         val keepRecentMessages = plan.keepRecentMessages
 
         compressConversation(
             conversationId = conversationId,
-            additionalPrompt = config.additionalPrompt,
-            targetTokens = config.targetTokens,
+            additionalPrompt = config?.additionalPrompt.orEmpty(),
+            targetTokens = config?.targetTokens ?: 2000,
             keepRecentMessages = keepRecentMessages,
             autoCompressConfig = if (assistant.allowConversationSystemPrompt) {
-                config.copy(keepRecentMessages = keepRecentMessages)
+                config?.copy(keepRecentMessages = keepRecentMessages)
             } else {
                 null
             },

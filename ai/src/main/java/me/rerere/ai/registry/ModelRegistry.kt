@@ -668,6 +668,47 @@ object ModelRegistry {
         }
     }
 
+    private val CONTEXT_MODEL_VENDOR_PREFIXES = setOf("openai", "google", "anthropic", "deepseek", "qwen")
+    private val CONTEXT_MODEL_DATE_SUFFIX = Regex("-\\d{4}-\\d{2}-\\d{2}$")
+    private val CONTEXT_GEMINI_MODEL = Regex(
+        "gemini-(?:2(?:\\.\\d+)?|3(?:\\.\\d+)?)-(?:flash|pro)(?:-(?:lite|thinking|preview|experimental|exp|customtools|latest|\\d+))*"
+    )
+    private val CONTEXT_GPT_4_1_MODEL = Regex("gpt-4\\.1(?:-(?:mini|nano))?")
+    private val CONTEXT_GPT_5_6_MODEL = Regex(
+        "(?:gpt-5(?:\\.[1-5])?(?:-(?:mini|nano|pro|chat-latest|codex|codex-mini|codex-max))?|" +
+            "gpt-5\\.6-(?:cyber|luna|sol|terra)|gpt-6(?:\\.[12])?(?:-(?:astra|cyber|luna|sol|terra))?)"
+    )
+    private val CONTEXT_CLAUDE_MODEL = Regex(
+        "claude-(?:(?:3(?:[.-][57])?|4(?:[.-]\\d+)?)-(?:haiku|sonnet|opus)|" +
+            "(?:haiku|sonnet|opus)-(?:3(?:[.-][57])?|4(?:[.-]\\d+)?))(?:-(?:latest|\\d{8}))?"
+    )
+    private val CONTEXT_GPT_4O_MODEL = Regex("(?:gpt-4o(?:-mini)?|chatgpt-4o-latest)")
+    private val CONTEXT_OPENAI_O_MODEL = Regex("o[134](?:-(?:mini|preview|pro|deep-research))?")
+    private val CONTEXT_DEEPSEEK_MODEL = Regex(
+        "deepseek-(?:chat|reasoner|flash|r1(?:-0528)?|v[34](?:[.-]\\d+)?(?:-(?:flash|pro))?)"
+    )
+    private val CONTEXT_QWEN_MODEL = Regex(
+        "qwen(?:2\\.5|3(?:\\.[567])?)(?:-(?:\\d+(?:\\.\\d+)?b|a\\d+b|instruct|thinking|coder|vl|omni|next|plus|turbo|max|fp8|awq|gptq|\\d{4}))*"
+    )
+
+    /** Product fallback budgets apply only to recognized model IDs; API metadata takes precedence. */
+    fun resolveContextLength(modelId: String): Int? {
+        val normalizedId = modelId.trim().lowercase()
+        val unqualifiedId = if ('/' in normalizedId) {
+            if (normalizedId.substringBefore('/') !in CONTEXT_MODEL_VENDOR_PREFIXES) return null
+            normalizedId.substringAfter('/')
+        } else normalizedId
+        val id = unqualifiedId.replace(CONTEXT_MODEL_DATE_SUFFIX, "")
+        return when {
+            CONTEXT_GEMINI_MODEL.matches(id) || CONTEXT_GPT_4_1_MODEL.matches(id) -> 1_000_000
+            CONTEXT_GPT_5_6_MODEL.matches(id) -> 256_000
+            CONTEXT_CLAUDE_MODEL.matches(id) -> 200_000
+            CONTEXT_GPT_4O_MODEL.matches(id) || CONTEXT_OPENAI_O_MODEL.matches(id) ||
+                CONTEXT_DEEPSEEK_MODEL.matches(id) || CONTEXT_QWEN_MODEL.matches(id) -> 128_000
+            else -> null
+        }
+    }
+
     private fun resolveModels(modelId: String): List<ModelDefinition> {
         var bestScore: Int? = null
         val matches = mutableListOf<ModelDefinition>()

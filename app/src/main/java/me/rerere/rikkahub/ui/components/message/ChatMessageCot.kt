@@ -3,6 +3,8 @@ package me.rerere.rikkahub.ui.components.message
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import androidx.compose.ui.util.fastForEachIndexed
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.JsonInstant
 
@@ -71,6 +73,10 @@ internal fun List<MessagePartBlock>.forChatDisplay(hideThinkingAndToolCards: Boo
         if (block !is MessagePartBlock.ThinkingBlock) return@flatMap listOf(block)
         block.steps.mapNotNull { step ->
             val tool = (step as? ThinkingStep.ToolStep)?.tool ?: return@mapNotNull null
+            // Pending interactions must remain reachable while passive cards are hidden.
+            if (!tool.isExecuted && (tool.approvalState == ToolApprovalState.Pending || tool.toolName == "ask_user")) {
+                return@mapNotNull MessagePartBlock.ThinkingBlock(listOf(step))
+            }
             if (tool.toolName !in setOf(ToolNames.GENERATE_IMAGE, ToolNames.POST_MOMENT) || !tool.isExecuted) {
                 return@mapNotNull null
             }
@@ -82,4 +88,14 @@ internal fun List<MessagePartBlock>.forChatDisplay(hideThinkingAndToolCards: Boo
             imageReferenceWarningMessage(tool.toolName, output)?.let(MessagePartBlock::NoticeBlock)
         }
     }
+}
+
+internal fun List<UIMessagePart>.hasChatDisplayContent(
+    annotations: List<UIMessageAnnotation>,
+    hideThinkingAndToolCards: Boolean,
+): Boolean {
+    val receipts = annotations.filterIsInstance<UIMessageAnnotation.HeartbeatToolCalls>().flatMap { it.calls }
+    val grouped = (receipts + this).groupMessageParts()
+    return grouped.forChatDisplay(hideThinkingAndToolCards).isNotEmpty() ||
+        projectMessageImageStack(grouped) != null
 }

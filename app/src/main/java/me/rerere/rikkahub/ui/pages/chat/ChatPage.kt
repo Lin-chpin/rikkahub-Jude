@@ -393,6 +393,10 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val context = LocalContext.current
 
+    var showCompressDialog by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var compressSuggestedContextTokens by rememberSaveable(conversation.id) { mutableStateOf<Int?>(null) }
+    var forceShowManualContextField by rememberSaveable(conversation.id) { mutableStateOf(false) }
+
     var previewMode by rememberSaveable { mutableStateOf(false) }
     var showCompressedMessages by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var summaryEditorVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
@@ -496,7 +500,7 @@ private fun ChatPageContent(
                             showCompressedMessages = !showCompressedMessages
                         },
                         onToggleThinkingAndToolCards = {
-                            vm.toggleAssistantChatThinkingAndToolCards(conversation.assistantId)
+                            vm.toggleAssistantChatThinkingAndToolCards(assistant.id)
                         },
                         onCompressedSummaryChange = { newSummary ->
                             vm.updateConversation { current ->
@@ -635,6 +639,16 @@ private fun ChatPageContent(
                     onSaveAutoCompressConfig = {
                         vm.saveAutoCompressConfig(it)
                     },
+                    onSaveCompressionContext = vm::saveCompressionContext,
+                    showCompressDialog = showCompressDialog,
+                    onShowCompressDialogChange = { showCompressDialog = it },
+                    onOpenCompressDialog = {
+                        compressSuggestedContextTokens = null
+                        forceShowManualContextField = false
+                        showCompressDialog = true
+                    },
+                    compressSuggestedContextTokens = compressSuggestedContextTokens,
+                    forceShowManualContextField = forceShowManualContextField,
                 )
             },
             containerColor = Color.Transparent,
@@ -652,6 +666,11 @@ private fun ChatPageContent(
                 hazeState = hazeState,
                 glassHazeState = glassBackdropState,
                 errors = errors,
+                onOpenCompressContext = { suggested ->
+                    compressSuggestedContextTokens = suggested
+                    forceShowManualContextField = true
+                    showCompressDialog = true
+                },
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = {
@@ -856,7 +875,7 @@ private fun TopBar(
     val titleState = useEditState<String> {
         onUpdateTitle(it)
     }
-    val assistant = settings.getAssistantById(conversation.assistantId)
+    val assistant = settings.getAssistantById(conversation.assistantId) ?: settings.getCurrentAssistant()
     val actionItems = buildList<@Composable () -> Unit> {
         add {
             IconButton(
