@@ -3,6 +3,7 @@ package me.rerere.ai.provider
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.uuid.Uuid
+import me.rerere.ai.registry.ModelRegistry
 
 @Serializable
 data class Model(
@@ -21,6 +22,13 @@ data class Model(
     val contextLengthFallbackConfirmed: Boolean = false,
     // API metadata may refresh; a manual override must survive model-list refreshes.
     val contextLengthFromApi: Boolean = false,
+    // An omitted capability must not be mistaken for an explicit denial during sync.
+    val visionFromApi: Boolean? = null,
+    val reasoningFromApi: Boolean? = null,
+)
+
+fun Model.supportsReasoning(): Boolean = reasoningFromApi ?: (
+    ModelAbility.REASONING in abilities || ModelAbility.REASONING in ModelRegistry.MODEL_ABILITIES.getData(modelId)
 )
 
 @Serializable

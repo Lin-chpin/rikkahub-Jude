@@ -5,6 +5,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.ai.provider.Modality
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.OpenAICodexCredentials
@@ -135,6 +137,25 @@ class OpenAIProviderModelsTest {
         assertEquals(listOf(128_000, 64_000, 200_000, 32_000), models.map { it.contextLength })
         assertTrue(models.all { it.contextLengthFromApi })
         assertTrue(models.none { it.contextLengthFallbackConfirmed })
+    }
+
+    @Test
+    fun `catalog capabilities override defaults independently and preserve missing values`() {
+        val models = parseOpenAIModels("""{"data":[
+            {"id":"new","input_token_limit":"40000","supports_vision":true,"supported_reasoning_levels":[{"effort":"high"}]},
+            {"id":"router","max_input_tokens":50000,"input_modalities":["text","image"]},
+            {"id":"gpt-6.3-astra","supports_vision":false,"supported_reasoning_levels":[]},
+            {"id":"gpt-6.4-sol","input_modalities":null,"supported_reasoning_levels":{}}
+        ]}""")
+        assertEquals(listOf(40_000, 50_000), models.take(2).map { it.contextLength })
+        assertTrue(models.take(2).all { it.contextLengthFromApi && Modality.IMAGE in it.inputModalities })
+        assertTrue(ModelAbility.REASONING in models.first().abilities)
+        assertEquals(listOf(true, true, false, null), models.map { it.visionFromApi })
+        assertEquals(listOf(true, null, false, null), models.map { it.reasoningFromApi })
+        assertEquals(listOf(Modality.TEXT), models[2].inputModalities)
+        assertEquals(listOf(ModelAbility.TOOL), models[2].abilities)
+        assertTrue(Modality.IMAGE in models.last().inputModalities)
+        assertTrue(ModelAbility.REASONING in models.last().abilities)
     }
 
     @Test

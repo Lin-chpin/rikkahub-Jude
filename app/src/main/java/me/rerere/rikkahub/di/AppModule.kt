@@ -18,6 +18,7 @@ import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.MomentsNotifications
 import me.rerere.rikkahub.service.MomentsReplyProcessor
+import me.rerere.rikkahub.service.ModelCatalogAutoSync
 import me.rerere.rikkahub.service.MomentsReplyScheduler
 import me.rerere.rikkahub.utils.EmojiData
 import me.rerere.rikkahub.utils.EmojiUtils
@@ -44,6 +45,7 @@ val appModule = module {
         LocalTools(get(), get(), get(), get(), get(), get())
     }
 
+    singleOf(::ModelCatalogAutoSync)
     singleOf(::ImageReferenceStore)
 
     single {

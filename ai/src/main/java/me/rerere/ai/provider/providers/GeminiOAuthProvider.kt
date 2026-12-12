@@ -106,22 +106,24 @@ internal class GeminiOAuthProvider(
                 if (isHiddenModel(modelId, model) || modelId in imageModelIds) {
                     return@mapNotNull null
                 }
-                val supportsImages = model["supportsImages"]?.jsonPrimitive?.booleanOrNull == true
+                val limit = model.positiveTokenLimit("inputTokenLimit", "contextLength", "maxInputTokens")
+                val supportsImages = (model["supportsImages"] as? JsonPrimitive)?.booleanOrNull
+                val supportsThinking = (model["supportsThinking"] as? JsonPrimitive)?.booleanOrNull
+                    ?.let { it && !modelId.contains("gpt-oss", ignoreCase = true) }
                 val abilities = buildList {
                     add(ModelAbility.TOOL)
-                    if (
-                        model["supportsThinking"]?.jsonPrimitive?.booleanOrNull == true &&
-                        !modelId.contains("gpt-oss", ignoreCase = true)
-                    ) {
-                        add(ModelAbility.REASONING)
-                    }
+                    if (supportsThinking == true) add(ModelAbility.REASONING)
                 }
                 Model(
                     modelId = modelId,
                     displayName = model["displayName"]?.jsonPrimitive?.contentOrNull
                         ?.takeIf(String::isNotBlank) ?: modelId,
                     type = ModelType.CHAT,
-                    inputModalities = if (supportsImages) {
+                    contextLength = limit,
+                    contextLengthFromApi = limit != null,
+                    visionFromApi = supportsImages,
+                    reasoningFromApi = supportsThinking,
+                    inputModalities = if (supportsImages == true) {
                         listOf(Modality.TEXT, Modality.IMAGE)
                     } else {
                         listOf(Modality.TEXT)
@@ -132,7 +134,10 @@ internal class GeminiOAuthProvider(
 
             val imageModels = imageModelIds.map { modelId ->
                 val metadata = models[modelId] as? JsonObject
+                val limit = metadata?.positiveTokenLimit("inputTokenLimit", "contextLength", "maxInputTokens")
                 Model(
+                    contextLength = limit,
+                    contextLengthFromApi = limit != null,
                     modelId = modelId,
                     displayName = metadata?.get("displayName")?.jsonPrimitive?.contentOrNull
                         ?.takeIf(String::isNotBlank) ?: modelId,

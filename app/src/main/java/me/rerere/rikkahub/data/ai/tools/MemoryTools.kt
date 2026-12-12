@@ -26,22 +26,22 @@ fun buildMemoryTools(
     Tool(
         name = "memory_tool",
         description = """
-            The memory tool stores long-term information across conversations.
-            Use `action` to control the operation: `create` (add), `edit` (update), `delete` (remove).
-            - No relevant record: `create` + `content`
-            - Existing relevant record: `edit` + `id` + `content`
-            - Outdated/irrelevant record: `delete` + `id`
-            Memories will automatically appear in the <memories> tag in later conversations.
-            If emergent_memory is enabled, keep the always-present core profile here (preferred names, lasting preferences, relationship roles and boundaries). Put specific events, shared experiences, future agreements and details about people, pets or places in emergent_memory so they surface only when a relevant person, event or object comes up; do not duplicate the two systems.
+            Stores always-on memories that are injected into the prompt on every single turn of every conversation, regardless of topic.
+            Use `action` to control the operation: `create` (`content`), `edit` (`id` + `content`), or `delete` (`id`).
+            Memories automatically appear in the `<memories>` section in later conversations.
+
+            Keep this list minimal and high-signal:
+            - Only store information that must stay active on every turn even when talking about completely unrelated topics — where forgetting it would immediately break core identity/relationship, how to address each other, or a hard personal/health/communication boundary.
+            - Do not store topic-specific, situational, or temporary details that are only relevant when a particular subject comes up.
+            - Merge similar entries by updating existing records, and delete outdated ones.
+
             Do not store sensitive information (e.g., ethnicity, religion, sexual orientation, political views, sex life, criminal records).
-            You may store: preferred name, preferences, plans, work-related notes, chat style preferences, first chat time, etc.
-            Do not show memory content directly in the conversation unless the user explicitly asks.
+            Do not show or quote stored memories in the conversation unless the user explicitly asks.
             Today is ${LocalDate.now().toLocalString(true)}.
-            Similar memories should be merged; prefer updating existing records.
 
             Examples:
-            {"action":"create","content":"User prefers brief replies and is more active on weekends."}
-            {"action":"edit","id":12,"content":"User’s preferred name updated to “A-Xing”, prefers Chinese replies."}
+            {"action":"create","content":"Address the user as A-Xing; keep replies concise unless asked for detail."}
+            {"action":"edit","id":12,"content":"User is allergic to peanuts (hard boundary)."}
             {"action":"delete","id":7}
         """.trimIndent(),
         parameters = {

@@ -28,7 +28,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.supportsReasoning
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.AssistantTurnProtocol
@@ -344,7 +344,6 @@ class ChatCompletionsAPI(
     ): JsonObject {
         val host = providerSetting.baseUrl.toHttpUrl().host
         val isGeminiEndpoint = isGeminiOpenAiEndpoint(providerSetting.baseUrl)
-        val modelAbilities = (params.model.abilities + ModelRegistry.MODEL_ABILITIES.getData(params.model.modelId)).toSet()
         return buildJsonObject {
             put("model", params.model.modelId)
             if (!params.moveMessagesAfterTools) put("messages", buildMessages(messages))
@@ -374,7 +373,7 @@ class ChatCompletionsAPI(
                 }
             }
 
-            if (ModelAbility.REASONING in modelAbilities) {
+            if (params.model.supportsReasoning()) {
                 val level = params.reasoningLevel
                 when (host) {
                     "openrouter.ai" -> {

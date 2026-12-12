@@ -29,10 +29,9 @@ import kotlin.uuid.Uuid
 const val EMERGENT_MEMORY_TOOL_NAME = "emergent_memory"
 
 private val EMERGENT_MEMORY_SYSTEM_PROMPT = """
-    Proactively and quietly use emergent_memory for specific events worth naturally recalling later: shared experiences, future agreements, details about friends, family, pets or places, private jokes and ongoing stories. Do not wait for the user to ask, and do not announce that you have saved a memory in your reply.
-    Keep always-present core profiles in memory_tool: preferred names, lasting preferences, relationship roles and boundaries. Use emergent_memory for event details that should surface only when a relevant person, event or object comes up. Do not duplicate the two systems or copy existing system/persona settings.
-    Do not record greetings, casual complaints, sarcasm, jokes as literal facts, or passing emotions. Save concise objective facts with specific names and 2–5 concrete trigger keywords, never broad words or regex symbols.
-    A clearly new event may be saved directly with create. Only list first when you suspect an existing related entry needs to be merged or updated; prefer editing that entry over duplicating it.
+    `emergent_memory` stores keyword-triggered memories that stay unloaded with zero context cost during unrelated turns and surface automatically only when a trigger keyword appears in recent messages.
+    Proactively and quietly save reusable, topic-dependent information worth recalling when its subject comes up again, without waiting for the user to ask and without announcing it in your reply.
+    Do not duplicate existing system/persona instructions, and do not record passing small talk, literalized jokes/sarcasm, or transient moods. For clearly new entries, call `action="create"` directly with 2–5 concrete trigger keywords (no broad words or regex symbols); only call `action="list"` first when updating or merging an existing entry.
 """.trimIndent()
 
 fun buildEmergentMemoryTool(
@@ -54,12 +53,12 @@ internal fun buildEmergentMemoryTool(
 ): Tool = Tool(
     name = EMERGENT_MEMORY_TOOL_NAME,
     description = """
-        Proactively save and update keyword-triggered emergent memories: specific events, shared history, people, places, agreements and shared jokes that should naturally return when relevant, without occupying every turn. Record quietly without waiting for a reminder or reporting that you have remembered it.
-        Keep always-present core profiles (preferred names, lasting preferences, relationship roles and boundaries) in memory_tool instead. Use emergent_memory for details that surface when a relevant person, event or object is mentioned; do not duplicate either system or copy existing system/persona settings.
-        For a clearly new event, use action="create" directly. Only use action="list" first when you suspect an existing related entry needs merging or updating; prefer edit to merge related events and delete outdated entries.
-        For create, provide name, keywords and content. For edit/delete provide entry_id. Edit changes only supplied nonblank name/content or nonempty keywords.
-        Keywords: use 2–5 concrete nouns, aliases, names or places (e.g. ["cat", "orange cat", "Xiaoju"]), not broad words like I/you/today/things/chat and not regex symbols.
-        Write concise objective facts, resolving pronouns to specific names. Do not turn jokes, sarcasm, self-deprecation or passing emotions into stable facts.
+        Proactively save and update keyword-triggered on-demand memories. Entries stay hidden on unrelated turns (zero context cost) and automatically surface into context only when their keywords appear in recent messages.
+        Use this for reusable, topic-dependent information that only needs to be recalled when that subject returns. Record quietly without waiting to be asked or mentioning it in your reply, and do not copy existing system/persona instructions.
+        For a clearly new entry, call `action="create"` directly. Only call `action="list"` first when you suspect an existing related entry needs merging or updating; prefer `edit` to merge/update and `delete` to remove outdated entries.
+        For `create`, provide `name`, `keywords`, and `content`. For `edit`/`delete`, provide `entry_id`. `edit` updates only supplied nonblank `name`/`content` or nonempty `keywords`.
+        Keywords: choose 2–5 concrete terms or aliases that will naturally appear when this subject comes up again; never use broad high-frequency words (e.g., I/you/today/chat) or regex symbols.
+        Write concise objective facts with clear referents (avoid ambiguous pronouns). Do not record passing small talk, sarcasm/jokes as literal facts, or transient moods.
     """.trimIndent(),
     systemPrompt = { _, _ -> EMERGENT_MEMORY_SYSTEM_PROMPT },
     parameters = {

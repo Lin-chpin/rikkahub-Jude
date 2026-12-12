@@ -43,6 +43,7 @@ import me.rerere.rikkahub.data.sync.RestoreFailedException
 import me.rerere.rikkahub.local.LocalBuildIntegration
 import me.rerere.rikkahub.service.HeartbeatCallForegroundObserver
 import me.rerere.rikkahub.service.MomentsNotifications
+import me.rerere.rikkahub.service.ModelCatalogAutoSync
 import me.rerere.rikkahub.service.MomentsReplyScheduler
 import me.rerere.rikkahub.service.UsageReminderService
 import me.rerere.rikkahub.utils.CrashHandler
@@ -125,6 +126,7 @@ class RikkaHubApp : Application() {
                 if (event == Lifecycle.Event.ON_START) {
                     runCatching { get<ConnectionPool>().evictAll() }
                         .onFailure { Log.e(TAG, "evictAll connections failed", it) }
+                    get<AppScope>().launch(Dispatchers.IO) { get<ModelCatalogAutoSync>().onForeground() }
                     get<MomentsReplyScheduler>().sync()
                     get<AppScope>().launch(Dispatchers.IO) {
                         get<GeminiOAuthAccountRepository>().warmCredentialsIfNeeded()

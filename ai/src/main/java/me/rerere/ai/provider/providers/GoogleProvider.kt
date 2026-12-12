@@ -33,7 +33,7 @@ import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.ImageReferenceUnsupportedException
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.supportsReasoning
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
@@ -560,7 +560,7 @@ class GoogleProvider(
                     add(JsonPrimitive("IMAGE"))
                 })
             }
-            if (ModelAbility.REASONING in params.model.abilities + ModelRegistry.MODEL_ABILITIES.getData(params.model.modelId)) {
+            if (params.model.supportsReasoning()) {
                 put("thinkingConfig", buildJsonObject {
                     put("includeThoughts", true)
 

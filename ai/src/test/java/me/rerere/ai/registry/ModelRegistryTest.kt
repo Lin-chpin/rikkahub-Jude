@@ -38,8 +38,24 @@ class ModelRegistryTest {
             ModelRegistry.MODEL_BUILT_IN_TOOLS.getData("gpt-6.2-astra"),
         )
         assertEquals(
-            emptySet<BuiltInTools>(),
+            setOf(BuiltInTools.ImageGeneration),
             ModelRegistry.MODEL_BUILT_IN_TOOLS.getData("gpt-6.3-astra"),
+        )
+        assertEquals(
+            emptySet<BuiltInTools>(),
+            ModelRegistry.MODEL_BUILT_IN_TOOLS.getData("gpt-6.3-astra-custom"),
+        )
+    }
+
+    @Test
+    fun `Gemini 4 supports vision tools and reasoning`() {
+        assertEquals(
+            listOf(Modality.TEXT, Modality.IMAGE),
+            ModelRegistry.MODEL_INPUT_MODALITIES.getData("gemini-4-neon"),
+        )
+        assertEquals(
+            listOf(ModelAbility.TOOL, ModelAbility.REASONING),
+            ModelRegistry.MODEL_ABILITIES.getData("gemini-4-neon"),
         )
     }
 
@@ -50,6 +66,12 @@ class ModelRegistryTest {
             "google/gemini-2.5-pro" to 1_000_000,
             "gemini-3.1-pro-preview" to 1_000_000,
             "gemini-3.8-flash" to 1_000_000,
+            "gemini-4-pro" to 1_000_000,
+            "gemini-4-neon" to 1_000_000,
+            "gemini-4-carbon" to 1_000_000,
+            "gemini-9.12-flash" to 1_000_000,
+            "gpt-6.3-astra" to 256_000,
+            "gpt-6.10-luna" to 256_000,
             "openai/gpt-4.1-mini" to 1_000_000,
             "gpt-4.1-2025-04-14" to 1_000_000,
             "gpt-5" to 256_000,
@@ -80,7 +102,7 @@ class ModelRegistryTest {
     fun `context budget does not infer unknown relays variants or non chat models`() {
         listOf(
             "", "custom-model", "my-gpt-4o", "relay/gpt-4o", "gpt-4o-custom",
-            "gemini-4-pro", "gpt-6.3-astra", "claude-5-opus", "qwen2-7b-instruct",
+            "gemini-10-pro", "gpt-6.3-unknown", "claude-5-opus", "qwen2-7b-instruct",
             "gpt-image-2", "gemini-3-pro-image", "text-embedding-3-large",
         ).forEach { id ->
             assertEquals(id, null, ModelRegistry.resolveContextLength(id))

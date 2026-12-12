@@ -96,8 +96,11 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 val id = modelObj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 val displayName = modelObj["display_name"]?.jsonPrimitive?.contentOrNull ?: id
 
+                val limit = modelObj.positiveTokenLimit("context_length", "max_input_tokens", "input_token_limit")
                 Model(
                     modelId = id,
+                    contextLength = limit,
+                    contextLengthFromApi = limit != null,
                     displayName = displayName,
                 )
             }

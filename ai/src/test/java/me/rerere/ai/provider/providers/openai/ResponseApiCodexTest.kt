@@ -37,6 +37,21 @@ import org.junit.Test
 
 class ResponseApiCodexTest {
     @Test
+    fun explicitCatalogDenialOverridesReasoningFamilyInRequest() {
+        val api = ResponseAPI(okhttp3.OkHttpClient())
+        for (supported in listOf(false, true)) {
+            val model = Model(modelId = "gpt-6.3-astra", reasoningFromApi = supported)
+            val body = api.buildRequestBody(
+                providerSetting = ProviderSetting.OpenAI(),
+                messages = listOf(UIMessage.user("hello")),
+                params = TextGenerationParams(model, reasoningLevel = ReasoningLevel.HIGH),
+                stream = false,
+            )
+            assertEquals(supported, "reasoning" in body)
+        }
+    }
+
+    @Test
     fun `Codex subscription always requests streaming`() {
         val body = ResponseAPI(okhttp3.OkHttpClient()).buildRequestBody(
             providerSetting = ProviderSetting.OpenAI(authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION),

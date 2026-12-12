@@ -2,7 +2,7 @@ package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -10,7 +10,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
+import me.rerere.ai.provider.providers.positiveTokenLimit
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.registry.ModelRegistry
@@ -57,17 +59,35 @@ internal fun parseOpenAIModels(body: String, authType: OpenAIAuthType = OpenAIAu
             else -> ModelType.CHAT
         }
         val topProvider = modelObj["top_provider"] as? JsonObject
-        val contextLength = sequenceOf(
-            modelObj["context_length"],
-            modelObj["max_context_length"],
-            topProvider?.get("context_length"),
-        ).mapNotNull { (it as? JsonPrimitive)?.intOrNull?.takeIf { value -> value > 0 } }.firstOrNull()
+        val contextLength = modelObj.positiveTokenLimit(
+            "context_length", "max_context_length", "input_token_limit", "max_input_tokens"
+        ) ?: topProvider?.positiveTokenLimit("context_length")
+        val architecture = modelObj["architecture"] as? JsonObject
+        val modalities = (modelObj["input_modalities"] ?: architecture?.get("input_modalities")) as? JsonArray
+        val vision = (modelObj["supports_vision"] as? JsonPrimitive)?.booleanOrNull
+            ?: modalities?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?.takeIf { it.isNotEmpty() }?.any { it.equals("image", ignoreCase = true) }
+        val reasoning = (modelObj["supports_reasoning"] as? JsonPrimitive)?.booleanOrNull
+            ?: (modelObj["supported_reasoning_levels"] as? JsonArray)?.isNotEmpty()
+        val defaults = ModelRegistry.MODEL_ABILITIES.getData(id)
         Model(
             modelId = id,
             displayName = displayName,
             contextLength = contextLength,
             contextLengthFromApi = contextLength != null,
             type = type,
+            visionFromApi = vision,
+            reasoningFromApi = reasoning,
+            inputModalities = when (vision) {
+                true -> listOf(Modality.TEXT, Modality.IMAGE)
+                false -> listOf(Modality.TEXT)
+                null -> ModelRegistry.MODEL_INPUT_MODALITIES.getData(id)
+            },
+            abilities = when (reasoning) {
+                true -> if (ModelAbility.REASONING in defaults) defaults else defaults + ModelAbility.REASONING
+                false -> defaults - ModelAbility.REASONING
+                null -> defaults
+            },
             outputModalities = if (type == ModelType.IMAGE) listOf(Modality.IMAGE) else listOf(Modality.TEXT),
         )
     }

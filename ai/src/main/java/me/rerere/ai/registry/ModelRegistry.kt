@@ -56,15 +56,8 @@ object ModelRegistry {
         "gpt-5.6-luna",
         "gpt-5.6-sol",
         "gpt-5.6-terra",
-        "gpt-6-astra",
-        "gpt-6-cyber",
-        "gpt-6-luna",
-        "gpt-6-sol",
-        "gpt-6.1-sol",
-        "gpt-6.1-terra",
-        "gpt-6.2-astra",
-        "gpt-6.2-sol",
     )
+    private val GPT_6_IMAGE_TOOL = Regex("""gpt-6(?:\.\d+)?-(?:astra|cyber|luna|sol|terra)""")
 
     private val GPT4O = defineModel {
         tokens("gpt", "4", "o")
@@ -197,7 +190,8 @@ object ModelRegistry {
 
     val GEMINI_4 = defineModel {
         tokens("gemini", "4")
-        reasoningAbility()
+        visionInput()
+        toolReasoningAbility()
     }
 
     val GEMINI_4_XHIGH = defineGroup {
@@ -661,7 +655,8 @@ object ModelRegistry {
     }
 
     val MODEL_BUILT_IN_TOOLS = ModelData { modelId ->
-        if (modelId.lowercase() in OPENAI_RESPONSES_IMAGE_GENERATION_MODEL_IDS) {
+        val id = modelId.lowercase()
+        if (id in OPENAI_RESPONSES_IMAGE_GENERATION_MODEL_IDS || GPT_6_IMAGE_TOOL.matches(id)) {
             setOf(BuiltInTools.ImageGeneration)
         } else {
             emptySet()
@@ -671,12 +666,12 @@ object ModelRegistry {
     private val CONTEXT_MODEL_VENDOR_PREFIXES = setOf("openai", "google", "anthropic", "deepseek", "qwen")
     private val CONTEXT_MODEL_DATE_SUFFIX = Regex("-\\d{4}-\\d{2}-\\d{2}$")
     private val CONTEXT_GEMINI_MODEL = Regex(
-        "gemini-(?:2(?:\\.\\d+)?|3(?:\\.\\d+)?)-(?:flash|pro)(?:-(?:lite|thinking|preview|experimental|exp|customtools|latest|\\d+))*"
+        "gemini-[2-9](?:\\.\\d+)?-(?:flash|pro|neon|hydrogen|carbon)(?:-(?:lite|thinking|preview|experimental|exp|customtools|latest|\\d+))*"
     )
     private val CONTEXT_GPT_4_1_MODEL = Regex("gpt-4\\.1(?:-(?:mini|nano))?")
     private val CONTEXT_GPT_5_6_MODEL = Regex(
         "(?:gpt-5(?:\\.[1-5])?(?:-(?:mini|nano|pro|chat-latest|codex|codex-mini|codex-max))?|" +
-            "gpt-5\\.6-(?:cyber|luna|sol|terra)|gpt-6(?:\\.[12])?(?:-(?:astra|cyber|luna|sol|terra))?)"
+            "gpt-5\\.6-(?:cyber|luna|sol|terra)|gpt-6(?:\\.\\d+)?(?:-(?:astra|cyber|luna|sol|terra))?)"
     )
     private val CONTEXT_CLAUDE_MODEL = Regex(
         "claude-(?:(?:3(?:[.-][57])?|4(?:[.-]\\d+)?)-(?:haiku|sonnet|opus)|" +

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="imessage_chat_style_title">仿 iMessage 聊天风格</string>
-    <string name="imessage_chat_style_desc">隐藏头像与发送者抬头，气泡采用 iMessage 排版，间隔 30 分钟插入时间条</string>
+    <string name="imessage_chat_style_desc">隐藏头像与发送者抬头，气泡采用 iMessage 排版，间隔 5 分钟插入时间条</string>
 </resources>

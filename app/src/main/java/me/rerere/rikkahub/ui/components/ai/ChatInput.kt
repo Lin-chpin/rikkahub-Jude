@@ -91,13 +91,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.supportsReasoning
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.providers.isOfficialGoogleEndpoint
 import me.rerere.ai.provider.providers.officialGoogleReasoningLevels
-import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.appTempFolder
 import me.rerere.hugeicons.HugeIcons
@@ -124,7 +123,9 @@ import me.rerere.rikkahub.service.resolveCompressionContextBudget
 import me.rerere.rikkahub.service.currentCompressionContextTokens
 import me.rerere.rikkahub.service.chatModelSafetyTriggerTokens
 import me.rerere.rikkahub.service.effectiveAutoCompressionTriggerTokens
+import me.rerere.rikkahub.ui.components.ui.ImageSourcePickerDialog
 import me.rerere.rikkahub.ui.components.ui.KeepScreenOn
+import me.rerere.rikkahub.ui.components.ui.LocalAlbumPickerDialog
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.ChatInputState
@@ -219,6 +220,8 @@ fun ChatInput(
 
     var expand by remember { mutableStateOf(ExpandState.Collapsed) }
     var showInjectionSheet by remember { mutableStateOf(false) }
+    var showImageSourcePicker by remember { mutableStateOf(false) }
+    var showLocalAlbumPicker by remember { mutableStateOf(false) }
     fun dismissExpand() {
         expand = ExpandState.Collapsed
         showInjectionSheet = false
@@ -314,50 +317,46 @@ fun ChatInput(
             preCropTempFile = null
         }
     )
+    fun handleSelectedImages(selectedUris: List<Uri>) {
+        if (selectedUris.isEmpty()) {
+            Log.d("ImagePickButton", "No images selected")
+            return
+        }
+        Log.d("ImagePickButton", "Selected URIs: $selectedUris")
+        if (settings.displaySetting.skipCropImage || selectedUris.size != 1) {
+            importChatFiles(selectedUris) {
+                state.addImages(it)
+                dismissExpand()
+            }
+            return
+        }
+        val tempFile = File(context.appTempFolder, "pick_temp_${System.currentTimeMillis()}.jpg")
+        importScope.launch {
+            withFileImport {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val input = context.contentResolver.openInputStream(selectedUris.first())
+                            ?: error("Failed to open selected image")
+                        input.use {
+                            tempFile.outputStream().use { output -> it.copyTo(output) }
+                        }
+                    }
+                    preCropTempFile = tempFile
+                    launchImageCrop(tempFile.toUri())
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    tempFile.delete()
+                    throw error
+                } catch (error: Exception) {
+                    tempFile.delete()
+                    Log.e("ImagePickButton", "Failed to copy image to temp, falling back", error)
+                    launchImageCrop(selectedUris.first())
+                }
+            }
+        }
+    }
     val imagePickerLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { selectedUris ->
-            if (selectedUris.isNotEmpty()) {
-                Log.d("ImagePickButton", "Selected URIs: $selectedUris")
-                if (settings.displaySetting.skipCropImage) {
-                    importChatFiles(selectedUris) {
-                        state.addImages(it)
-                        dismissExpand()
-                    }
-                } else {
-                    if (selectedUris.size == 1) {
-                        val tempFile = File(context.appTempFolder, "pick_temp_${System.currentTimeMillis()}.jpg")
-                        importScope.launch {
-                            withFileImport {
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        val input = context.contentResolver.openInputStream(selectedUris.first())
-                                            ?: error("Failed to open selected image")
-                                        input.use {
-                                            tempFile.outputStream().use { output -> it.copyTo(output) }
-                                        }
-                                    }
-                                    preCropTempFile = tempFile
-                                    launchImageCrop(tempFile.toUri())
-                                } catch (error: kotlinx.coroutines.CancellationException) {
-                                    tempFile.delete()
-                                    throw error
-                                } catch (error: Exception) {
-                                    tempFile.delete()
-                                    Log.e("ImagePickButton", "Failed to copy image to temp, falling back", error)
-                                    launchImageCrop(selectedUris.first())
-                                }
-                            }
-                        }
-                    } else {
-                        importChatFiles(selectedUris) {
-                            state.addImages(it)
-                            dismissExpand()
-                        }
-                    }
-                }
-            } else {
-                Log.d("ImagePickButton", "No images selected")
-            }
+            handleSelectedImages(selectedUris)
         }
 
     // Video picker launcher
@@ -538,11 +537,7 @@ fun ChatInput(
 
                                 // Reasoning
                                 val model = compressionChatModel
-                                if (model?.let {
-                                        ModelAbility.REASONING in (
-                                            it.abilities + ModelRegistry.MODEL_ABILITIES.getData(it.modelId)
-                                        )
-                                    } == true) {
+                                if (model?.supportsReasoning() == true) {
                                     ReasoningButton(
                                         reasoningLevel = assistant.reasoningLevel,
                                         onUpdateReasoningLevel = {
@@ -675,7 +670,7 @@ fun ChatInput(
                                 onShowInjectionSheetChange = { showInjectionSheet = it },
                                 onOpenCompressDialog = { dismissExpand(); onOpenCompressDialog() },
                                 onTakePic = onLaunchCamera,
-                                onPickImage = { imagePickerLauncher.launch("image/*") },
+                                onPickImage = { showImageSourcePicker = true },
                                 onPickVideo = { videoPickerLauncher.launch("video/*") },
                                 onPickAudio = { audioPickerLauncher.launch("audio/*") },
                                 onPickFile = { filePickerLauncher.launch(arrayOf("*/*")) },
@@ -723,6 +718,30 @@ fun ChatInput(
                 onConfirm = onCompressContext,
             )
         }
+    }
+    if (showImageSourcePicker) {
+        ImageSourcePickerDialog(
+            onPhoneGallery = {
+                showImageSourcePicker = false
+                imagePickerLauncher.launch("image/*")
+            },
+            onAppAlbum = {
+                showImageSourcePicker = false
+                showLocalAlbumPicker = true
+            },
+            onDismiss = { showImageSourcePicker = false },
+        )
+    }
+    if (showLocalAlbumPicker) {
+        LocalAlbumPickerDialog(
+            maxSelection = 9,
+            allowMultiple = true,
+            onImagesSelected = { uris ->
+                showLocalAlbumPicker = false
+                handleSelectedImages(uris)
+            },
+            onDismiss = { showLocalAlbumPicker = false },
+        )
     }
 }
 

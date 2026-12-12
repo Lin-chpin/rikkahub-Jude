@@ -26,7 +26,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.supportsReasoning
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -279,7 +279,6 @@ class ResponseAPI(
         val isCodexSubscription = providerSetting.authType == OpenAIAuthType.CHATGPT_SUBSCRIPTION &&
             host == "chatgpt.com"
         val capabilities = resolveResponseProviderCapabilities(host)
-        val modelAbilities = (params.model.abilities + ModelRegistry.MODEL_ABILITIES.getData(params.model.modelId)).toSet()
         val defaults = buildJsonObject {
             put("model", params.model.modelId)
             put("stream", stream)
@@ -322,7 +321,7 @@ class ResponseAPI(
             }
 
             // reasoning
-            if (ModelAbility.REASONING in modelAbilities) {
+            if (params.model.supportsReasoning()) {
                 val level = params.reasoningLevel
                 put("reasoning", buildJsonObject {
                     if (capabilities.supportsReasoningSummary) {

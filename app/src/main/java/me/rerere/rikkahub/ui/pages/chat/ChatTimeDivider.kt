@@ -15,7 +15,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toJavaLocalDate
 
-internal const val IMESSAGE_TIME_DIVIDER_GAP_SECONDS = 30 * 60L
+internal const val IMESSAGE_TIME_DIVIDER_GAP_SECONDS = 5 * 60L
 
 internal fun shouldShowImessageTimeDivider(
     previousCreatedAt: LocalDateTime?,

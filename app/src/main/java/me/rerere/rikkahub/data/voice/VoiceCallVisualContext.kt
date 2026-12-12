@@ -12,7 +12,7 @@ import kotlin.io.encoding.Base64
 
 internal fun Model.supportsImageInput(): Boolean =
     Modality.IMAGE in inputModalities ||
-        Modality.IMAGE in ModelRegistry.MODEL_INPUT_MODALITIES.getData(modelId)
+        (visionFromApi != false && Modality.IMAGE in ModelRegistry.MODEL_INPUT_MODALITIES.getData(modelId))
 
 internal fun Model.supportsVoiceCallImages(): Boolean = supportsImageInput()
 

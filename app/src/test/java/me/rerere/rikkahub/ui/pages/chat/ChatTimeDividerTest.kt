@@ -16,18 +16,18 @@ class ChatTimeDividerTest {
     }
 
     @Test
-    fun `exactly thirty minutes shows divider while twenty nine does not`() {
+    fun `exactly five minutes shows divider while four does not`() {
         val previous = LocalDateTime(2026, 12, 11, 12, 0)
-        assertFalse(shouldShowImessageTimeDivider(previous, LocalDateTime(2026, 12, 11, 12, 29), utc))
-        assertTrue(shouldShowImessageTimeDivider(previous, LocalDateTime(2026, 12, 11, 12, 30), utc))
+        assertFalse(shouldShowImessageTimeDivider(previous, LocalDateTime(2026, 12, 11, 12, 4), utc))
+        assertTrue(shouldShowImessageTimeDivider(previous, LocalDateTime(2026, 12, 11, 12, 5), utc))
         assertFalse(shouldShowImessageTimeDivider(previous, LocalDateTime(2026, 12, 11, 11, 59), utc))
     }
 
     @Test
     fun `gap uses elapsed time across midnight and year boundaries`() {
-        val previous = LocalDateTime(2026, 12, 31, 23, 50)
-        assertFalse(shouldShowImessageTimeDivider(previous, LocalDateTime(2027, 1, 1, 0, 19), utc))
-        assertTrue(shouldShowImessageTimeDivider(previous, LocalDateTime(2027, 1, 1, 0, 20), utc))
+        val previous = LocalDateTime(2026, 12, 31, 23, 58)
+        assertFalse(shouldShowImessageTimeDivider(previous, LocalDateTime(2027, 1, 1, 0, 2), utc))
+        assertTrue(shouldShowImessageTimeDivider(previous, LocalDateTime(2027, 1, 1, 0, 3), utc))
     }
 
     @Test
