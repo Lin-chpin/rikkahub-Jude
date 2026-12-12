@@ -154,7 +154,7 @@
   <string name="assistant_page_save">Save</string>
   <string name="assistant_page_search_placeholder">Search assistants</string>
   <string name="assistant_page_select_background">Select Background Image</string>
-  <string name="assistant_page_select_from_gallery">Select from Gallery</string>
+  <string name="assistant_page_select_from_gallery">Select from Phone Gallery</string>
   <string name="assistant_page_stream_output">Stream Output</string>
   <string name="assistant_page_stream_output_desc">Whether to enable streaming output for messages</string>
   <string name="assistant_page_moments_chat_style">聊天模式</string>
@@ -235,7 +235,7 @@
   <string name="avatar_change_avatar">Change Avatar</string>
   <string name="avatar_input_url">Input URL</string>
   <string name="avatar_pick_emoji">Pick Emoji</string>
-  <string name="avatar_pick_image">Pick Image</string>
+  <string name="avatar_pick_image">Select from Phone Gallery</string>
   <string name="avatar_reset">Reset</string>
   <string name="avatar_url_confirm">Confirm</string>
   <string name="avatar_url_dialog_title">Input Image URL</string>

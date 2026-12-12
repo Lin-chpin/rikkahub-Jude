@@ -11,4 +11,16 @@
     <string name="assistant_album_delete_failed">无法删除图片，图片可能已被移除。</string>
     <string name="assistant_album_delete_busy">对应会话正在生成回复，请等回复结束后再删除图片。</string>
     <string name="chat_tool_images_removed">图片已被用户删除。</string>
+    <string name="image_source_title">选择图片来源</string>
+    <string name="image_source_app_album">从应用相册选择</string>
+    <string name="local_album_picker_title">应用相册</string>
+    <string name="local_album_back">返回相册目录</string>
+    <string name="local_album_name">%1$s 相册</string>
+    <string name="local_album_deleted_assistant">已删除助手相册</string>
+    <string name="local_album_image_count">%1$d 张</string>
+    <string name="local_album_empty">应用相册暂无图片。</string>
+    <string name="local_album_remaining">还可选择 %1$d 张</string>
+    <string name="local_album_confirm">确认选择（%1$d）</string>
+    <string name="local_album_image_unavailable">图片已失效或无法读取，请重新选择。</string>
+    <string name="local_album_copy_failed">无法复制所选图片。</string>
 </resources>

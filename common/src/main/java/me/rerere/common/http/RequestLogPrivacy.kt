@@ -13,7 +13,13 @@ fun Request.Builder.suppressContentLogs(enabled: Boolean): Request.Builder =
 
 fun privateRequestFailure(error: Throwable?, statusCode: Int?, response: Response? = null): Exception {
     val httpFailure = statusCode?.takeIf { it >= 400 }?.let {
-        PrivateHttpFailure(it, response?.let { body -> privateHttpFailureDetails(body) } ?: "http_status=$it")
+        val info = response?.let { body -> extractPrivateHttpFailureInfo(body) }
+        PrivateHttpFailure(
+            statusCode = it,
+            diagnosticDetail = info?.diagnosticDetail ?: "http_status=$it",
+            retryAfterSeconds = info?.rateLimitTiming?.retryAfterSeconds,
+            quotaResetAt = info?.rateLimitTiming?.quotaResetAt,
+        )
     }
     val description = httpFailure?.message
         ?: "Private request failed: ${statusCode?.let { "HTTP $it" } ?: error?.javaClass?.simpleName ?: "unknown"}"

@@ -14,6 +14,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -34,6 +36,26 @@ class EmergentMemoryToolsTest {
     private val target = Conversation(assistantId = assistant.id, messageNodes = emptyList()).emergentMemoryTarget(assistant)
 
     @Test
+    fun proactiveInstructionsStayStaticAcrossModelsHistoryAndMemoryTargets() {
+        val store = TestStore()
+        val tool = store.tool()
+        val first = tool.systemPrompt(Model(modelId = "first-model"), emptyList())
+        val next = tool.systemPrompt(Model(modelId = "second-model"), listOf(UIMessage.user("A newly discussed event")))
+        val otherTarget = TestStore(target.copy(defaultLorebookName = "Another memory book", conversationId = Uuid.random())).tool()
+        assertTrue(first.isNotBlank())
+        assertEquals(first, next)
+        assertEquals(first, otherTarget.systemPrompt(Model(modelId = "third-model"), listOf(UIMessage.assistant("Another reply"))))
+        assertTrue(first.contains("Proactively and quietly"))
+        assertTrue(first.contains("memory_tool"))
+        assertTrue(first.contains("Do not record greetings"))
+        assertTrue(tool.description.startsWith("Proactively save and update"))
+        assertTrue(tool.description.contains("use action=\"create\" directly"))
+        assertFalse(tool.description.contains("Before adding, use action=\"list\""))
+        assertEquals(0, store.reads)
+        assertEquals(0, store.updates)
+    }
+
+    @Test
     fun listDoesNotCreateAndSchemaOnlyExposesFiveFields() = runBlocking {
         val store = TestStore()
         val tool = store.tool()
@@ -50,6 +72,7 @@ class EmergentMemoryToolsTest {
         store.create()
         val book = store.settings.lorebooks.single()
         val entry = book.entries.single()
+        assertEquals(0, store.reads)
         assertEquals(target.ownerKey, book.emergentMemoryOwnerKey)
         assertTrue(book.id in store.settings.assistants.single().lorebookIds)
         assertEquals("Meeting", entry.name)
@@ -229,11 +252,12 @@ class EmergentMemoryToolsTest {
     private inner class TestStore(private val memoryTarget: EmergentMemoryTarget = target) {
         var settings = Settings(assistants = listOf(assistant))
         var updates = 0
+        var reads = 0
         val bound = mutableListOf<Uuid>()
         private val mutex = Mutex()
         fun tool() = buildEmergentMemoryTool(
             target = memoryTarget,
-            readSettings = { mutex.withLock { settings } },
+            readSettings = { mutex.withLock { reads++; settings } },
             updateSettings = { transform -> mutex.withLock { settings = transform(settings); updates++ } },
             onBindConversationLorebook = { bound += it },
         )

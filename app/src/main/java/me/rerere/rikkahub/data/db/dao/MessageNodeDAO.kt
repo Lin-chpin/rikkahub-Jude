@@ -35,6 +35,16 @@ interface MessageNodeDAO {
     )
     fun observeAssistantAlbumMessages(assistantId: String): Flow<List<AssistantAlbumMessageRow>>
 
+    @Query(
+        """
+        SELECT n.id AS nodeId, c.id AS conversationId, c.assistant_id AS assistantId,
+               c.title AS conversationTitle, n.messages
+        FROM conversationentity c JOIN message_node n ON n.conversation_id = c.id
+        WHERE instr(n.messages, '"image"') > 0
+        """
+    )
+    fun observeAllAssistantAlbumMessages(): Flow<List<AssistantAlbumMessageRow>>
+
     @Query("""SELECT messages FROM message_node WHERE instr(messages, '"image"') > 0""")
     fun observeAlbumMessageCandidates(): Flow<List<String>>
 

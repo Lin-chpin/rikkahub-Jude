@@ -148,7 +148,7 @@
   <string name="assistant_page_save">保存</string>
   <string name="assistant_page_search_placeholder">搜尋助理</string>
   <string name="assistant_page_select_background">選擇背景圖片</string>
-  <string name="assistant_page_select_from_gallery">從相簿選擇</string>
+  <string name="assistant_page_select_from_gallery">從手機相簿選擇</string>
   <string name="assistant_page_stream_output">串流輸出</string>
   <string name="assistant_page_stream_output_desc">是否啟用訊息的串流輸出</string>
   <string name="assistant_page_strict">嚴謹</string>
@@ -183,7 +183,7 @@
   <string name="avatar_change_avatar">更換頭像</string>
   <string name="avatar_input_url">輸入連結</string>
   <string name="avatar_pick_emoji">選擇表情</string>
-  <string name="avatar_pick_image">選擇圖片</string>
+  <string name="avatar_pick_image">從手機相簿選擇</string>
   <string name="avatar_reset">重置</string>
   <string name="avatar_url_confirm">確認</string>
   <string name="avatar_url_dialog_title">輸入圖片連結</string>

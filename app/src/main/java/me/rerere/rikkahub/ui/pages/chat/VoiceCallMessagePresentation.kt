@@ -22,6 +22,9 @@ internal sealed interface VoiceCallDisplayItem {
     data object Loading : VoiceCallDisplayItem
 }
 
+internal fun lastVoiceCallBubbleTailIndex(items: List<VoiceCallDisplayItem>): Int =
+    items.indexOfLast { it !is VoiceCallDisplayItem.Image }
+
 internal val VoiceCallDisplayItem.translationText: String?
     get() = when (this) {
         is VoiceCallDisplayItem.Text -> text

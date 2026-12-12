@@ -90,6 +90,8 @@ import me.rerere.rikkahub.data.repository.MomentEntry
 import me.rerere.rikkahub.data.repository.MomentProfile
 import me.rerere.rikkahub.data.repository.MomentRepository
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
+import me.rerere.rikkahub.ui.components.ui.ImageSourcePickerDialog
+import me.rerere.rikkahub.ui.components.ui.LocalAlbumPickerDialog
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import java.util.Calendar
 import kotlin.uuid.Uuid
@@ -190,7 +192,12 @@ fun MomentsOverlay(
                             onCoverSelected = { uri ->
                                 scope.launch {
                                     val local = vm.filesManager.createChatFilesByContents(listOf(uri))
-                                    local.firstOrNull()?.let { vm.updateCover(assistantId, it.toString()) }
+                                    val copiedUri = local.firstOrNull()
+                                    if (copiedUri != null) {
+                                        vm.updateCover(assistantId, copiedUri.toString())
+                                    } else {
+                                        Toast.makeText(context, R.string.local_album_copy_failed, Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             },
                         )
@@ -308,6 +315,8 @@ private fun MomentsHeader(
     onCalendar: () -> Unit,
     onCoverSelected: (Uri) -> Unit,
 ) {
+    var showImageSource by remember { mutableStateOf(false) }
+    var showAppAlbum by remember { mutableStateOf(false) }
     val coverPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
@@ -325,7 +334,7 @@ private fun MomentsHeader(
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable { coverPicker.launch("image/*") },
+                    .clickable { showImageSource = true },
                 contentScale = ContentScale.Crop,
             )
         } else {
@@ -333,7 +342,7 @@ private fun MomentsHeader(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xFF6FA0DC))
-                    .clickable { coverPicker.launch("image/*") }
+                    .clickable { showImageSource = true }
             )
         }
         Row(
@@ -405,6 +414,19 @@ private fun MomentsHeader(
                 modifier = Modifier.size(72.dp),
             )
         }
+    }
+    if (showImageSource) {
+        ImageSourcePickerDialog(
+            onPhoneGallery = { showImageSource = false; coverPicker.launch("image/*") },
+            onAppAlbum = { showImageSource = false; showAppAlbum = true },
+            onDismiss = { showImageSource = false },
+        )
+    }
+    if (showAppAlbum) {
+        LocalAlbumPickerDialog(
+            onImagesSelected = { uris -> uris.firstOrNull()?.let(onCoverSelected) },
+            onDismiss = { showAppAlbum = false },
+        )
     }
 }
 
@@ -800,17 +822,25 @@ private fun MomentComposerDialog(
     onSubmit: (String, List<String>) -> Unit,
     saveImages: (List<Uri>) -> List<String>,
 ) {
+    val context = LocalContext.current
     var text by remember { mutableStateOf("") }
     var imageUris by remember { mutableStateOf(emptyList<String>()) }
-    val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetMultipleContents()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            imageUris = (imageUris + saveImages(uris))
-                .distinct()
-                .take(MomentRepository.MAX_IMAGES)
+    var showImageSource by remember { mutableStateOf(false) }
+    var showAppAlbum by remember { mutableStateOf(false) }
+    fun acceptImages(uris: List<Uri>) {
+        val remaining = (MomentRepository.MAX_IMAGES - imageUris.size).coerceAtLeast(0)
+        val additions = uris.take(remaining)
+        if (additions.isNotEmpty()) {
+            val saved = saveImages(additions)
+            imageUris = (imageUris + saved).distinct().take(MomentRepository.MAX_IMAGES)
+            if (saved.size < additions.size) {
+                Toast.makeText(context, R.string.local_album_copy_failed, Toast.LENGTH_SHORT).show()
+            }
         }
     }
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris -> acceptImages(uris) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -844,7 +874,7 @@ private fun MomentComposerDialog(
                     }
                 }
                 TextButton(
-                    onClick = { imagePicker.launch("image/*") },
+                    onClick = { showImageSource = true },
                     enabled = imageUris.size < MomentRepository.MAX_IMAGES,
                 ) {
                     Icon(HugeIcons.Add01, contentDescription = null)
@@ -867,6 +897,21 @@ private fun MomentComposerDialog(
             }
         }
     )
+    if (showImageSource) {
+        ImageSourcePickerDialog(
+            onPhoneGallery = { showImageSource = false; imagePicker.launch("image/*") },
+            onAppAlbum = { showImageSource = false; showAppAlbum = true },
+            onDismiss = { showImageSource = false },
+        )
+    }
+    if (showAppAlbum) {
+        LocalAlbumPickerDialog(
+            maxSelection = MomentRepository.MAX_IMAGES - imageUris.size,
+            allowMultiple = true,
+            onImagesSelected = ::acceptImages,
+            onDismiss = { showAppAlbum = false },
+        )
+    }
 }
 
 @Composable

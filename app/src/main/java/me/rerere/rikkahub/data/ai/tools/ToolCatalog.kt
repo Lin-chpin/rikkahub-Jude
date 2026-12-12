@@ -49,7 +49,7 @@ class ToolCatalog {
         val mcpRuntimeNames = mcpTools.mapTo(mutableSetOf()) { it.runtimeTool.name }
         val deferredBuiltInTools = allTools.filter {
             settings.mcpToolLoadingPolicy == McpToolLoadingPolicy.ALWAYS_ON_DEMAND &&
-                (it.name == CHAT_VOICE_REPLY_TOOL_NAME || it.name == EMERGENT_MEMORY_TOOL_NAME)
+                it.name == CHAT_VOICE_REPLY_TOOL_NAME
         }
         val deferredBuiltInNames = deferredBuiltInTools.mapTo(mutableSetOf()) { it.name }
         val baseTools = allTools.filter { it.name !in mcpRuntimeNames && it.name !in deferredBuiltInNames }
@@ -172,7 +172,6 @@ class ToolCatalog {
         plan.deferredBuiltInTools.filterNot { it.name in visibleMcpToolNames }.forEach { tool ->
             when (tool.name) {
                 CHAT_VOICE_REPLY_TOOL_NAME -> appendLine("- ${tool.name}: Send a spoken voice message reply to the user (call load_tools with [\"${tool.name}\"] first to load its schema and voice performance instructions before sending a voice reply).")
-                EMERGENT_MEMORY_TOOL_NAME -> appendLine("- ${tool.name}: Manage keyword-triggered emergent event memories in a Lorebook (for specific events/stories/agreements, separate from permanent traits in memory_tool; call load_tools with [\"${tool.name}\"] first to load its schema and writing rules).")
             }
         }
 

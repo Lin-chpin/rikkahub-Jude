@@ -10,6 +10,7 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ASSISTANT_IMAGE_REMOVED
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 import me.rerere.rikkahub.data.voice.chatVoiceReplyError
 import java.util.Locale
@@ -28,7 +29,8 @@ internal fun ChatVoiceReplyMessageContent(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)?,
     hideThinkingAndToolCardsInChat: Boolean = false,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val imessageStyle = LocalSettings.current.displaySetting.imessageChatStyle
+    Column(verticalArrangement = Arrangement.spacedBy(if (imessageStyle) 5.dp else 8.dp)) {
         val supportingParts = message.parts.filterNot { part ->
             (part is UIMessagePart.Text && part.text != ASSISTANT_IMAGE_REMOVED) ||
                 (part is UIMessagePart.Tool &&

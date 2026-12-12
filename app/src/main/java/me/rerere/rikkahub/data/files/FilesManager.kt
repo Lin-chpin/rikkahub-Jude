@@ -400,17 +400,29 @@ class FilesManager(
         )
     }
 
-    internal suspend fun copyImageReference(uri: Uri): String = withContext(Dispatchers.IO) {
-        val extension = when (context.contentResolver.getType(uri)?.lowercase()) {
-            "image/jpeg", "image/jpg" -> "jpg"
-            "image/png" -> "png"
-            "image/webp" -> "webp"
-            else -> null
+    fun resolveLocalAlbumImageUri(imageUrl: String): Uri? = when (val source = resolveLocalAlbumImageSource(imageUrl)) {
+        is LocalAlbumImageSource.LocalFile -> source.file.toUri()
+        is LocalAlbumImageSource.Content -> {
+            val uri = Uri.parse(source.uri)
+            try {
+                context.contentResolver.openInputStream(uri)?.use { uri }
+            } catch (_: java.io.IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
         }
-        val directory = imageReferenceDir(context)
-        check(directory.isDirectory || directory.mkdirs() || directory.isDirectory)
-        val target = File.createTempFile("reference-", ".${extension ?: "jpg"}", directory)
-        try {
+        null -> null
+    }
+
+    internal suspend fun copyImageReference(uri: Uri): String = withContext(Dispatchers.IO) {
+        val extension = imageReferenceCopyExtension(
+            mimeType = context.contentResolver.getType(uri),
+            localPath = uri.path.takeIf { uri.scheme.equals("file", ignoreCase = true) },
+        )
+        writeImageReferenceCopy(imageReferenceDir(context), extension) { target ->
             val source = checkNotNull(context.contentResolver.openInputStream(uri))
             source.use { input ->
                 target.outputStream().use { output ->
@@ -426,11 +438,7 @@ class FilesManager(
                     }
                 }
             }
-            target.absolutePath
-        } catch (error: Throwable) {
-            target.delete()
-            throw error
-        }
+        }.absolutePath
     }
 
     internal fun findImageReferencePath(path: String): String? =

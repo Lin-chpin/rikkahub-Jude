@@ -62,7 +62,7 @@ fun Modifier.liquidGlassChrome(
 ): Modifier {
     val glass = LocalLiquidGlass.current
     if (!glass.enabled) return this
-    val tint = Color.White.copy(alpha = glass.surfaceOpacity)
+    val palette = glass.chromePalette(dark = LocalDarkMode.current)
     // Zero blur still needs the backdrop layer; removing it changes clear glass into a different material.
     val blur = if (glass.blurEnabled && hazeState != null) {
         Modifier.hazeEffect(hazeState) {
@@ -79,31 +79,59 @@ fun Modifier.liquidGlassChrome(
     return shadow(2.dp, shape)
         .clip(shape)
         .then(blur)
-        .background(tint, shape)
+        .background(palette.tint, shape)
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
-            val glassRim = Brush.linearGradient(
-                listOf(
-                    Color(0xFFFFF8EA).copy(alpha = 0.56f),
-                    Color(0xFFBEC1B5).copy(alpha = 0.28f),
-                    Color(0xFF53645B).copy(alpha = 0.20f),
-                    Color(0xFFFFF8EA).copy(alpha = 0.46f),
-                ),
-            )
-            val innerBevel = Brush.linearGradient(
-                listOf(
-                    Color(0xFFFFFBF3).copy(alpha = 0.34f),
-                    Color.Transparent,
-                    Color(0xFF68766E).copy(alpha = 0.14f),
-                ),
-            )
+            val glassRim = Brush.linearGradient(palette.rimColors)
+            val innerBevel = Brush.linearGradient(palette.innerBevelColors)
             onDrawWithContent {
                 drawContent()
-                drawOutline(outline, Color(0xFF405049).copy(alpha = 0.16f), style = Stroke(2.dp.toPx()))
+                drawOutline(outline, palette.outerStroke, style = Stroke(2.dp.toPx()))
                 drawOutline(outline, glassRim, style = Stroke(1.8.dp.toPx()))
                 drawOutline(outline, innerBevel, style = Stroke(0.75.dp.toPx()))
             }
         }
+}
+
+internal data class LiquidGlassChromePalette(
+    val tint: Color,
+    val outerStroke: Color,
+    val rimColors: List<Color>,
+    val innerBevelColors: List<Color>,
+)
+
+internal fun LiquidGlassStyle.chromePalette(dark: Boolean): LiquidGlassChromePalette = if (dark) {
+    LiquidGlassChromePalette(
+        tint = Color(0xFF1C1C1E).copy(alpha = surfaceOpacity),
+        outerStroke = Color.Black.copy(alpha = 0.28f),
+        rimColors = listOf(
+            Color.White.copy(alpha = 0.22f),
+            Color(0xFF8E8E93).copy(alpha = 0.14f),
+            Color.Black.copy(alpha = 0.24f),
+            Color.White.copy(alpha = 0.16f),
+        ),
+        innerBevelColors = listOf(
+            Color.White.copy(alpha = 0.12f),
+            Color.Transparent,
+            Color.Black.copy(alpha = 0.18f),
+        ),
+    )
+} else {
+    LiquidGlassChromePalette(
+        tint = Color.White.copy(alpha = surfaceOpacity),
+        outerStroke = Color(0xFF405049).copy(alpha = 0.16f),
+        rimColors = listOf(
+            Color(0xFFFFF8EA).copy(alpha = 0.56f),
+            Color(0xFFBEC1B5).copy(alpha = 0.28f),
+            Color(0xFF53645B).copy(alpha = 0.20f),
+            Color(0xFFFFF8EA).copy(alpha = 0.46f),
+        ),
+        innerBevelColors = listOf(
+            Color(0xFFFFFBF3).copy(alpha = 0.34f),
+            Color.Transparent,
+            Color(0xFF68766E).copy(alpha = 0.14f),
+        ),
+    )
 }
 
 internal fun LiquidGlassStyle.backdropBlurStyle(): HazeBlurStyle {

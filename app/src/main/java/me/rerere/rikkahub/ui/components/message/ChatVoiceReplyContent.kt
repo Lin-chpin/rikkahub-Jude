@@ -9,6 +9,7 @@ import me.rerere.ai.ui.ChatVoiceReplySegmentType
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.data.voice.withoutFlexibleVoiceCallAudioTags
 import java.util.Locale
 
@@ -22,9 +23,10 @@ internal fun ChatVoiceReplyContent(
     onTranslateSegment: ((UIMessage, Int, String, Locale) -> Unit)?,
     onClearSegmentTranslation: ((UIMessage, Int) -> Unit)?,
 ) {
+    val imessageStyle = LocalSettings.current.displaySetting.imessageChatStyle
     Column(
         horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (imessageStyle) 5.dp else 8.dp),
     ) {
         reply.segments.forEachIndexed { index, segment ->
             when (segment.type) {
@@ -34,11 +36,13 @@ internal fun ChatVoiceReplyContent(
                         assistant = assistant,
                         loading = loading,
                         onTtsSpeak = onTtsSpeak,
+                        hasTail = index == reply.segments.lastIndex,
                     )
                 }
 
                 ChatVoiceReplySegmentType.VOICE -> ChatVoiceMessageBubble(
                     segment = segment,
+                    hasTail = index == reply.segments.lastIndex,
                     onTranslate = onTranslateSegment?.let { callback ->
                         { locale -> callback(message, index, segment.text.withoutFlexibleVoiceCallAudioTags(), locale) }
                     },

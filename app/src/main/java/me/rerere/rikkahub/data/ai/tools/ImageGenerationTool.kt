@@ -32,6 +32,9 @@ import me.rerere.rikkahub.data.ai.ImageReferenceUnavailableException
 import me.rerere.rikkahub.data.ai.guardImageReferenceSubjects
 import me.rerere.rikkahub.data.ai.resolveImageGenerationTarget
 import me.rerere.rikkahub.data.ai.ToolExecutionException
+import me.rerere.rikkahub.data.ai.appendRateLimitHint
+import me.rerere.rikkahub.data.ai.extractRateLimitFailureInfo
+import me.rerere.rikkahub.data.ai.formatRateLimitRetryHint
 import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
@@ -86,10 +89,14 @@ internal data class StoredImageGenerationSlot(
             error is ImageGenerationUnavailableException -> "image_generation_unavailable"
             else -> "image_generation_slot_failed"
         }
+    val rateLimitTiming get() = error?.extractRateLimitFailureInfo()?.takeIf { it.hasTiming }
     val safeErrorMessage: String?
         get() = when (errorCode) {
             null -> null
-            "image_generation_request_failed" -> "生图请求失败。"
+            "image_generation_request_failed" -> appendRateLimitHint(
+                "生图请求失败。",
+                rateLimitTiming?.let { formatRateLimitRetryHint(it.retryAfterSeconds, it.quotaResetAt) },
+            )
             "image_generation_image_save_failed" -> "图片已生成，但保存失败。"
             "image_reference_missing" -> "生图参考图不可用。"
             "image_reference_unsupported" -> "所选生图模型不支持参考图。"
@@ -109,6 +116,8 @@ internal fun StoredImageGenerationSlot.toSummaryJson(): JsonObject = buildJsonOb
     put("warning", warning?.let(::JsonPrimitive) ?: JsonNull)
     put("error_code", errorCode?.let(::JsonPrimitive) ?: JsonNull)
     put("error", safeErrorMessage?.let(::JsonPrimitive) ?: JsonNull)
+    rateLimitTiming?.retryAfterSeconds?.let { put("retry_after_seconds", it) }
+    rateLimitTiming?.quotaResetAt?.let { put("quota_reset_at", it) }
 }
 
 internal fun imageGenerationToolParameters(): InputSchema.Obj {

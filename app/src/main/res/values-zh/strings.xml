@@ -148,7 +148,7 @@
   <string name="assistant_page_save">保存</string>
   <string name="assistant_page_search_placeholder">搜索助手</string>
   <string name="assistant_page_select_background">选择背景图片</string>
-  <string name="assistant_page_select_from_gallery">从相册选择</string>
+  <string name="assistant_page_select_from_gallery">从手机相册选择</string>
   <string name="assistant_page_stream_output">流式输出</string>
   <string name="assistant_page_stream_output_desc">是否启用消息的流式输出</string>
   <string name="assistant_page_strict">严谨</string>
@@ -199,7 +199,7 @@
   <string name="avatar_change_avatar">更换头像</string>
   <string name="avatar_input_url">输入链接</string>
   <string name="avatar_pick_emoji">选择表情</string>
-  <string name="avatar_pick_image">选择图片</string>
+  <string name="avatar_pick_image">从手机相册选择</string>
   <string name="avatar_reset">重置</string>
   <string name="avatar_url_confirm">确认</string>
   <string name="avatar_url_dialog_title">输入图片链接</string>

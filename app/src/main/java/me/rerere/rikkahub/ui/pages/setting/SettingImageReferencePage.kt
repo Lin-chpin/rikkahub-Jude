@@ -45,6 +45,8 @@ import me.rerere.rikkahub.data.ai.unsupportedImageReferenceModelName
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.components.ui.ImageSourcePickerDialog
+import me.rerere.rikkahub.ui.components.ui.LocalAlbumPickerDialog
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
 
@@ -59,6 +61,8 @@ internal fun SettingImageReferencePage(vm: SettingImageReferenceVM = koinViewMod
     val assistants = settings.assistants.associateBy { it.id.toString() }
     val boundIds = config.assistantRefs.mapTo(mutableSetOf()) { it.assistantId }
 
+    var showImageSource by rememberSaveable { mutableStateOf(false) }
+    var showAppAlbum by rememberSaveable { mutableStateOf(false) }
     var selectingAssistant by rememberSaveable { mutableStateOf(false) }
     var pickerAssistantId by rememberSaveable { mutableStateOf<String?>(null) }
     var replacing by rememberSaveable { mutableStateOf(false) }
@@ -68,7 +72,7 @@ internal fun SettingImageReferencePage(vm: SettingImageReferenceVM = koinViewMod
     fun pick(id: String?, replace: Boolean = false) {
         pickerAssistantId = id
         replacing = replace
-        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        showImageSource = true
     }
 
     Scaffold(
@@ -153,6 +157,23 @@ internal fun SettingImageReferencePage(vm: SettingImageReferenceVM = koinViewMod
                 )
             }
         }
+    }
+
+    if (showImageSource) {
+        ImageSourcePickerDialog(
+            onPhoneGallery = {
+                showImageSource = false
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onAppAlbum = { showImageSource = false; showAppAlbum = true },
+            onDismiss = { showImageSource = false },
+        )
+    }
+    if (showAppAlbum) {
+        LocalAlbumPickerDialog(
+            onImagesSelected = { uris -> uris.firstOrNull()?.let { vm.save(it, pickerAssistantId, replacing) } },
+            onDismiss = { showAppAlbum = false },
+        )
     }
 
     if (selectingAssistant) {

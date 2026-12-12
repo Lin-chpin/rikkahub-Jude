@@ -315,6 +315,8 @@ internal class GeminiOAuthProvider(
                             unknownSchemaKey = parsed.unknownSchemaKey,
                             googleErrorReason = parsed.googleErrorReason,
                             googleErrorDomain = parsed.googleErrorDomain,
+                            retryAfterSeconds = parsed.retryAfterSeconds,
+                            quotaResetAt = parsed.quotaResetAt,
                         )
                         if (resumeOnce(
                             StreamAttempt(
@@ -421,12 +423,27 @@ internal class GeminiOAuthProvider(
         error("Google Cloud Code Assist endpoints are unavailable")
     }
 
-    private fun requestFailure(response: Response): Throwable =
+    private fun requestFailure(response: Response): Throwable {
         if (response.code == 401) {
-            HttpException("Google subscription login has expired", statusCode = response.code)
-        } else {
-            HttpException("Google Cloud Code Assist request failed", statusCode = response.code)
+            return HttpException("Google subscription login has expired", statusCode = response.code)
         }
+        val parsed = response.toHttpException(readFromPeekBody = true)
+        return HttpException(
+            message = "Google Cloud Code Assist request failed",
+            statusCode = parsed.statusCode ?: response.code,
+            cause = parsed.cause,
+            providerCode = parsed.providerCode,
+            providerType = parsed.providerType,
+            providerStatus = parsed.providerStatus,
+            violationCount = parsed.violationCount,
+            protocolPath = parsed.protocolPath,
+            unknownSchemaKey = parsed.unknownSchemaKey,
+            googleErrorReason = parsed.googleErrorReason,
+            googleErrorDomain = parsed.googleErrorDomain,
+            retryAfterSeconds = parsed.retryAfterSeconds,
+            quotaResetAt = parsed.quotaResetAt,
+        )
+    }
 
     private data class StreamAttempt(
         val success: Boolean,

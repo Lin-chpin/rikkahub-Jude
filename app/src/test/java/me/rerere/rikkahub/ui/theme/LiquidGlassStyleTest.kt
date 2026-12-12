@@ -47,4 +47,24 @@ class LiquidGlassStyleTest {
         assertEquals(80, restored.liquidGlassWorkspaceOpacity)
         assertEquals(45, restored.liquidGlassWorkspaceBlur)
     }
+
+    @Test
+    fun chromePaletteAdaptsTintAndRimForDarkModeWhileTrackingOpacity() {
+        val clear = LiquidGlassStyle(enabled = true, opacity = 0f)
+        val mid = LiquidGlassStyle(enabled = true, opacity = 0.4f)
+        val high = LiquidGlassStyle(enabled = true, opacity = 1f)
+
+        val lightMid = mid.chromePalette(dark = false)
+        val darkClear = clear.chromePalette(dark = true)
+        val darkMid = mid.chromePalette(dark = true)
+        val darkHigh = high.chromePalette(dark = true)
+
+        assertEquals(Color.White.copy(alpha = mid.surfaceOpacity), lightMid.tint)
+        assertEquals(Color(0xFF1C1C1E).copy(alpha = 0f), darkClear.tint)
+        assertEquals(Color(0xFF1C1C1E).copy(alpha = mid.surfaceOpacity), darkMid.tint)
+        assertEquals(Color(0xFF1C1C1E).copy(alpha = 0.50f), darkHigh.tint)
+        assertTrue(darkMid.tint.alpha > darkClear.tint.alpha)
+        assertTrue(darkHigh.tint.alpha > darkMid.tint.alpha)
+        assertTrue(darkMid.rimColors.first().alpha < lightMid.rimColors.first().alpha)
+    }
 }

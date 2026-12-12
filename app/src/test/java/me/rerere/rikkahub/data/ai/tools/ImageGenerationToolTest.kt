@@ -436,4 +436,33 @@ class ImageGenerationToolTest {
         assertFalse(serialized.contains("secret response body"))
         assertFalse(serialized.contains("429"))
     }
+
+    @Test
+    fun failedSlotSummaryIncludesStructuredRateLimitTimingWhenPresent() {
+        val providerError = HttpException(
+            "secret response body",
+            statusCode = 429,
+            retryAfterSeconds = 900L,
+            quotaResetAt = "2026-12-11T13:30:00Z",
+        )
+        val slot = StoredImageGenerationSlot(
+            index = 0,
+            execution = null,
+            image = null,
+            error = ImageGenerationRequestException(
+                endpoint = "v1internal:generateContent",
+                referenceSubjectsUsed = emptySet(),
+                warning = null,
+                cause = providerError,
+            ),
+        )
+
+        val serialized = slot.toSummaryJson().toString()
+        val summary = Json.parseToJsonElement(serialized).jsonObject
+
+        assertEquals("900", summary.getValue("retry_after_seconds").jsonPrimitive.contentOrNull)
+        assertEquals("2026-12-11T13:30:00Z", summary.getValue("quota_reset_at").jsonPrimitive.contentOrNull)
+        assertTrue(summary.getValue("error").jsonPrimitive.contentOrNull.orEmpty().contains("2026-12-11 21:30:00"))
+        assertFalse(serialized.contains("secret response body"))
+    }
 }

@@ -12,6 +12,9 @@ import me.rerere.common.android.DiagnosticLogStore
 import me.rerere.common.android.DiagnosticValue
 import me.rerere.ai.provider.ProviderRequestDiagnosticContext
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.common.http.RateLimitTiming
+import me.rerere.common.http.parseRateLimitTimingFromHeaders
+import me.rerere.common.http.parseRateLimitTimingFromJson
 import me.rerere.common.http.privateFailureDiagnosticDetail
 import okhttp3.Response
 
@@ -27,6 +30,8 @@ class HttpException(
     val unknownSchemaKey: String? = null,
     val googleErrorReason: String? = null,
     val googleErrorDomain: String? = null,
+    val retryAfterSeconds: Long? = null,
+    val quotaResetAt: String? = null,
 ) : RuntimeException(message, cause)
 
 class ProviderResponseParseException(
@@ -38,6 +43,8 @@ class ProviderResponseParseException(
 internal fun Throwable?.withHttpStatus(response: Response?): Throwable? =
     if (response != null && !response.isSuccessful) {
         val parsed = findHttpException()
+        val headerTiming = parseRateLimitTimingFromHeaders(response.headers)
+        val timing = RateLimitTiming(parsed?.retryAfterSeconds, parsed?.quotaResetAt).mergeWith(headerTiming)
         HttpException(
             message = this?.message ?: "HTTP ${response.code}",
             statusCode = response.code,
@@ -50,6 +57,8 @@ internal fun Throwable?.withHttpStatus(response: Response?): Throwable? =
             unknownSchemaKey = parsed?.unknownSchemaKey,
             googleErrorReason = parsed?.googleErrorReason,
             googleErrorDomain = parsed?.googleErrorDomain,
+            retryAfterSeconds = timing.retryAfterSeconds,
+            quotaResetAt = timing.quotaResetAt,
         )
     } else this
 
@@ -77,6 +86,7 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null): HttpException {
     val errorInfo = (errorObject?.get("details") as? JsonArray)
         ?.filterIsInstance<JsonObject>()
         ?.firstOrNull { it["@type"]?.textOrNull() == "type.googleapis.com/google.rpc.ErrorInfo" }
+    val timing = parseRateLimitTimingFromJson(this as? JsonObject)
     return HttpException(
         message = "Provider reported an error",
         statusCode = statusCode,
@@ -89,6 +99,8 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null): HttpException {
         unknownSchemaKey = badRequest?.unknownSchemaKey,
         googleErrorReason = errorInfo?.get("reason")?.textOrNull(),
         googleErrorDomain = errorInfo?.get("domain")?.textOrNull(),
+        retryAfterSeconds = timing.retryAfterSeconds,
+        quotaResetAt = timing.quotaResetAt,
     )
 }
 
@@ -112,6 +124,8 @@ fun Response.toHttpException(cause: Throwable? = null, readFromPeekBody: Boolean
                 ),
             )
         }
+    val headerTiming = parseRateLimitTimingFromHeaders(headers)
+    val timing = RateLimitTiming(parsed.retryAfterSeconds, parsed.quotaResetAt).mergeWith(headerTiming)
     return HttpException(
         message = parsed.message ?: "HTTP $code ${message.ifBlank { "request failed" }}",
         statusCode = code,
@@ -124,6 +138,8 @@ fun Response.toHttpException(cause: Throwable? = null, readFromPeekBody: Boolean
         unknownSchemaKey = parsed.unknownSchemaKey,
         googleErrorReason = parsed.googleErrorReason,
         googleErrorDomain = parsed.googleErrorDomain,
+        retryAfterSeconds = timing.retryAfterSeconds,
+        quotaResetAt = timing.quotaResetAt,
     ).also { wrapped ->
         if (parsed.cause != null && cause != null && parsed.cause !== cause) {
             wrapped.addSuppressed(cause)

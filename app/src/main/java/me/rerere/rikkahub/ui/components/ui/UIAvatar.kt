@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.components.ui
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -35,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -91,20 +93,24 @@ fun UIAvatar(
     avatarSize: Dp = 32.dp,
 ) {
     val filesManager: FilesManager = koinInject()
+    val context = LocalContext.current
+    var showAppAlbum by remember { mutableStateOf(false) }
     var showPickOption by remember { mutableStateOf(false) }
     var showEmojiPicker by remember { mutableStateOf(false) }
     var showUrlInput by remember { mutableStateOf(false) }
     var urlInput by remember { mutableStateOf("") }
 
+    fun importAvatarImage(uri: Uri) {
+        val copy = filesManager.createChatFilesByContents(listOf(uri)).firstOrNull()
+        if (copy != null) onUpdate?.invoke(Avatar.Image(copy.toString())) else {
+            Toast.makeText(context, R.string.local_album_copy_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        uri?.let {
-            val localUris = filesManager.createChatFilesByContents(listOf(it))
-            localUris.firstOrNull()?.let { localUri ->
-                onUpdate?.invoke(Avatar.Image(localUri.toString()))
-            }
-        }
+        uri?.let(::importAvatarImage)
     }
 
     Box(modifier = modifier.size(avatarSize)) {
@@ -205,6 +211,13 @@ fun UIAvatar(
                     Button(
                         onClick = {
                             showPickOption = false
+                            showAppAlbum = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.image_source_app_album)) }
+                    Button(
+                        onClick = {
+                            showPickOption = false
                             showEmojiPicker = true
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -241,6 +254,13 @@ fun UIAvatar(
                     Text(stringResource(id = R.string.avatar_cancel))
                 }
             }
+        )
+    }
+
+    if (showAppAlbum) {
+        LocalAlbumPickerDialog(
+            onImagesSelected = { uris -> uris.firstOrNull()?.let(::importAvatarImage) },
+            onDismiss = { showAppAlbum = false },
         )
     }
 

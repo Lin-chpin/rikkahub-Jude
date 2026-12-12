@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -49,6 +51,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.BackgroundCropTransform
 import me.rerere.rikkahub.ui.components.ui.FormItem
+import me.rerere.rikkahub.ui.components.ui.LocalAlbumPickerDialog
 import me.rerere.rikkahub.ui.pages.chat.AssistantBackgroundImage
 import me.rerere.rikkahub.ui.pages.chat.backgroundCropAfterGesture
 import org.koin.compose.koinInject
@@ -65,6 +68,8 @@ fun BackgroundPicker(
     onUpdate: (String?, BackgroundCropTransform) -> Unit
 ) {
     val filesManager: FilesManager = koinInject()
+    val context = LocalContext.current
+    var showAppAlbum by remember { mutableStateOf(false) }
     var showPickOption by remember { mutableStateOf(false) }
     var showUrlInput by remember { mutableStateOf(false) }
     var showCropEditor by remember { mutableStateOf(false) }
@@ -98,20 +103,18 @@ fun BackgroundPicker(
         showCropEditor = false
     }
 
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        uri?.let {
-            val localUri = filesManager.createChatFilesByContents(listOf(it)).firstOrNull()
-            localUri?.let { copiedUri ->
-                beginCropEditor(
-                    source = copiedUri.toString(),
-                    initialCrop = BackgroundCropTransform(),
-                    stagedUri = copiedUri,
-                )
-            }
+    fun stageImageForCrop(uri: Uri) {
+        val localUri = filesManager.createChatFilesByContents(listOf(uri)).firstOrNull()
+        if (localUri != null) {
+            beginCropEditor(localUri.toString(), BackgroundCropTransform(), stagedUri = localUri)
+        } else {
+            Toast.makeText(context, R.string.local_album_copy_failed, Toast.LENGTH_SHORT).show()
         }
     }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? -> uri?.let(::stageImageForCrop) }
 
     FormItem(
         modifier = modifier,
@@ -207,6 +210,13 @@ fun BackgroundPicker(
                     Button(
                         onClick = {
                             showPickOption = false
+                            showAppAlbum = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.image_source_app_album)) }
+                    Button(
+                        onClick = {
+                            showPickOption = false
                             urlInput = ""
                             showUrlInput = true
                         },
@@ -236,6 +246,13 @@ fun BackgroundPicker(
                     Text(stringResource(R.string.assistant_page_cancel))
                 }
             }
+        )
+    }
+
+    if (showAppAlbum) {
+        LocalAlbumPickerDialog(
+            onImagesSelected = { uris -> uris.firstOrNull()?.let(::stageImageForCrop) },
+            onDismiss = { showAppAlbum = false },
         )
     }
 

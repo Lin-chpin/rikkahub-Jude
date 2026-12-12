@@ -309,4 +309,54 @@ class ErrorParserTest {
         assertFalse(DiagnosticField.PROTOCOL_PATH in rateLimit)
         assertFalse(DiagnosticField.UNKNOWN_SCHEMA_KEY in rateLimit)
     }
+
+    @Test
+    fun `429 HTTP responses preserve structured retry delay and quota reset timestamp without leaking body`() {
+        val body = """{
+          "error": {
+            "code": 429,
+            "status": "RESOURCE_EXHAUSTED",
+            "message": "private quota message",
+            "details": [
+              {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "QUOTA_EXCEEDED",
+                "metadata": {
+                  "quotaResetTimeStamp": "2026-12-11T13:30:00Z",
+                  "quotaResetDelay": "2h15m"
+                }
+              }
+            ]
+          }
+        }""".trimIndent()
+        val response = Response.Builder()
+            .request(Request.Builder().url("https://example.invalid").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(429)
+            .message("Too Many Requests")
+            .header("Retry-After", "45")
+            .body(body.toResponseBody())
+            .build()
+
+        val parsed = response.toHttpException(readFromPeekBody = true)
+
+        assertEquals(429, parsed.statusCode)
+        assertEquals("RESOURCE_EXHAUSTED", parsed.providerStatus)
+        assertEquals("2026-12-11T13:30:00Z", parsed.quotaResetAt)
+        assertEquals(8100L, parsed.retryAfterSeconds)
+        assertFalse(parsed.message.orEmpty().contains("private quota message"))
+
+        val headerOnly = Response.Builder()
+            .request(Request.Builder().url("https://example.invalid").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(429)
+            .message("Too Many Requests")
+            .header("x-ratelimit-reset-requests", "1m30s")
+            .body("non-json secret".toResponseBody())
+            .build()
+            .toHttpException()
+        assertEquals(429, headerOnly.statusCode)
+        assertEquals(90L, headerOnly.retryAfterSeconds)
+        assertFalse(headerOnly.message.orEmpty().contains("non-json secret"))
+    }
 }

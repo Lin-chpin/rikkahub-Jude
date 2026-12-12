@@ -11,4 +11,16 @@
     <string name="assistant_album_delete_failed">Could not delete the image. It may already have been removed.</string>
     <string name="assistant_album_delete_busy">This chat is generating a reply. Wait for it to finish before deleting the image.</string>
     <string name="chat_tool_images_removed">Image removed</string>
+    <string name="image_source_title">Choose image source</string>
+    <string name="image_source_app_album">Select from App Album</string>
+    <string name="local_album_picker_title">App Album</string>
+    <string name="local_album_back">Back to albums</string>
+    <string name="local_album_name">%1$s album</string>
+    <string name="local_album_deleted_assistant">Deleted assistant album</string>
+    <string name="local_album_image_count">%1$d images</string>
+    <string name="local_album_empty">No images in app albums yet.</string>
+    <string name="local_album_remaining">Select up to %1$d more images</string>
+    <string name="local_album_confirm">Use selected (%1$d)</string>
+    <string name="local_album_image_unavailable">This image is no longer available. Choose another image.</string>
+    <string name="local_album_copy_failed">Could not copy the selected image.</string>
 </resources>

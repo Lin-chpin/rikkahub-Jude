@@ -39,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -152,6 +153,7 @@ import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.rememberCustomAsrState
 import me.rerere.rikkahub.ui.components.message.ChatMessageBubbleShape
 import me.rerere.rikkahub.ui.components.message.MessageBubbleSurface
+import me.rerere.rikkahub.ui.components.message.ImessageBubble
 import me.rerere.rikkahub.ui.components.ai.VoiceCallActionBubble
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlassHaze
@@ -1344,7 +1346,7 @@ fun VoiceCallOverlay(
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(vertical = messageListVerticalPadding),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (settings.displaySetting.imessageChatStyle) 14.dp else 10.dp),
                     ) {
                         items(
                             items = visibleMessages,
@@ -1366,6 +1368,7 @@ fun VoiceCallOverlay(
                                 .voiceCallDisplaySegments()
                                 .joinToString("\n") { it.text }
                                 .sanitizeVoiceCallTextForTranslation()
+                            val tailIndex = lastVoiceCallBubbleTailIndex(displayItems)
                             displayItems.forEachIndexed { index, item ->
                                 val bubbleKey = item.translationKey(index)
                                 val isTranslationTarget =
@@ -1383,6 +1386,7 @@ fun VoiceCallOverlay(
                                 VoiceCallMessageBubble(
                                     role = message.role,
                                     item = item,
+                                    hasTail = index == tailIndex,
                                     translation = translation,
                                     onTranslate = if (isTranslationTarget) {
                                         { language ->
@@ -1409,7 +1413,7 @@ fun VoiceCallOverlay(
                                     },
                                 )
                                 if (index < displayItems.lastIndex) {
-                                    Spacer(Modifier.height(10.dp))
+                                    Spacer(Modifier.height(if (settings.displaySetting.imessageChatStyle) 5.dp else 10.dp))
                                 }
                             }
                             if (message.annotations.any { it is UIMessageAnnotation.StreamOutputStopped }) {
@@ -1693,12 +1697,14 @@ private fun VoiceCallAvatarPair(
 private fun VoiceCallMessageBubble(
     role: MessageRole,
     item: VoiceCallDisplayItem,
+    hasTail: Boolean = true,
     translation: String? = null,
     onTranslate: ((Locale) -> Unit)? = null,
     onClearTranslation: (() -> Unit)? = null,
 ) {
     val tts = LocalTTSState.current
     val isUser = role == MessageRole.USER
+    val imessageStyle = LocalSettings.current.displaySetting.imessageChatStyle
     val liquidGlass = LocalLiquidGlass.current.enabled
     val selectedTtsProvider = LocalSettings.current.getSelectedTTSProvider()
     val showVoiceCallAudioTagAnnotations =
@@ -1710,7 +1716,7 @@ private fun VoiceCallMessageBubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
     ) {
-        if (!isUser) {
+        if (!isUser && !imessageStyle) {
             Spacer(Modifier.width(2.dp))
         }
         Box(
@@ -1723,23 +1729,16 @@ private fun VoiceCallMessageBubble(
                 modifier = Modifier.widthIn(max = 520.dp),
                 horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
             ) {
-                val bubbleShape = ChatMessageBubbleShape
-                MessageBubbleSurface(
-                    modifier = Modifier.widthIn(max = 520.dp),
-                    shape = bubbleShape,
-                    containerColor = if (isUser) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    applyLiquidGlass = liquidGlass,
-                ) {
+                val bubbleContent: @Composable () -> Unit = {
+                    val contentColor = LocalContentColor.current
+                    val secondaryColor = if (imessageStyle) contentColor else colorScheme.onSurfaceVariant
+                    val horizontalPadding = if (imessageStyle && item !is VoiceCallDisplayItem.Image) 0.dp else 14.dp
+                    val verticalPadding = if (imessageStyle && item !is VoiceCallDisplayItem.Image) 0.dp else 10.dp
                     Column {
                     when (item) {
                         VoiceCallDisplayItem.Loading -> {
                             Box(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 RabbitLoadingIndicator(Modifier.size(24.dp))
@@ -1748,7 +1747,7 @@ private fun VoiceCallMessageBubble(
 
                         is VoiceCallDisplayItem.Voice -> {
                             Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1759,20 +1758,20 @@ private fun VoiceCallMessageBubble(
                                         imageVector = HugeIcons.Voice,
                                         contentDescription = null,
                                         modifier = Modifier.size(22.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = if (imessageStyle) contentColor else MaterialTheme.colorScheme.primary,
                                     )
                                     Text(
                                         text = if (item.isWholeReplyAudio) "整段回放" else "语音消息",
                                         modifier = Modifier.weight(1f),
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = contentColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "${item.durationSeconds}s",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = secondaryColor,
                                     )
                                     item.audioSegment?.let { audio ->
                                         IconButton(
@@ -1801,7 +1800,7 @@ private fun VoiceCallMessageBubble(
                                         }
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colorScheme.onSurfaceVariant,
+                                    color = secondaryColor,
                                 )
                             }
                         }
@@ -1809,9 +1808,9 @@ private fun VoiceCallMessageBubble(
                         is VoiceCallDisplayItem.Text -> {
                             Text(
                                 text = item.text,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = contentColor,
                             )
                         }
 
@@ -1832,7 +1831,7 @@ private fun VoiceCallMessageBubble(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, top = 2.dp, end = 14.dp, bottom = 4.dp),
+                            .padding(start = horizontalPadding, top = 2.dp, end = horizontalPadding, bottom = 4.dp),
                         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
                     ) {
                         TranslateMessageButton(
@@ -1840,7 +1839,7 @@ private fun VoiceCallMessageBubble(
                             onClearTranslation = onClearTranslation,
                             showLabel = true,
                             defaultLanguage = Locale.SIMPLIFIED_CHINESE,
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = contentColor,
                         )
                     }
                     }
@@ -1849,12 +1848,29 @@ private fun VoiceCallMessageBubble(
                     CollapsibleTranslationText(
                         content = content,
                         onClickCitation = {},
-                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                        modifier = Modifier.padding(start = horizontalPadding, end = horizontalPadding, bottom = if (imessageStyle) 0.dp else 12.dp),
                         showHeader = false,
                         showCollapseControl = false,
                     )
                     }
                     }
+                }
+                if (imessageStyle && item !is VoiceCallDisplayItem.Image) {
+                    ImessageBubble(isUser = isUser, hasTail = hasTail, content = bubbleContent)
+                } else {
+                    MessageBubbleSurface(
+                        modifier = Modifier.widthIn(max = 520.dp).then(
+                            if (imessageStyle) Modifier.padding(
+                                start = if (isUser) 0.dp else 6.dp,
+                                end = if (isUser) 6.dp else 0.dp,
+                            ) else Modifier,
+                        ),
+                        shape = ChatMessageBubbleShape,
+                        containerColor = if (isUser) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                        contentColor = colorScheme.onSurface,
+                        applyLiquidGlass = liquidGlass,
+                        content = bubbleContent,
+                    )
                 }
             }
         }

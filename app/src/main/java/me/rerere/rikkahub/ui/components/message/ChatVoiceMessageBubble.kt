@@ -5,9 +5,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,7 +21,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,8 +38,8 @@ import me.rerere.hugeicons.stroke.MagicWand01
 import me.rerere.hugeicons.stroke.Pause
 import me.rerere.hugeicons.stroke.Play
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.voice.flexibleVoiceCallAudioTags
 import me.rerere.rikkahub.data.voice.withoutFlexibleVoiceCallAudioTags
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 import me.rerere.rikkahub.ui.theme.liquidGlassChrome
@@ -55,7 +54,9 @@ internal fun ChatVoiceMessageBubble(
     segment: ChatVoiceReplySegment,
     onTranslate: ((Locale) -> Unit)?,
     onClearTranslation: (() -> Unit)?,
+    hasTail: Boolean = true,
 ) {
+    val imessageStyle = LocalSettings.current.displaySetting.imessageChatStyle
     val tts = LocalTTSState.current
     val liquidGlass = LocalLiquidGlass.current.enabled
     val playbackState by tts.playbackState.collectAsStateWithLifecycle()
@@ -63,7 +64,6 @@ internal fun ChatVoiceMessageBubble(
     var textExpanded by remember { mutableStateOf(false) }
     var voicePlaybackSessionId by remember { mutableStateOf<Long?>(null) }
     val audioReady = segment.audioSegments.isNotEmpty()
-    val audioTags = remember(segment.text) { segment.text.flexibleVoiceCallAudioTags() }
     val speechText = remember(segment.text) { segment.text.withoutFlexibleVoiceCallAudioTags() }
     val durationSeconds = remember(speechText) {
         estimateVoiceCallDurationSeconds(speechText)
@@ -86,14 +86,8 @@ internal fun ChatVoiceMessageBubble(
         else -> 0f
     }
 
-    val bubbleShape = RoundedCornerShape(18.dp)
-    Surface(
-        modifier = if (liquidGlass) Modifier.liquidGlassChrome(bubbleShape) else Modifier,
-        shape = bubbleShape,
-        color = if (liquidGlass) Color.Transparent else assistantMessageBubbleColor(),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+    val bubbleContent: @Composable () -> Unit = {
+        Column(modifier = if (imessageStyle) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -138,40 +132,32 @@ internal fun ChatVoiceMessageBubble(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!audioReady) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
-            }
-
-            if (!textExpanded && audioTags.isNotEmpty()) {
-                Text(
-                    text = audioTags.joinToString(" "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 40.dp, top = 2.dp),
-                )
-            }
-
-            if (audioReady) {
-                TextButton(
-                    onClick = { textExpanded = !textExpanded },
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                ) {
-                    Icon(
-                        imageVector = HugeIcons.MagicWand01,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        text = stringResource(
-                            if (textExpanded) R.string.chat_voice_reply_hide_text
-                            else R.string.chat_voice_reply_show_text,
-                        ),
-                    )
+                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                    if (!audioReady) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        IconButton(
+                            onClick = { textExpanded = !textExpanded },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = HugeIcons.MagicWand01,
+                                contentDescription = stringResource(
+                                    if (textExpanded) R.string.chat_voice_reply_hide_text
+                                    else R.string.chat_voice_reply_show_text,
+                                ),
+                                modifier = Modifier.size(19.dp),
+                                tint = if (textExpanded) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -182,12 +168,12 @@ internal fun ChatVoiceMessageBubble(
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    // The outer voice bubble owns the material; the transcript must not add an inner panel.
-                    color = if (liquidGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                    // Glass and iMessage transcripts share the outer bubble material.
+                    color = if (liquidGlass || imessageStyle) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Column(if (imessageStyle) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = segment.text,
@@ -216,5 +202,17 @@ internal fun ChatVoiceMessageBubble(
                 }
             }
         }
+    }
+    if (imessageStyle) {
+        ImessageBubble(isUser = false, hasTail = hasTail, content = bubbleContent)
+    } else {
+        val bubbleShape = RoundedCornerShape(18.dp)
+        Surface(
+            modifier = if (liquidGlass) Modifier.liquidGlassChrome(bubbleShape) else Modifier,
+            shape = bubbleShape,
+            color = if (liquidGlass) Color.Transparent else assistantMessageBubbleColor(),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            content = bubbleContent,
+        )
     }
 }

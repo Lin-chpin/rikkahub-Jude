@@ -11,9 +11,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 
 @Composable
@@ -24,7 +24,7 @@ internal fun ImessageBubble(
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val dark = LocalDarkMode.current
     val glass = !isUser && LocalLiquidGlass.current.enabled
     val color = when {
         isUser -> if (dark) Color(0xFF004494) else Color(0xFF007AFF)

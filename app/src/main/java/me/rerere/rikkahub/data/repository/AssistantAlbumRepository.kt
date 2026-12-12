@@ -13,6 +13,13 @@ import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
 class AssistantAlbumRepository(private val messageNodes: MessageNodeDAO) {
+    fun observeAllAlbumGroups(): Flow<List<AssistantAlbumGroup>> =
+        messageNodes.observeAllAssistantAlbumMessages()
+            .distinctUntilChanged()
+            .map(::projectAssistantAlbumGroups)
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+
     fun observeImages(assistantId: Uuid): Flow<List<AssistantAlbumImage>> =
         messageNodes.observeAssistantAlbumMessages(assistantId.toString())
             .distinctUntilChanged()

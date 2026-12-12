@@ -66,4 +66,22 @@ class ChatRequestFailureTest {
         )
         assertTrue(Exception("opaque English failure").chatErrorExplanation().contains("具体原因无法确认"))
     }
+
+    @Test
+    fun `429 explanations append Beijing reset time, countdown, or unknown notice`() {
+        val withReset = HttpException(
+            "opaque",
+            statusCode = 429,
+            retryAfterSeconds = 1800L,
+            quotaResetAt = "2026-12-11T13:00:00Z",
+        ).chatErrorExplanation()
+        assertTrue(withReset.contains("2026-12-11 21:00:00"))
+        assertTrue(withReset.contains("30 分钟"))
+
+        val withDelayOnly = HttpException("opaque", statusCode = 429, retryAfterSeconds = 45L).chatErrorExplanation()
+        assertTrue(withDelayOnly.contains("约 45 秒后重试"))
+
+        val withoutTiming = HttpException("opaque", statusCode = 429).chatErrorExplanation()
+        assertTrue(withoutTiming.contains("服务端未返回重置时间"))
+    }
 }

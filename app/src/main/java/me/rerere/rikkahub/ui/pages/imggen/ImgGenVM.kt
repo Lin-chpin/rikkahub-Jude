@@ -22,7 +22,11 @@ import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.rikkahub.data.ai.ImageGenerationService
+import me.rerere.ai.provider.ImageReferenceUnsupportedException
+import me.rerere.rikkahub.data.ai.ImageGenerationUnavailableException
 import me.rerere.rikkahub.data.ai.ImageReferenceSubject
+import me.rerere.rikkahub.data.ai.ImageReferenceUnavailableException
+import me.rerere.rikkahub.data.ai.chatErrorExplanation
 import me.rerere.rikkahub.data.ai.resolveImageGenerationTarget
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -183,7 +187,7 @@ class ImgGenVM(
             } catch (e: Exception) {
                 if(e is CancellationException) return@launch
                 Log.e(TAG, "Failed to generate image", e)
-                _error.value = e.message ?: "Unknown error occurred"
+                _error.value = formatImageGenerationUiError(e)
             } finally {
                 _isGenerating.value = false
             }
@@ -244,7 +248,7 @@ class ImgGenVM(
             } catch (e: Exception) {
                 if (e is CancellationException) return@launch
                 Log.e(TAG, "Failed to edit image", e)
-                _error.value = e.message ?: "Unknown error occurred"
+                _error.value = formatImageGenerationUiError(e)
             } finally {
                 _isGenerating.value = false
             }
@@ -253,6 +257,14 @@ class ImgGenVM(
 
     fun cancelGeneration() {
         cancelJob?.cancel()
+    }
+
+    private fun formatImageGenerationUiError(error: Exception): String = when (error) {
+        is ImageGenerationUnavailableException,
+        is ImageReferenceUnavailableException,
+        is ImageReferenceUnsupportedException,
+        is IllegalArgumentException -> error.message ?: error.chatErrorExplanation()
+        else -> error.chatErrorExplanation()
     }
 
     private suspend fun saveImageToStorage(

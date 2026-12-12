@@ -18,6 +18,7 @@ internal fun ChatVoiceReplyTextSegment(
     assistant: Assistant?,
     loading: Boolean,
     onTtsSpeak: ((String) -> Unit)?,
+    hasTail: Boolean = true,
 ) {
     val settings = LocalSettings.current.displaySetting
     val content = text.replaceRegexes(
@@ -32,11 +33,13 @@ internal fun ChatVoiceReplyTextSegment(
             selectionEnabled = !loading,
             showElevenLabsAudioTagAnnotations = false,
             showParagraphTtsButtons = settings.showParagraphTtsButtons,
-            paragraphBubbleMode = assistant?.momentsChatStyle == true,
+            paragraphBubbleMode = !settings.imessageChatStyle && assistant?.momentsChatStyle == true,
             onTtsSpeak = onTtsSpeak,
         )
     }
-    if (settings.showAssistantBubble && assistant?.momentsChatStyle != true) {
+    if (settings.imessageChatStyle) {
+        ImessageBubble(isUser = false, hasTail = hasTail, content = textContent)
+    } else if (settings.showAssistantBubble && assistant?.momentsChatStyle != true) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = assistantMessageBubbleColor(),
