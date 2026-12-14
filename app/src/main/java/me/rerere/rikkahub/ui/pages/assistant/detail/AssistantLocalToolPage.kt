@@ -260,6 +260,16 @@ private fun AssistantLocalToolContent(
                     )
                 }
             )
+            item(
+                headlineContent = { Text(stringResource(R.string.quote_ai_title)) },
+                supportingContent = { Text(stringResource(R.string.quote_ai_description)) },
+                trailingContent = {
+                    Switch(
+                        checked = assistant.enableAiMessageQuote,
+                        onCheckedChange = { onUpdate(assistant.copy(enableAiMessageQuote = it)) }
+                    )
+                }
+            )
         }
     }
 }

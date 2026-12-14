@@ -260,8 +260,10 @@ class GoogleProvider(
                 }
 
                 val bodyStr = response.body?.string() ?: ""
+                params.responseDiagnostics?.failureStage = "wire_json"
                 val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-
+                params.responseDiagnostics?.frame(bodyJson)
+                params.responseDiagnostics?.failureStage = "wire_parse"
                 val candidates = bodyJson["candidates"]!!.jsonArray
                 val usage = parseUsageMeta(bodyJson["usageMetadata"] as? JsonObject)
 
@@ -272,12 +274,13 @@ class GoogleProvider(
                         UIMessageChoice(
                             message = parseMessage(candidate.jsonObject),
                             index = 0,
-                            finishReason = null,
+                            finishReason = candidate.jsonObject["finishReason"]?.jsonPrimitive?.contentOrNull,
                             delta = null
                         )
                     },
                     usage = usage
                 )
+                params.responseDiagnostics?.failureStage = null
                 messageChunk
             }
         }
@@ -320,8 +323,11 @@ class GoogleProvider(
         )
 
         val terminal = AtomicBoolean(false)
-        fun closeWithFailure(failure: Throwable, diagnosticFailure: Throwable = failure) {
+        val diagnostics = params.responseDiagnostics
+        fun closeWithFailure(failure: Throwable, diagnosticFailure: Throwable = failure, stage: String = "transport") {
             if (!terminal.compareAndSet(false, true)) return
+            diagnostics?.end(false)
+            diagnostics?.failureStage = stage
             diagnosticFailure.recordProviderFailure("google", params)
             close(failure)
         }
@@ -335,23 +341,30 @@ class GoogleProvider(
             ) {
                 if (!params.suppressContentLogs) Log.d(TAG, "Google stream event received (${data.length} chars)")
 
+                diagnostics?.wireEvent()
+                var stage = "wire_json"
                 val result = try {
                     val jsonData = json.parseToJsonElement(data).jsonObject
+                    stage = "wire_parse"
+                    diagnostics?.frame(jsonData)
                     jsonData["error"]?.let { error ->
-                        closeWithFailure(error.parseErrorDetail())
+                        closeWithFailure(error.parseErrorDetail(), stage = "provider_error")
                         eventSource.cancel()
                         return
                     }
                     val reason =
                         jsonData["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
                     if (reason != null) {
-                        closeWithFailure(HttpException("Google prompt was blocked", providerCode = reason.safeProviderIdentifier()))
+                        closeWithFailure(HttpException("Google prompt was blocked", providerCode = reason.safeProviderIdentifier()), stage = "prompt_blocked")
                         eventSource.cancel()
                         return
                     }
                     val usage = parseUsageMeta(jsonData["usageMetadata"] as? JsonObject)
                     val candidates = (jsonData["candidates"] as? JsonArray).orEmpty()
-                    if (candidates.isEmpty() && usage == null) return
+                    if (candidates.isEmpty() && usage == null) {
+                        diagnostics?.ignored()
+                        return
+                    }
                     val messageChunk = MessageChunk(
                         id = Uuid.random().toString(),
                         model = params.model.modelId,
@@ -385,7 +398,7 @@ class GoogleProvider(
                     messageChunk
                 } catch (error: Exception) {
                     Log.w(TAG, "Google stream response parse failed type=${error::class.simpleName}")
-                    closeWithFailure(ProviderResponseParseException("Google response event could not be parsed", error))
+                    closeWithFailure(ProviderResponseParseException("Google response event could not be parsed", error), stage = stage)
                     eventSource.cancel()
                     return
                 }
@@ -412,7 +425,10 @@ class GoogleProvider(
 
             override fun onClosed(eventSource: EventSource) {
                 if (!params.suppressContentLogs) println("[onClosed] 连接已关闭")
-                if (terminal.compareAndSet(false, true)) close()
+                if (terminal.compareAndSet(false, true)) {
+                    diagnostics?.end(true)
+                    close()
+                }
             }
         }
 
@@ -665,7 +681,13 @@ class GoogleProvider(
         val role = googleRoleToCommonRole(
             message["role"]?.jsonPrimitive?.contentOrNull ?: "model"
         )
-        val content = message["content"]?.jsonObject ?: error("No content")
+        val content = message["content"] as? JsonObject
+        if (content == null) {
+            if (me.rerere.ai.ui.abnormalFinishReason(message["finishReason"]?.jsonPrimitive?.contentOrNull) != null) {
+                return UIMessage(role = role, parts = emptyList())
+            }
+            error("No content")
+        }
         val parts = content["parts"]?.jsonArray?.map { part ->
             parseMessagePart(part.jsonObject)
         } ?: emptyList()

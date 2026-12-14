@@ -3,7 +3,10 @@ package me.rerere.rikkahub.ui.pages.chat
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.buildUserQuote
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.voice.chatVoiceReply
@@ -16,6 +19,21 @@ internal data class ChatMessageDisplayItem(
     val showActions: Boolean,
     val showGenerationSpeed: Boolean,
 )
+
+// A grouped row borrows its first node ID and last message ID. Only real pairs can be located.
+internal fun ChatMessageDisplayItem.buildQuote(
+    conversation: Conversation,
+    segment: String?,
+    render: (String) -> String = { it },
+): MessageQuote? {
+    if (sourceNodes.size == 1) return conversation.buildUserQuote(node.id, node.currentMessage.id, segment, render)
+    val sources = sourceNodes.mapNotNull { source ->
+        conversation.buildUserQuote(source.id, source.currentMessage.id, render = render)
+    }
+    val target = sources.lastOrNull { segment == null || segment in it.bodySnapshot }
+        ?: sources.lastOrNull() ?: return null
+    return target.copy(bodySnapshot = segment ?: sources.joinToString("\n\n") { it.bodySnapshot })
+}
 
 internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessageDisplayItem> {
     val result = mutableListOf<ChatMessageDisplayItem>()
@@ -57,6 +75,7 @@ internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessa
             val lastMessage = lastNode.currentMessage
             val messages = continuationNodes.map { it.currentMessage }
             val combinedMessage = lastMessage.copy(
+                quote = messages.firstNotNullOfOrNull { it.quote },
                 parts = messages.flatMap { message ->
                     message.parts.filterNot { part ->
                         part is UIMessagePart.Text && part.text.isBlank()

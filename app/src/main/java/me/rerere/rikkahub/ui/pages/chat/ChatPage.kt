@@ -199,6 +199,9 @@ fun ChatPage(
         windowAdaptiveInfo.width > windowAdaptiveInfo.height && windowAdaptiveInfo.width >= 1100.dp
 
     val inputState = vm.inputState
+    androidx.compose.runtime.DisposableEffect(inputState, conversation.id) {
+        onDispose { inputState.quotedMessage = null }
+    }
 
     // 初始化输入状态（处理传入的 files 和 text 参数）
     LaunchedEffect(files, text) {
@@ -561,7 +564,7 @@ private fun ChatPageContent(
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
-                            vm.handleMessageSend(inputState.getContents())
+                            vm.handleMessageSend(inputState.getContents(), quote = inputState.quotedMessage)
                             scope.launch {
                                 chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
                             }
@@ -575,7 +578,7 @@ private fun ChatPageContent(
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
-                            vm.handleMessageSend(content = inputState.getContents(), answer = false)
+                            vm.handleMessageSend(content = inputState.getContents(), answer = false, quote = inputState.quotedMessage)
                             scope.launch {
                                 chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
                             }
@@ -662,6 +665,8 @@ private fun ChatPageContent(
                 previewMode = previewMode,
                 showCompressedMessages = showCompressedMessages,
                 externalEditorVisible = summaryEditorVisible,
+                onQuote = if (inputState.isEditing()) null else { quote -> inputState.quotedMessage = quote },
+                onRevealCompressed = { showCompressedMessages = true },
                 settings = setting,
                 hazeState = hazeState,
                 glassHazeState = glassBackdropState,

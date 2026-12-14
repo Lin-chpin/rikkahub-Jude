@@ -203,6 +203,7 @@ fun VoiceCallOverlay(
     val settings = LocalSettings.current
     val callAssistant = settings.getAssistantById(conversation.assistantId)
         ?: settings.getCurrentAssistant()
+    val imessageStyle = callAssistant.imessageChatStyle
     val ttsAvailable by tts.isAvailable.collectAsState()
     val ttsProviderReady by tts.isProviderReady.collectAsState()
     val ttsError by tts.error.collectAsState()
@@ -1346,7 +1347,7 @@ fun VoiceCallOverlay(
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(vertical = messageListVerticalPadding),
-                        verticalArrangement = Arrangement.spacedBy(if (settings.displaySetting.imessageChatStyle) 14.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (imessageStyle) 14.dp else 10.dp),
                     ) {
                         items(
                             items = visibleMessages,
@@ -1384,6 +1385,7 @@ fun VoiceCallOverlay(
                                     null
                                 }
                                 VoiceCallMessageBubble(
+                                    imessageStyle = imessageStyle,
                                     role = message.role,
                                     item = item,
                                     hasTail = index == tailIndex,
@@ -1413,7 +1415,7 @@ fun VoiceCallOverlay(
                                     },
                                 )
                                 if (index < displayItems.lastIndex) {
-                                    Spacer(Modifier.height(if (settings.displaySetting.imessageChatStyle) 5.dp else 10.dp))
+                                    Spacer(Modifier.height(if (imessageStyle) 5.dp else 10.dp))
                                 }
                             }
                             if (message.annotations.any { it is UIMessageAnnotation.StreamOutputStopped }) {
@@ -1430,6 +1432,7 @@ fun VoiceCallOverlay(
                             val capturedText = duplexInput.pendingText.ifBlank { pendingBubbleText }
                             if (capturedText.isNotBlank()) {
                                 VoiceCallMessageBubble(
+                                    imessageStyle = imessageStyle,
                                     role = MessageRole.USER,
                                     item = VoiceCallDisplayItem.Text(capturedText),
                                 )
@@ -1695,6 +1698,7 @@ private fun VoiceCallAvatarPair(
 
 @Composable
 private fun VoiceCallMessageBubble(
+    imessageStyle: Boolean,
     role: MessageRole,
     item: VoiceCallDisplayItem,
     hasTail: Boolean = true,
@@ -1704,7 +1708,6 @@ private fun VoiceCallMessageBubble(
 ) {
     val tts = LocalTTSState.current
     val isUser = role == MessageRole.USER
-    val imessageStyle = LocalSettings.current.displaySetting.imessageChatStyle
     val liquidGlass = LocalLiquidGlass.current.enabled
     val selectedTtsProvider = LocalSettings.current.getSelectedTTSProvider()
     val showVoiceCallAudioTagAnnotations =

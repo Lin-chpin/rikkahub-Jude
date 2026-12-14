@@ -40,6 +40,8 @@ class ConversationCompressionWorkflowTest {
         assertEquals("direct", result.path)
         assertEquals(1, result.calls)
         assertTrue(inputs.single().content.contains("old facts"))
+        assertTrue(inputs.single().additionalContext.contains("existing rolling summary as a protected baseline"))
+        assertTrue(inputs.single().additionalContext.contains("user rules"))
         assertTrue(inputs.single().content.contains("2026-12-01 to 2026-12-06"))
         assertTrue(inputs.single().content.contains("approx. 3 tokens"))
         assertFalse(result.refined)
@@ -59,10 +61,12 @@ class ConversationCompressionWorkflowTest {
     }
 
     @Test
-    fun `refines only beyond both generous safety limits`() = runBlocking {
+    fun `refines once above either the soft limit or the redundancy ratio`() = runBlocking {
         for ((size, historySize, shouldRefine) in listOf(
-            Triple(2500, 10_000, false), Triple(6000, 10_000, false),
-            Triple(6001, 10_000, true), Triple(7000, 40_000, false),
+            Triple(4000, 40_000, false), Triple(4001, 40_000, true),
+            // "New messages:" and its newline contribute four tokens to the direct request.
+            Triple(3500, 9996, false), Triple(3501, 9996, true),
+            Triple(7000, 10_000, true),
         )) {
             var calls = 0
             val result = ConversationCompressionWorkflow {
@@ -86,6 +90,10 @@ class ConversationCompressionWorkflowTest {
             }.compress(listOf("history"), null, "unknown", 1000, "retain style")
             assertEquals(2, calls)
             assertTrue(refinement.contains("7500 tokens"))
+            assertTrue(refinement.contains("4000 tokens"))
+            assertTrue(refinement.contains("1. First remove resolved trivia"))
+            assertTrue(refinement.contains("2. Then condense lengthy accounts in the stable section"))
+            assertTrue(refinement.contains("3. Never delete core facts, important agreements or relationship milestones"))
             assertFalse(refinement.contains("1000 tokens"))
             assertEquals(if (answer.length == 950) answer else first, result.summary)
         }
@@ -109,6 +117,8 @@ class ConversationCompressionWorkflowTest {
         assertEquals(1, finals.size)
         assertTrue(extracts.all { it.targetTokens == null && !it.content.contains("old facts") })
         assertTrue(finals.single().content.contains("old facts"))
+        assertTrue(finals.single().additionalContext.contains("existing rolling summary as a protected baseline"))
+        assertTrue(extracts.none { it.additionalContext.contains("existing rolling summary") })
         assertEquals(extracts.size, Regex("dated note:").findAll(finals.single().content).count())
         assertEquals("global summary", result.summary)
         assertEquals(extracts.size + 2, result.calls)

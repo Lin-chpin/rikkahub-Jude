@@ -1,0 +1,72 @@
+package me.rerere.rikkahub.data.ai.transformers
+
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.limitContextBySteps
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.InjectionPosition
+import me.rerere.rikkahub.data.model.Lorebook
+import me.rerere.rikkahub.data.model.PromptInjection
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class PromptInjectionTransformerTest {
+    private val history = List(201) { UIMessage.user("m$it") }
+
+    private fun project(messages: List<UIMessage>, limit: Int? = null, depths: List<Int> = listOf(2, 4)): List<String> {
+        val book = Lorebook(entries = depths.map { depth ->
+            PromptInjection.RegexInjection(
+                constantActive = true, position = InjectionPosition.AT_DEPTH, injectDepth = depth,
+                content = "d$depth", preserveRole = true, role = MessageRole.SYSTEM,
+            )
+        })
+        val assistant = Assistant(
+            contextMessageSize = limit ?: 20, contextMessageLimitEnabled = limit != null,
+            lorebookIds = setOf(book.id),
+        )
+        return transformMessages(
+            listOf(UIMessage.system("base"), UIMessage.system("summary")) + messages,
+            assistant, emptyList(), listOf(book),
+        ).map { it.toText() }
+    }
+
+    @Test
+    fun allDepthsMoveTogetherAndKeepSystemPrefix() {
+        val prefix = project(history.take(10))
+        for (n in 10..19) {
+            val result = project(history.take(n))
+            assertEquals(prefix, result.take(prefix.size))
+            assertEquals(8, result.indexOf("d4"))
+            assertEquals(11, result.indexOf("d2"))
+        }
+        val next = project(history.take(20))
+        assertEquals(18, next.indexOf("d4"))
+        assertEquals(21, next.indexOf("d2"))
+        assertEquals(listOf("base", "summary", "d4", "d2", "m0"), project(history.take(1)))
+    }
+
+    @Test
+    fun limitedWindowsResetTogetherWithoutAnExtraMoveAtTheLimit() {
+        for ((limit, ends) in listOf(20 to listOf(10), 40 to listOf(20, 30), 100 to listOf(50, 60, 70, 80, 90))) {
+            val stride = limit / 2
+            for (n in stride..limit + 2 * stride + 1) {
+                val window = history.take(n).limitContextBySteps(limit)
+                val expectedSize = if (n <= limit) n else stride + n % stride
+                assertEquals("window limit=$limit n=$n", expectedSize, window.size)
+                val end = ends.last { it <= expectedSize }
+                val result = project(window, limit)
+                assertEquals("limit=$limit n=$n", end - 4 + 2, result.indexOf("d4"))
+                assertEquals(end - 2 + 3, result.indexOf("d2"))
+            }
+        }
+    }
+
+    @Test
+    fun toolPairStaysTogetherAndTavernZeroStaysLast() {
+        val tool = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Tool("id", "search", "{}")))
+        val messages = history.take(8) + tool + history[9]
+        val result = project(messages, depths = listOf(0, 2))
+        assertEquals(listOf("d2", "m7", tool.toText(), "m9", "d0"), result.takeLast(5))
+    }
+}

@@ -328,6 +328,15 @@ class ConversationRepository(
     private fun persistedNodes(conversation: Conversation) =
         PersistedConversationNodes(conversation.messageNodes, replacementToken)
 
+    internal suspend fun deleteOwnedConversation(id: String, owner: String, preserve: suspend () -> Unit): Int = database.withTransaction {
+        check(conversationDAO.getConversationById(id)?.assistantId == owner)
+        preserve()
+        val count = messageNodeDAO.countOfConversation(id)
+        conversationDAO.deleteById(id)
+        messageFtsManager.enqueueConversation(id)
+        count
+    }
+
     suspend fun deleteConversation(conversation: Conversation, deleteFiles: Boolean = true) {
         // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
         val fullConversation = if (conversation.messageNodes.isEmpty()) {

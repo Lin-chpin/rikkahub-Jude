@@ -78,7 +78,12 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalContext
+import me.rerere.ai.ui.MessageQuote
+import me.rerere.rikkahub.data.model.AssistantAffectScope
+import me.rerere.rikkahub.data.model.replaceRegexes
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalScrollCaptureInProgress
 import androidx.compose.ui.res.stringResource
@@ -148,6 +153,8 @@ fun ChatList(
     previewMode: Boolean,
     showCompressedMessages: Boolean,
     externalEditorVisible: Boolean = false,
+    onQuote: ((MessageQuote) -> Unit)? = null,
+    onRevealCompressed: () -> Unit = {},
     settings: Settings,
     hazeState: HazeState,
     glassHazeState: HazeState = hazeState,
@@ -173,6 +180,8 @@ fun ChatList(
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var pendingJumpNodeId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
     var activeMessageSearch by remember(conversation.id) { mutableStateOf<ActiveMessageSearch?>(null) }
 
@@ -230,6 +239,20 @@ fun ChatList(
                 onOpenCompressContext = onOpenCompressContext,
                 onRegenerate = onRegenerate,
                 onEdit = onEdit,
+                onQuote = onQuote,
+                onLocateQuote = { quote ->
+                    val source = conversation.messageNodes.firstOrNull { it.id == quote.sourceNodeId }
+                    if (source == null || quote.sourceConversationId != conversation.id ||
+                        source.currentMessage.id != quote.sourceMessageId
+                    ) {
+                        Toast.makeText(context, R.string.quote_unavailable, Toast.LENGTH_SHORT).show()
+                    } else {
+                        keyboard?.hide()
+                        activeMessageSearch = null
+                        if (source.id in conversation.activeCompressedMessageNodeIds) onRevealCompressed()
+                        pendingJumpNodeId = source.id
+                    }
+                },
                 onForkMessage = onForkMessage,
                 onDelete = onDelete,
                 onUpdateMessage = onUpdateMessage,
@@ -272,6 +295,8 @@ private fun ChatListNormal(
     onOpenCompressContext: ((Int?) -> Unit)?,
     onRegenerate: (UIMessage) -> Unit,
     onEdit: (UIMessage) -> Unit,
+    onQuote: ((MessageQuote) -> Unit)?,
+    onLocateQuote: (MessageQuote) -> Unit,
     onForkMessage: (UIMessage) -> Unit,
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
@@ -349,6 +374,7 @@ private fun ChatListNormal(
     val assistant = remember(settings.assistants, conversation.assistantId) {
         settings.getAssistantById(conversation.assistantId)
     }
+    val imessageStyle = assistant?.imessageChatStyle == true
     val modelById = remember(settings.providers) {
         settings.providers
             .flatMap { it.models }
@@ -441,7 +467,7 @@ private fun ChatListNormal(
                     state = state,
                     contentPadding = PaddingValues(16.dp) + PaddingValues(bottom = 32.dp + if (liquidGlass) 0.dp else innerPadding.calculateBottomPadding()),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(if (settings.displaySetting.imessageChatStyle) 18.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (imessageStyle) 18.dp else 12.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .hazeSource(state = hazeState),
@@ -453,7 +479,7 @@ private fun ChatListNormal(
             ) { index, displayItem ->
                 val node = displayItem.node
                 Column {
-                    if (settings.displaySetting.imessageChatStyle) {
+                    if (imessageStyle) {
                         val currentTime = displayItem.sourceNodes.first().currentMessage.createdAt
                         val previousTime = displayItems.getOrNull(index - 1)?.sourceNodes?.last()?.currentMessage?.createdAt
                         if (shouldShowImessageTimeDivider(previousTime, currentTime)) {
@@ -481,6 +507,21 @@ private fun ChatListNormal(
                         ) {
                             ChatMessage(
                                 node = node,
+                                onLocateQuote = onLocateQuote,
+                                onQuote = onQuote?.takeUnless { selecting }?.let { submit ->
+                                    { segment ->
+                                        displayItem.buildQuote(conversation, segment) { text ->
+                                            if (node.role == me.rerere.ai.core.MessageRole.USER) {
+                                                text.replaceRegexes(assistant, AssistantAffectScope.USER, visual = true)
+                                            } else {
+                                                text.replaceRegexes(
+                                                    assistant, AssistantAffectScope.ASSISTANT,
+                                                    visual = true, lorebooks = settings.lorebooks,
+                                                )
+                                            }
+                                        }?.let(submit)
+                                    }
+                                },
                                 model = node.currentMessage.modelId?.let(modelById::get),
                                 assistant = assistant,
                                 hideThinkingAndToolCardsInChat = assistant?.hideChatThinkingAndToolCards == true,

@@ -22,6 +22,7 @@ internal fun ImessageBubble(
     hasTail: Boolean = true,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val dark = LocalDarkMode.current
@@ -43,6 +44,7 @@ internal fun ImessageBubble(
         contentColor = foreground,
         applyLiquidGlass = glass,
         onClick = onClick,
+        onLongClick = onLongClick,
     ) {
         Box(Modifier.padding(
             start = 13.dp + if (!isUser && hasTail) tail else 0.dp,

@@ -64,10 +64,6 @@ internal fun mergeSyncedProviderModels(provider: ProviderSetting, fetched: List<
             visionFromApi = vision,
             reasoningFromApi = reasoning,
         )
-    }.toMutableList()
-    if (provider.subscription) {
-        val existing = models.mapTo(hashSetOf()) { it.modelId }
-        catalog.values.filterNot { it.modelId in existing }.mapTo(models) { it.withCatalogDefaults() }
     }
     return if (models == provider.models) provider else provider.copyProvider(models = models)
 }
@@ -140,7 +136,7 @@ internal suspend fun syncCatalogs(
 ) {
     val changes = mutableMapOf<Uuid, CatalogChange>()
     for (provider in providers) {
-        if (!provider.enabled || (!provider.subscription && provider.models.isEmpty())) continue
+        if (!provider.enabled || provider.models.isEmpty()) continue
         val key = provider.scheduleKey(geminiAccount)
         if (nextRun(key) > now()) continue
         try {

@@ -9,6 +9,8 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+internal const val COMPRESSION_SUMMARY_SOFT_MAX_TOKENS = 4000
+
 internal data class ConversationCompressionResult(
     val summary: String,
     val path: String,
@@ -47,7 +49,14 @@ internal class ConversationCompressionWorkflow(
             generate(guarded(value))?.let(::cleanCompressionSummary)?.takeIf { it.isNotBlank() }
         }
         val existing = existingCompressionSummary(previousSummary, previousSummaryRange)
-        val additional = "Reconcile old and new information into one current summary.\n$additionalInstructions"
+        val additional = buildString {
+            if (existing.isNotEmpty()) {
+                appendLine("Treat the existing rolling summary as a protected baseline. Carry forward its lasting facts, " +
+                    "relationship milestones, preferences and agreements into the updated summary. Merge duplicates " +
+                    "and explicitly replace only facts contradicted by new evidence. Do not summarize only the new material.")
+            }
+            append(additionalInstructions)
+        }
         val direct = CompressionRequest(existing + "New messages:\n" + messageTexts.joinToString("\n\n"), null, additional)
         val sourceTokens = estimateCompressionTokens(direct.content)
         var path = "direct"
@@ -89,19 +98,22 @@ internal class ConversationCompressionWorkflow(
             val finalRequest = CompressionRequest(notesInput, null, additional,
                     "Produce the single final summary from all dated notes. Reconcile the full timeline, " +
                         "remove superseded or stale details, and preserve stable facts and current open state. " +
-                        "Follow the user's preferred language and format.")
+                        "Keep the two rolling summary sections in the conversation language.")
             candidate = request(finalRequest) ?: error("Failed to summarize compression facts")
         }
         val first = checkNotNull(candidate)
         val estimated = estimateCompressionTokens(first)
-        val refine = estimated > 6000 && estimated.toLong() * 100 > sourceTokens.toLong() * 35
+        val refine = estimated > COMPRESSION_SUMMARY_SOFT_MAX_TOKENS || estimated.toLong() * 100 > sourceTokens.toLong() * 35
         val refined = if (refine) {
             try {
                 request(CompressionRequest(first, null, additional, """
-                    The current summary is approximately $estimated tokens, excessively long relative to $sourceTokens input tokens.
-                    Make it substantially more compact, preserving complete statements and its language.
-                    Remove outdated minor events, greetings, repetition and low-value details first.
-                    Preserve stable facts, important agreements, key decisions and current unresolved state.
+                    The summary is approximately $estimated tokens for $sourceTokens input tokens.
+                    Aim for at most $COMPRESSION_SUMMARY_SOFT_MAX_TOKENS tokens when possible, keeping both sections,
+                    the original language, complete statements and unresolved issues. Apply these priorities in order:
+                    1. First remove resolved trivia, repeated setup, greetings and one-off emotions from the recent section.
+                    2. Then condense lengthy accounts in the stable section to one sentence per conclusion.
+                    3. Never delete core facts, important agreements or relationship milestones from the early timeline.
+                       Preserving the protected baseline takes priority over the soft limit.
                 """.trimIndent()))
             } catch (error: Exception) {
                 if (error is CancellationException) throw error

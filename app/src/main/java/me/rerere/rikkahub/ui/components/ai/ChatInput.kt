@@ -106,6 +106,7 @@ import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.FullScreen
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.components.message.MessageQuotePreviewBar
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -471,6 +472,9 @@ fun ChatInput(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        state.quotedMessage?.let { quote ->
+                            MessageQuotePreviewBar(quote, assistant.name) { state.quotedMessage = null }
+                        }
                         if (state.messageContent.isNotEmpty()) {
                             MediaFileInputRow(state = state)
                         }

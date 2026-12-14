@@ -10,6 +10,7 @@ import me.rerere.ai.ui.ChatVoiceReplySegmentType
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 import me.rerere.rikkahub.data.voice.withEditedChatVoiceReplySegments
@@ -21,6 +22,31 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ChatToolContinuationGroupingTest {
+    @Test
+    fun groupedQuotesKeepRealSourceIdsAndOnlyVisibleText() {
+        val model = Uuid.random()
+        val first = MessageNode.of(UIMessage(
+            role = MessageRole.ASSISTANT, modelId = model,
+            parts = listOf(UIMessagePart.Text("first"), tool("id", "weather", "private"))
+        ))
+        val last = MessageNode.of(UIMessage(
+            role = MessageRole.ASSISTANT, modelId = model,
+            parts = listOf(UIMessagePart.Text("last"))
+        ))
+        val chat = Conversation(assistantId = Uuid.random(), messageNodes = listOf(first, last))
+        val row = chat.messageNodes.groupAssistantToolContinuations().single()
+        val segment = requireNotNull(row.buildQuote(chat, "first"))
+        assertEquals(first.id, segment.sourceNodeId)
+        assertEquals(first.currentMessage.id, segment.sourceMessageId)
+        assertEquals("first", segment.bodySnapshot)
+        val whole = requireNotNull(row.buildQuote(chat, null))
+        val filtered = row.buildQuote(chat, null) { it.replace("first", "") }
+        assertEquals("last", filtered?.bodySnapshot)
+        assertEquals(last.id, whole.sourceNodeId)
+        assertEquals(last.currentMessage.id, whole.sourceMessageId)
+        assertEquals("first\n\nlast", whole.bodySnapshot)
+    }
+
     @Test
     fun `groups consecutive tool-only assistant steps without changing source messages`() {
         val modelId = Uuid.random()

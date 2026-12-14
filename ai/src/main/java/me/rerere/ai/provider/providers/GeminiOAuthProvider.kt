@@ -161,13 +161,16 @@ internal class GeminiOAuthProvider(
             chunk.usage?.let { usage = usage.merge(it) }
         }
         val message = output.lastOrNull()
-            ?.takeIf { it.parts.isNotEmpty() }
+            ?.takeIf { it.parts.isNotEmpty() || it.interruptedBy != null }
             ?.copy(modelId = params.model.id, usage = usage)
-            ?: error("Gemini subscription returned no response")
+            ?: run {
+                params.responseDiagnostics?.failureStage = "empty_output"
+                error("Gemini subscription returned no response")
+            }
         return MessageChunk(
             id = UUID.randomUUID().toString(),
             model = params.model.modelId,
-            choices = listOf(UIMessageChoice(index = 0, delta = null, message = message, finishReason = null)),
+            choices = listOf(UIMessageChoice(index = 0, delta = null, message = message, finishReason = message.interruptedBy)),
             usage = usage,
         )
     }
@@ -282,8 +285,11 @@ internal class GeminiOAuthProvider(
         timing: GeminiRequestSendTiming,
     ): StreamAttempt = suspendCancellableCoroutine { continuation ->
         val terminal = AtomicBoolean(false)
-        fun resumeOnce(result: StreamAttempt): Boolean {
+        val diagnostics = params.responseDiagnostics
+        fun resumeOnce(result: StreamAttempt, stage: String? = null): Boolean {
             if (!continuation.isActive || !terminal.compareAndSet(false, true)) return false
+            diagnostics?.end(result.success)
+            if (!result.success) diagnostics?.failureStage = stage ?: "transport"
             continuation.resume(result)
             return true
         }
@@ -304,8 +310,11 @@ internal class GeminiOAuthProvider(
                 type: String?,
                 data: String,
             ) {
+                diagnostics?.wireEvent()
+                var stage = "wire_json"
                 try {
                     val payload = json.parseToJsonElement(data).jsonObject
+                    stage = "wire_envelope"
                     val error = payload["error"]?.jsonObject
                     if (error != null) {
                         val parsed = payload.parseErrorDetail()
@@ -323,16 +332,17 @@ internal class GeminiOAuthProvider(
                             retryAfterSeconds = parsed.retryAfterSeconds,
                             quotaResetAt = parsed.quotaResetAt,
                         )
-                        if (resumeOnce(
-                            StreamAttempt(
-                                success = false,
-                                failure = failure,
-                            )
-                        )) failure.recordProviderFailure("gemini_oauth", params)
+                        if (resumeOnce(StreamAttempt(success = false, failure = failure), "provider_error")) {
+                            failure.recordProviderFailure("gemini_oauth", params)
+                        }
                         eventSource.cancel()
                         return
                     }
-                    val response = payload["response"]?.jsonObject ?: return
+                    val response = payload["response"]?.jsonObject ?: run {
+                        diagnostics?.invalidEnvelope()
+                        return
+                    }
+                    diagnostics?.frame(response)
                     val blockReason = response["promptFeedback"]?.jsonObject
                         ?.get("blockReason")?.jsonPrimitive?.contentOrNull
                     if (blockReason != null) {
@@ -340,29 +350,28 @@ internal class GeminiOAuthProvider(
                             "Google blocked the request",
                             providerCode = blockReason.safeProviderIdentifier(),
                         )
-                        if (resumeOnce(
-                            StreamAttempt(
-                                success = false,
-                                failure = failure,
-                            )
-                        )) failure.recordProviderFailure("gemini_oauth", params)
+                        if (resumeOnce(StreamAttempt(success = false, failure = failure), "prompt_blocked")) {
+                            failure.recordProviderFailure("gemini_oauth", params)
+                        }
                         eventSource.cancel()
                         return
                     }
+                    stage = "wire_parse"
                     val chunk = googleWire.parseCodeAssistResponse(response, params.model, streaming = true)
-                        ?: return
+                    if (chunk == null) {
+                        diagnostics?.ignored()
+                        return
+                    }
+                    stage = "wire_delivery"
                     flowScope.trySendBlocking(chunk).getOrThrow()
                 } catch (error: Exception) {
                     val failure = ProviderResponseParseException(
                         "Google subscription response could not be parsed",
                         error,
                     )
-                    if (resumeOnce(
-                        StreamAttempt(
-                            success = false,
-                            failure = failure,
-                        )
-                    )) failure.recordProviderFailure("gemini_oauth", params)
+                    if (resumeOnce(StreamAttempt(success = false, failure = failure), stage)) {
+                        failure.recordProviderFailure("gemini_oauth", params)
+                    }
                     eventSource.cancel()
                 }
             }

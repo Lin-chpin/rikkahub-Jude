@@ -63,7 +63,6 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.ai.prompts.DEFAULT_COMPRESS_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_OCR_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TITLE_PROMPT
@@ -715,39 +714,6 @@ private fun DefaultCompressModelSetting(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CompressOpenAIConfigForm(settings = settings, vm = vm)
-
-                FormItem(
-                    label = {
-                        Text(stringResource(R.string.setting_model_page_prompt))
-                    },
-                    description = {
-                        Text(stringResource(R.string.setting_model_page_compress_prompt_vars))
-                    }
-                ) {
-                    val draft = rememberTextFieldDraft(
-                        key = "compressPrompt",
-                        externalValue = settings.compressPrompt,
-                        onCommit = { value ->
-                            vm.updateSettings { current -> current.copy(compressPrompt = value) }
-                            true
-                        },
-                    )
-                    OutlinedTextField(
-                        value = draft.value,
-                        onValueChange = draft::updateValue,
-                        modifier = Modifier.fillMaxWidth().onFocusChanged {
-                            draft.updateFocus(it.isFocused)
-                        },
-                    )
-                    TextButton(
-                        onClick = {
-                            draft.updateValue(DEFAULT_COMPRESS_PROMPT)
-                            draft.commit()
-                        }
-                    ) {
-                        Text(stringResource(R.string.setting_model_page_reset_to_default))
-                    }
-                }
             }
         }
     }

@@ -14,11 +14,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -590,11 +590,27 @@ private fun MomentItem(
     }
 }
 
+internal fun momentImageGridColumns(count: Int): Int = when {
+    count <= 1 -> 1
+    count == 4 -> 2
+    else -> 3
+}
+
+internal fun momentImageTileSizeDp(
+    availableWidthDp: Float,
+    spacingDp: Float = 5f,
+    minTileDp: Float = 56f,
+    maxTileDp: Float = 92f,
+): Float {
+    if (!availableWidthDp.isFinite() || availableWidthDp <= 0f) return minTileDp
+    return ((availableWidthDp - spacingDp * 2f) / 3f).coerceIn(minTileDp, maxTileDp)
+}
+
 @Composable
 private fun MomentImages(imageUris: List<String>) {
     if (imageUris.isEmpty()) return
     val visibleUris = imageUris.take(MomentRepository.MAX_IMAGES)
-    var showImagePreview by remember { mutableStateOf(false) }
+    var previewIndex by remember(visibleUris) { mutableStateOf<Int?>(null) }
     val shape = RoundedCornerShape(6.dp)
     if (visibleUris.size == 1) {
         AsyncImage(
@@ -604,33 +620,37 @@ private fun MomentImages(imageUris: List<String>) {
                 .fillMaxWidth(0.72f)
                 .heightIn(min = 140.dp, max = 260.dp)
                 .clip(shape)
-                .clickable { showImagePreview = true },
+                .clickable { previewIndex = 0 },
             contentScale = ContentScale.Crop,
         )
     } else {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            maxItemsInEachRow = 3,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            visibleUris.forEach { uri ->
-                AsyncImage(
-                    model = uri,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .aspectRatio(1f)
-                        .clip(shape)
-                        .clickable { showImagePreview = true },
-                    contentScale = ContentScale.Crop,
-                )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val spacing = 5.dp
+            val columns = momentImageGridColumns(visibleUris.size)
+            val tileSize = momentImageTileSizeDp(maxWidth.value, spacing.value).dp
+            Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+                visibleUris.chunked(columns).forEachIndexed { rowIndex, rowUris ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                        rowUris.forEachIndexed { colIndex, uri ->
+                            val index = rowIndex * columns + colIndex
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(tileSize)
+                                    .clip(shape)
+                                    .clickable { previewIndex = index },
+                                contentScale = ContentScale.Crop,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
-    if (showImagePreview) {
-        ImagePreviewDialog(images = visibleUris) {
-            showImagePreview = false
+    previewIndex?.let { index ->
+        ImagePreviewDialog(images = visibleUris, initialPage = index) {
+            previewIndex = null
         }
     }
 }

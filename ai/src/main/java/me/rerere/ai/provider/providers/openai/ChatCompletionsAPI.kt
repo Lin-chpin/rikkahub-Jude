@@ -42,7 +42,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessageChoice
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.ProviderResponseParseException
@@ -131,7 +130,7 @@ class ChatCompletionsAPI(
                 ?.content
                 ?: "unknown"
             val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject, params)
-            val parsedMessage = parseMessage(message).withEmptyResponseReason(finishReason)
+            val parsedMessage = parseMessage(message)
 
             MessageChunk(
                 id = id,
@@ -243,7 +242,9 @@ class ChatCompletionsAPI(
                                 val choice = choices[0].jsonObject
                                 val message = choice["delta"]?.jsonObject ?: choice["message"]?.jsonObject
                                 if (message == null) {
-                                    if (!params.suppressContentLogs) Log.w(TAG, "Ignoring chat completion choice without delta/message")
+                                    choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { reason ->
+                                        add(UIMessageChoice(index = 0, delta = null, message = null, finishReason = reason))
+                                    }
                                 } else {
                                     val finishReason =
                                         choice["finish_reason"]?.jsonPrimitive?.contentOrNull
@@ -252,7 +253,6 @@ class ChatCompletionsAPI(
                                         toolCalls.accept(calls, snapshot = choice["delta"] == null)
                                     }
                                     val parsedMessage = parseMessage(JsonObject(message - "tool_calls"))
-                                        .withEmptyResponseReason(finishReason)
                                     add(
                                         UIMessageChoice(
                                             index = 0,
@@ -825,26 +825,5 @@ class ChatCompletionsAPI(
             ReasoningLevel.XHIGH -> "max"
             else -> "high"
         }
-    }
-
-    private fun UIMessage.withEmptyResponseReason(finishReason: String): UIMessage {
-        if (!parts.isEmptyUIMessage() || finishReason !in EMPTY_RESPONSE_FINISH_REASONS) {
-            return this
-        }
-        return copy(
-            parts = listOf(
-                UIMessagePart.Text(
-                    "The provider returned no assistant content. finish_reason=$finishReason"
-                )
-            )
-        )
-    }
-
-    companion object {
-        private val EMPTY_RESPONSE_FINISH_REASONS = setOf(
-            "content_filter",
-            "insufficient_system_resource",
-            "length"
-        )
     }
 }

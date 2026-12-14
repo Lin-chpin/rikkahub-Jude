@@ -18,6 +18,7 @@ data class Assistant(
     val avatar: Avatar = Avatar.Dummy,
     val useAssistantAvatar: Boolean = false, // 使用助手头像替代模型头像
     val momentsChatStyle: Boolean = false,
+    val imessageChatStyle: Boolean = false,
     val momentsEnabled: Boolean = true,
     val anonymousQuestionBoxEnabled: Boolean = true,
     val tags: List<Uuid> = emptyList(),
@@ -46,6 +47,7 @@ data class Assistant(
     val localTools: List<LocalToolOption> = listOf(LocalToolOption.TimeInfo),
     val webSearchEnabled: Boolean = true,
     val voiceCallVisualEnabled: Boolean = false,
+    val enableAiMessageQuote: Boolean = false,
     val background: String? = null,
     val backgroundOpacity: Float = 1.0f,
     val backgroundCrop: BackgroundCropTransform = BackgroundCropTransform(),

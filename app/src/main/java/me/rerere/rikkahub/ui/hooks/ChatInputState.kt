@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import kotlin.uuid.Uuid
@@ -16,6 +17,7 @@ class ChatInputState {
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var pendingFileImports by mutableIntStateOf(0)
         private set
+    var quotedMessage by mutableStateOf<MessageQuote?>(null)
     var editingMessage by mutableStateOf<Uuid?>(null)
     private var editingParts: List<UIMessagePart>? = null
     private var editingAttachmentUrls: Set<String> = emptySet()
@@ -29,6 +31,7 @@ class ChatInputState {
     }
 
     fun clearInput() {
+        quotedMessage = null
         textContent.setTextAndPlaceCursorAtEnd("")
         messageContent = emptyList()
         editingMessage = null
@@ -53,6 +56,7 @@ class ChatInputState {
     }
 
     fun setContents(contents: List<UIMessagePart>) {
+        quotedMessage = null
         val lastTextIndex = contents.indexOfLast { it is UIMessagePart.Text }
         val text = if (lastTextIndex >= 0) {
             (contents[lastTextIndex] as UIMessagePart.Text).text

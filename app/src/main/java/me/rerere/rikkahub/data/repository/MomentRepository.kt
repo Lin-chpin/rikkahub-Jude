@@ -17,6 +17,8 @@ import kotlin.uuid.Uuid
 class MomentRepository(
     private val dao: MomentDAO,
 ) {
+    suspend fun deleteScope(scopeId: String): Int = dao.deleteScope(scopeId)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeTimeline(assistantId: Uuid): Flow<List<MomentEntry>> {
         val assistantKey = assistantId.toString()

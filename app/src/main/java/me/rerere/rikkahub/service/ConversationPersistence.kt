@@ -173,6 +173,17 @@ internal class ConversationPersistence(
         }
     }
 
+    internal suspend fun deleteOwnedConversation(id: Uuid, owner: String, preserve: suspend () -> Unit): Int {
+        val session = sessionFor(id)
+        return session.withRefSuspend {
+            session.withPersistence {
+                val count = repository.deleteOwnedConversation(id.toString(), owner, preserve)
+                session.markDeleted()
+                count
+            }
+        }
+    }
+
     suspend fun deleteConversation(conversation: Conversation, deleteFiles: Boolean): Conversation {
         val session = sessionFor(conversation.id)
         return session.withRefSuspend {

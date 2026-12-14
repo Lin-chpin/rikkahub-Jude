@@ -42,6 +42,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.handleMessageChunk
 import me.rerere.ai.ui.limitContextBySteps
 import me.rerere.ai.util.GenerationRequestCorrelation
+import me.rerere.ai.util.GenerationResponseDiagnostics
 import me.rerere.ai.util.GenerationTimingTrace
 import me.rerere.ai.util.textCharacterCount
 import me.rerere.common.android.DiagnosticEventKind
@@ -49,6 +50,7 @@ import me.rerere.common.android.DiagnosticField
 import me.rerere.common.android.DiagnosticLogStore
 import me.rerere.common.android.DiagnosticValue
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
+import me.rerere.rikkahub.data.ai.transformers.MessageQuoteStream
 import me.rerere.rikkahub.data.ai.transformers.MessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
@@ -67,6 +69,7 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.ai.tools.buildAssistantMemoryTools
 import me.rerere.rikkahub.data.ai.transformers.resolveEffectiveLorebookIds
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -192,6 +195,8 @@ class GenerationHandler(
     private val diagnosticConversationTags = DiagnosticConversationTags(context)
     private val requestContextDiagnostics = RequestContextDiagnostics()
 
+    internal val maintenance = GenerationMaintenanceGate()
+
     fun generateText(
         settings: Settings,
         model: Model,
@@ -226,8 +231,11 @@ class GenerationHandler(
         onInputWarning: (Throwable) -> Unit = {},
         voiceCallTiming: GenerationTimingTrace? = null,
         diagnosticTurn: Int? = null,
+        onVoiceToolStep: ((GenerationResponseDiagnostics) -> Unit)? = null,
+        quoteConversation: Conversation? = null,
+        onPendingQuote: (List<UIMessage>?) -> Unit = {},
         onAfterToolsStep: (suspend (Int, List<UIMessage>, List<UIMessagePart.Tool>) -> MidTurnCompressionRefresh?)? = null,
-    ): Flow<GenerationChunk> = flow {
+    ): Flow<GenerationChunk> = maintenance.track(flow<GenerationChunk> {
         val provider = providerOverride ?: model.findProvider(settings.providers)
             ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
@@ -280,9 +288,14 @@ class GenerationHandler(
         val conversationTag = conversationId?.let { runCatching { diagnosticConversationTags.tag(it) }.getOrNull() }
         val turn = diagnosticTurn ?: messages.count { it.role == MessageRole.USER }
         for (stepIndex in 0 until stepLimit.requestCount) {
+            val correlation = GenerationRequestCorrelation(conversationTag, turn, stepIndex)
+            val diagnostics = if (requestSource == "Normal") {
+                GenerationResponseDiagnostics(correlation, model.id.toString())
+            } else null
             val timing = GenerationTimingTrace(
                 scope = "generation:$conversationId:$stepIndex",
-                request = GenerationRequestCorrelation(conversationTag, turn, stepIndex),
+                request = correlation,
+                response = diagnostics,
             )
             timing.mark("step_started")
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
@@ -336,6 +349,9 @@ class GenerationHandler(
 
             // Skip generation if we have approved/denied tool calls to handle
             if (pendingTools.isEmpty()) {
+                val quoteStream = quoteConversation?.takeIf { assistant.enableAiMessageQuote }?.let {
+                    MessageQuoteStream(it, requestContextMessages, onPendingQuote)
+                }
                 val stopped = try {
                     generateInternal(
                         assistant = assistant,
@@ -355,6 +371,7 @@ class GenerationHandler(
                             timing.firstText("text_after_transforms", messages.lastOrNull())
                             timing.markOnce("output_transforms_finished")
                             val visualMessages = messages.visualTransforms(
+                                quoteStream = quoteStream,
                                 transformers = outputTransformers,
                                 context = context,
                                 model = model,
@@ -410,20 +427,32 @@ class GenerationHandler(
                         repetitionGuard = repetitionGuard,
                     ).also { stopped ->
                         timing.finish(
-                            requestSource, model.id.toString(), if (stopped) "aborted_repetition" else "success",
+                            requestSource,
+                            model.id.toString(),
+                            when {
+                                stopped -> "aborted_repetition"
+                                diagnostics?.failureStage == "empty_output" -> "empty_output"
+                                else -> "success"
+                            },
                         )
                     }
                 } catch (failure: Throwable) {
+                    if (diagnostics != null && failure !is CancellationException && diagnostics.failureStage == null) {
+                        diagnostics.failureStage = if (failure is EmptyAssistantResponseException) "empty_output" else "request"
+                    }
                     timing.finish(
                         requestSource,
                         model.id.toString(),
                         if (failure is CancellationException) "cancelled" else "failure",
+                        failure = failure,
                     )
                     throw failure
                 }
                 startNewAssistantMessagePending = false
                 timing.mark("generation_finish_transforms_started")
+                quoteStream?.finishing = true
                 messages = messages.visualTransforms(
+                    quoteStream = quoteStream,
                     transformers = outputTransformers,
                     context = context,
                     model = model,
@@ -431,6 +460,7 @@ class GenerationHandler(
                     settings = settings
                 )
                 messages = messages.onGenerationFinish(
+                    quoteStream = quoteStream,
                     transformers = outputTransformers,
                     context = context,
                     model = model,
@@ -500,6 +530,7 @@ class GenerationHandler(
 
                 // If there are pending approvals, break and wait for user
                 if (hasPendingApproval) {
+                    updatedTools.forEach { diagnostics?.tool(it.toolName, "waiting") }
                     Log.i(TAG, "generateText: waiting for tool approval")
                     break
                 }
@@ -514,8 +545,12 @@ class GenerationHandler(
             // Handle tools (execute approved tools, handle denied tools)
             val executedTools = arrayListOf<UIMessagePart.Tool>()
             toolsToProcess.forEach { tool ->
+                if (diagnostics != null && tool.toolName == CHAT_VOICE_REPLY_TOOL_NAME) {
+                    onVoiceToolStep?.invoke(diagnostics)
+                }
                 when (tool.approvalState) {
                     is ToolApprovalState.Denied -> {
+                        diagnostics?.tool(tool.toolName, "denied")
                         // Tool was denied by user
                         val reason = (tool.approvalState as ToolApprovalState.Denied).reason
                         executedTools += tool.copy(
@@ -535,6 +570,7 @@ class GenerationHandler(
                     }
 
                     is ToolApprovalState.Answered -> {
+                        diagnostics?.tool(tool.toolName, "completed")
                         // Tool was answered by user (e.g., ask_user tool)
                         val answer = (tool.approvalState as ToolApprovalState.Answered).answer
                         executedTools += tool.copy(
@@ -571,7 +607,25 @@ class GenerationHandler(
                             }
                             val result = toolDef.execute(args)
                             executedTools += tool.copy(output = result)
+                        }.onSuccess {
+                            if (diagnostics == null) return@onSuccess
+                            val completed = executedTools.last()
+                            val voiceError = completed.chatVoiceReplyError()
+                            diagnostics.tool(
+                                tool.toolName,
+                                if (voiceError != null) "failure" else "completed",
+                                voiceError = voiceError?.code?.name,
+                                count = completed.output.size,
+                            )
                         }.onFailure {
+                            diagnostics?.tool(
+                                tool.toolName,
+                                if (it is CancellationException) "cancelled" else "failure",
+                                if (tool.toolName == CHAT_VOICE_REPLY_TOOL_NAME &&
+                                    failureStage == "execution" && it is IllegalArgumentException
+                                ) "argument_validation" else failureStage,
+                                it,
+                            )
                             if (it is CancellationException) throw it
                             val causeTypes = generateSequence(it as Throwable?) { cause -> cause.cause }
                                 .take(4)
@@ -636,7 +690,7 @@ class GenerationHandler(
         if (pendingHistoricalImages.isNotEmpty()) {
             HistoricalImageOcr.warm(context, pendingHistoricalImages.distinctBy { it.url })
         }
-    }.flowOn(Dispatchers.IO)
+    }).flowOn(Dispatchers.IO)
 
     private suspend fun generateInternal(
         assistant: Assistant,
@@ -843,6 +897,7 @@ class GenerationHandler(
             customBody = geminiCacheOverrides.body,
             sessionId = effectiveSessionId,
             diagnosticContext = diagnosticContext,
+            responseDiagnostics = timing.response,
         )
         if (suppressContentLogs) {
             DiagnosticLogStore.record(

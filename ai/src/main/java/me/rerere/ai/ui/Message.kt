@@ -34,7 +34,9 @@ data class UIMessage(
     val modelId: Uuid? = null,
     val usage: TokenUsage? = null,
     val translation: String? = null,
-    val voiceCallTranslations: Map<String, String> = emptyMap()
+    val voiceCallTranslations: Map<String, String> = emptyMap(),
+    val quote: MessageQuote? = null,
+    val interruptedBy: String? = null,
 ) {
     private fun appendChunk(chunk: MessageChunk): UIMessage {
         val choice = chunk.choices.getOrNull(0)
@@ -289,13 +291,14 @@ fun List<UIMessage>.handleMessageChunk(chunk: MessageChunk, model: Model? = null
         "messages must not be empty"
     }
     val choice = chunk.choices.getOrNull(0) ?: return this
-    val message = choice.delta ?: choice.message ?: return this
-    if (this.last().role != message.role) {
-        return this + (UIMessage(modelId = model?.id, role = message.role, parts = emptyList()) + chunk)
-    } else {
-        val last = this.last() + chunk
-        return this.dropLast(1) + last
-    }
+    val reason = abnormalFinishReason(choice.finishReason)
+    val role = (choice.delta ?: choice.message)?.role
+        ?: if (reason != null) MessageRole.ASSISTANT else return this
+    val append = last().role == role
+    val base = if (append) last() else UIMessage(modelId = model?.id, role = role, parts = emptyList())
+    val merged = base + chunk
+    val result = if (reason != null && role == MessageRole.ASSISTANT) merged.copy(interruptedBy = reason) else merged
+    return if (append) dropLast(1) + result else this + result
 }
 
 /**

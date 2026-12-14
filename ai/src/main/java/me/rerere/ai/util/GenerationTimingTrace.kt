@@ -22,6 +22,7 @@ class GenerationTimingTrace(
         DiagnosticLogStore.record(DiagnosticEventKind.GENERATION_STAGE, fields)
     },
     private val request: GenerationRequestCorrelation? = null,
+    val response: GenerationResponseDiagnostics? = null,
 ) {
     private val traceId = startedAt.toString(16)
     private val recordedStages = ConcurrentHashMap.newKeySet<String>()
@@ -65,7 +66,13 @@ class GenerationTimingTrace(
         )
     }
 
-    fun finish(source: String, modelId: String, result: String, atNanos: Long = System.nanoTime()) {
+    fun finish(
+        source: String,
+        modelId: String,
+        result: String,
+        atNanos: Long = System.nanoTime(),
+        failure: Throwable? = null,
+    ) {
         if (!finished.compareAndSet(false, true)) return
         val durationMillis = ((atNanos - startedAt) / 1_000_000).coerceAtLeast(0L)
         recordSummary(
@@ -75,6 +82,8 @@ class GenerationTimingTrace(
                 put(DiagnosticField.MODEL_ID, DiagnosticValue.ModelIdValue(modelId))
                 put(DiagnosticField.DURATION_MS, DiagnosticValue.NumberValue(durationMillis))
                 put(DiagnosticField.RESULT, DiagnosticValue.EnumValue(result))
+                response?.let { putAll(it.summary()) }
+                failure?.let { put(DiagnosticField.EXCEPTION_TYPES, DiagnosticLogStore.exceptionTypes(it)) }
                 request?.let { correlation ->
                     correlation.conversationTag?.let {
                         put(DiagnosticField.CONVERSATION_TAG, DiagnosticValue.ConversationTagValue(it))

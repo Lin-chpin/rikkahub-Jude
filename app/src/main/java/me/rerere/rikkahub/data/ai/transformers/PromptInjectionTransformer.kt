@@ -18,6 +18,7 @@ import me.rerere.rikkahub.data.model.extractContextForMatching
 import me.rerere.rikkahub.data.model.isTriggered
 import me.rerere.rikkahub.data.model.emergentMemoryAssistantOwnerKey
 import me.rerere.rikkahub.data.model.emergentMemoryConversationOwnerKey
+import kotlin.math.roundToInt
 import kotlin.uuid.Uuid
 
 /**
@@ -81,7 +82,8 @@ internal fun transformMessages(
         .groupBy { it.position }
 
     // 应用注入
-    return applyInjections(messages, byPosition)
+    val limit = assistant.contextMessageSize.coerceIn(1, 512).takeIf { assistant.contextMessageLimitEnabled }
+    return applyInjections(messages, byPosition, limit)
 }
 
 /**
@@ -165,12 +167,25 @@ internal fun resolveEffectiveLorebookIds(
     }.mapTo(linkedSetOf()) { it.id }
 }
 
-/**
- * 应用注入到消息列表
- */
+private const val AT_DEPTH_DEFAULT_STEP = 10
+
+internal fun atDepthBucketEnd(count: Int, limit: Int?): Int {
+    if (limit == null) return count / AT_DEPTH_DEFAULT_STEP * AT_DEPTH_DEFAULT_STEP
+    // 首次填满可达到 limit，后续跳窗从 target 开始。避免首次满窗时单独推进一次。
+    val target = (limit * 0.5f).roundToInt().coerceIn(1, limit)
+    val stride = (limit - target).coerceAtLeast(1)
+    val chunks = if (stride <= 16) 1 else (stride + 11) / 12
+    val step = (stride + chunks - 1) / chunks
+    if (count < target) return count / step * step
+    // 工具链对齐可能额外保留一些历史，不让其触发下一窗口的锚点。
+    val offset = (count - target).coerceAtMost(stride - 1)
+    return target + offset / step * step
+}
+
 internal fun applyInjections(
     messages: List<UIMessage>,
-    byPosition: Map<InjectionPosition, List<PromptInjection>>
+    byPosition: Map<InjectionPosition, List<PromptInjection>>,
+    contextLimit: Int? = null,
 ): List<UIMessage> {
     val result = messages.toMutableList()
 
@@ -256,24 +271,30 @@ internal fun applyInjections(
         }
     }
 
-    // 处理 AT_DEPTH：在指定深度位置插入（从最新消息往前数）
-    // 按 injectDepth 分组，相同深度的合并，按深度从大到小处理（避免索引变化问题）
+    // 只用原始历史计数，其他位置的临时注入不推进窗口。先在同一份列表上定位，再倒序插入。
     val atDepthInjections = byPosition[InjectionPosition.AT_DEPTH]
     if (!atDepthInjections.isNullOrEmpty()) {
+        val history = messages.asSequence().filter { it.role != MessageRole.SYSTEM }.iterator()
+        var next = if (history.hasNext()) history.next() else null
+        val positions = result.indices.filter { index ->
+            if (result[index] !== next) return@filter false
+            next = if (history.hasNext()) history.next() else null
+            true
+        }
+        val bucketEnd = atDepthBucketEnd(positions.size, contextLimit)
         val byDepth = atDepthInjections.groupBy { it.injectDepth to it.preservesRole() }
         byDepth.keys
             .sortedWith(compareByDescending<Pair<Int, Boolean>> { it.first }.thenBy { it.second })
-            .forEach { (depth, preservesRole) ->
-                val injections = byDepth[depth to preservesRole] ?: return@forEach
+            .map { (depth, preservesRole) ->
+                val injections = byDepth.getValue(depth to preservesRole)
                 // Existing entries clamp depth to 1; SillyTavern depth 0 means after the latest message.
                 val effectiveDepth = if (preservesRole) depth.coerceAtLeast(0) else depth.coerceAtLeast(1)
-                var insertIndex = (result.size - effectiveDepth).coerceIn(0, result.size)
-                insertIndex = findSafeInsertIndex(result, insertIndex)
-                createMergedInjectionMessages(injections).forEach { message ->
-                    result.add(insertIndex, message)
-                    insertIndex++
-                }
+                val offset = (bucketEnd - effectiveDepth).coerceIn(0, positions.size)
+                val index = if (effectiveDepth == 0) result.size else positions.getOrNull(offset) ?: result.size
+                findSafeInsertIndex(result, index) to createMergedInjectionMessages(injections)
             }
+            .asReversed()
+            .forEach { (index, group) -> result.addAll(index, group) }
     }
 
     return result

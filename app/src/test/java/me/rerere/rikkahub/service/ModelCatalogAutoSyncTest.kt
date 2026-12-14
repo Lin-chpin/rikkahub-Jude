@@ -31,7 +31,7 @@ class ModelCatalogAutoSyncTest {
     private val codex = api.copy(authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION)
 
     @Test
-    fun onlySubscriptionsAppendAndKeepUserConfiguration() {
+    fun refreshOnlyUpdatesSavedModelsAndKeepsUserConfiguration() {
         val google = ProviderSetting.Google(authType = GoogleAuthType.GEMINI_SUBSCRIPTION, models = api.models)
         val expected = saved.copy(
             visionFromApi = true, reasoningFromApi = true,
@@ -39,13 +39,12 @@ class ModelCatalogAutoSyncTest {
             abilities = listOf(ModelAbility.REASONING),
         )
         val catalog = listOf(remote, extra, extra)
-        for (provider in listOf(codex, google)) {
+        for (provider in listOf(api, codex, google)) {
             val merged = mergeSyncedProviderModels(provider, catalog)
-            assertEquals(listOf(expected, extra.withCatalogDefaults()), merged.models)
+            assertEquals(listOf(expected), merged.models)
             assertSame(merged, mergeSyncedProviderModels(merged, catalog))
             assertSame(merged, mergeSyncedProviderModels(merged, listOf(extra)))
         }
-        assertEquals(listOf(expected), mergeSyncedProviderModels(api, catalog).models)
         val disabled = codex.copy(enabled = false)
         assertSame(disabled, mergeSyncedProviderModels(disabled, catalog))
     }
@@ -63,8 +62,16 @@ class ModelCatalogAutoSyncTest {
     }
 
     @Test
+    fun emptySubscriptionStaysEmptyWithoutBackgroundFetch() = runBlocking {
+        val empty = codex.copy(models = emptyList())
+        assertSame(empty, mergeSyncedProviderModels(empty, listOf(extra)))
+        syncCatalogs(listOf(empty), { 0 }, { _, _ -> error("unexpected cooldown") },
+            { error("unexpected fetch") }, { error("unexpected write") }, { throw it })
+    }
+
+    @Test
     fun batchesWritesAndRetriesOnlyFailedProviderAtSixHours() = runBlocking {
-        val other = ProviderSetting.Google(authType = GoogleAuthType.GEMINI_SUBSCRIPTION)
+        val other = ProviderSetting.Google(authType = GoogleAuthType.GEMINI_SUBSCRIPTION, models = api.models)
         val broken = ProviderSetting.Claude(models = api.models)
         var providers = listOf<ProviderSetting>(codex, other, broken)
         var writes = 0
@@ -75,7 +82,7 @@ class ModelCatalogAutoSyncTest {
             syncCatalogs(providers, { deadlines[it] ?: 0 }, { k, v -> deadlines[k] = v }, {
                 calls.add(it.name)
                 if (it == broken) error("offline")
-                listOf(extra.copy(id = kotlin.uuid.Uuid.random()))
+                listOf(remote, extra)
             }, { merge ->
                 writes++
                 providers = providers.map(merge)
@@ -83,6 +90,7 @@ class ModelCatalogAutoSyncTest {
             return calls
         }
         assertEquals(3, run(0).size)
+        providers.forEach { assertEquals(listOf(saved.id), it.models.map { model -> model.id }) }
         assertEquals(1, writes)
         assertTrue(run(5).isEmpty())
         assertEquals(listOf(broken.name), run(6))
@@ -93,7 +101,7 @@ class ModelCatalogAutoSyncTest {
     @Test
     fun changedCredentialsDiscardInFlightResultWithoutCooldown() = runBlocking {
         val switched = codex.switchAuthType(OpenAIAuthType.API_KEY)
-        syncCatalogs(listOf(codex), { 0 }, { _, _ -> error("stale cooldown") }, { listOf(extra) },
+        syncCatalogs(listOf(codex), { 0 }, { _, _ -> error("stale cooldown") }, { listOf(remote, extra) },
             { merge -> assertSame(switched, merge(switched)) }, { throw it })
     }
 
@@ -102,13 +110,16 @@ class ModelCatalogAutoSyncTest {
         val credentials = OpenAICodexCredentials("old", "refresh", "same")
         val source = codex.copy(codexCredentials = credentials)
         val refreshed = source.copy(codexCredentials = credentials.copy(accessToken = "new"))
-        val google = ProviderSetting.Google(authType = GoogleAuthType.GEMINI_SUBSCRIPTION)
+        val google = ProviderSetting.Google(authType = GoogleAuthType.GEMINI_SUBSCRIPTION, models = api.models)
         var email = "before"
         val keys = mutableListOf<String>()
-        syncCatalogs(listOf(source, google), { 0 }, { key, _ -> keys.add(key) }, { listOf(extra) },
+        syncCatalogs(listOf(source, google), { 0 }, { key, _ -> keys.add(key) }, { listOf(remote, extra) },
             { merge ->
                 email = "after"
-                assertEquals(refreshed.copy(models = listOf(saved, extra.withCatalogDefaults())), merge(refreshed))
+                val updated = merge(refreshed) as ProviderSetting.OpenAI
+                assertEquals(refreshed.codexCredentials, updated.codexCredentials)
+                assertEquals(saved.id, updated.models.single().id)
+                assertEquals(true, updated.models.single().visionFromApi)
                 assertSame(google, merge(google))
             }, { throw it }, geminiAccount = { email })
         assertEquals(1, keys.size)

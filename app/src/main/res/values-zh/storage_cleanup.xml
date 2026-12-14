@@ -1,0 +1,14 @@
+<resources>
+    <string name="storage_cleanup_title">清理孤立数据</string>
+    <string name="storage_cleanup_scanning">正在扫描…</string>
+    <string name="storage_cleanup_running">正在清理…</string>
+    <string name="storage_cleanup_review">确认孤立数据明细</string>
+    <string name="storage_cleanup_confirm">确认清理</string>
+    <string name="storage_cleanup_done">清理完成</string>
+    <string name="storage_cleanup_freed">实际释放 %1$.2f MB</string>
+    <string name="storage_cleanup_counts">对话：%1$d 个\n消息节点：%2$d 个\n朋友圈：%3$d 条\n匿名提问：%4$d 条\n记忆：%5$d 条\n浮现记忆世界书：%6$d 本\n无引用附件：%7$d 个（%8$.2f MB）</string>
+    <string name="storage_cleanup_db">当前数据库：%1$.2f MB</string>
+    <string name="storage_cleanup_warning">确认后将永久删除以上残留并整理数据库。仍被引用的文件和最近 10 分钟内新建的文件会保留。</string>
+    <string name="storage_cleanup_busy">AI 正在生成回复，请在生成结束后重新扫描。</string>
+    <string name="storage_cleanup_error">操作未完成，请重新扫描确认剩余数据。</string>
+</resources>

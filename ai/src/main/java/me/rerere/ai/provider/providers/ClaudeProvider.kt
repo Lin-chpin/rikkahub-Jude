@@ -221,7 +221,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                                 index = 0,
                                 delta = deltaMessage,
                                 message = null,
-                                finishReason = null
+                                finishReason = (dataJson["delta"] as? JsonObject)?.get("stop_reason")?.jsonPrimitive?.contentOrNull
                             )
                         ),
                         usage = tokenUsage

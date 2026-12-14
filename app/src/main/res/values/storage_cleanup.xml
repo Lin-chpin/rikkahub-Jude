@@ -1,0 +1,14 @@
+<resources>
+    <string name="storage_cleanup_title">Clean up orphaned data</string>
+    <string name="storage_cleanup_scanning">Scanning…</string>
+    <string name="storage_cleanup_running">Cleaning up…</string>
+    <string name="storage_cleanup_review">Review orphaned data</string>
+    <string name="storage_cleanup_confirm">Delete and compact</string>
+    <string name="storage_cleanup_done">Cleanup complete</string>
+    <string name="storage_cleanup_freed">Freed %1$.2f MB</string>
+    <string name="storage_cleanup_counts">Conversations: %1$d\nMessage nodes: %2$d\nMoments: %3$d\nQuestions: %4$d\nMemories: %5$d\nEmergent memory books: %6$d\nUnreferenced files: %7$d (%8$.2f MB)</string>
+    <string name="storage_cleanup_db">Current database: %1$.2f MB</string>
+    <string name="storage_cleanup_warning">Cleanup permanently removes these records and files, then compacts the database. Referenced files and files less than 10 minutes old are protected.</string>
+    <string name="storage_cleanup_busy">A reply is being generated. Scan again after it finishes.</string>
+    <string name="storage_cleanup_error">Could not complete this operation. Scan again to check remaining data.</string>
+</resources>

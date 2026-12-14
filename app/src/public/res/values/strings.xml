@@ -76,6 +76,12 @@
   <string name="heartbeat_autonomous_tools">&#x81EA;&#x4E3B;&#x6267;&#x884C;&#x5DE5;&#x5177;&#x540D;</string>
   <string name="heartbeat_question_title">%1$s &#x60F3;&#x95EE;&#x4F60;</string>
   <string name="heartbeat_trigger_now">&#x7ACB;&#x5373;&#x89E6;&#x53D1;</string>
+  <string name="heartbeat_saved">已保存自主唤醒设置</string>
+  <string name="heartbeat_saved_adjusted">已保存（部分超范围参数已自动调整）</string>
+  <string name="heartbeat_unsaved_title">要保存修改吗？</string>
+  <string name="heartbeat_unsaved_message">自主唤醒设置有未保存的修改。开关和屏蔽应用列表已即时生效。</string>
+  <string name="heartbeat_save_and_exit">保存并返回</string>
+  <string name="heartbeat_discard">不保存</string>
   <string name="heartbeat_save">&#x4FDD;&#x5B58;</string>
   <string name="heartbeat_run_status">&#x8FD0;&#x884C;&#x72B6;&#x6001;&#xFF1A;%1$s</string>
   <string name="heartbeat_run_updated_at">&#x66F4;&#x65B0;&#x65F6;&#x95F4;&#xFF1A;%1$s</string>

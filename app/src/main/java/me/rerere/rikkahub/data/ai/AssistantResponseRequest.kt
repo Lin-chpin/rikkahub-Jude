@@ -6,6 +6,7 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.MessageChunk
+import me.rerere.ai.ui.abnormalFinishReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 
@@ -20,17 +21,12 @@ internal suspend fun requestAssistantResponse(
     stopRequested: () -> Boolean = { false },
     onChunk: suspend (MessageChunk) -> Unit,
 ) {
-    if (!stream) {
-        onChunk(provider.generateText(providerSetting, messages, params))
-        return
-    }
-
     var sawOutput = false
-    // 请求可能已经在服务端执行；断流或空输出都交给用户决定是否重发。
-    provider.streamText(providerSetting, messages, params).transformWhile<MessageChunk, Unit> { chunk ->
-        sawOutput = sawOutput || chunk.choices.any { choice ->
+    suspend fun deliver(chunk: MessageChunk) {
+        // Use the same acceptance rule for empty-response detection and its diagnostic count.
+        val outputParts = chunk.choices.sumOf { choice ->
             val message = choice.delta ?: choice.message
-            message?.role == MessageRole.ASSISTANT && message.parts.any { part ->
+            if (message?.role != MessageRole.ASSISTANT) 0 else message.parts.count { part ->
                 when (part) {
                     is UIMessagePart.Text -> part.text.isNotBlank()
                     is UIMessagePart.Reasoning -> part.reasoning.isNotBlank()
@@ -42,7 +38,27 @@ internal suspend fun requestAssistantResponse(
                 }
             }
         }
-        onChunk(chunk)
+        sawOutput = sawOutput || outputParts > 0 || abnormalFinishReason(chunk.choices.firstOrNull()?.finishReason) != null
+        params.responseDiagnostics?.consumed(chunk, outputParts)
+        try {
+            onChunk(chunk)
+        } catch (failure: Throwable) {
+            if (failure !is kotlinx.coroutines.CancellationException) {
+                params.responseDiagnostics?.failureStage = "client_processing"
+            }
+            throw failure
+        }
+    }
+    if (!stream) {
+        deliver(provider.generateText(providerSetting, messages, params))
+        // Non-streaming calls historically return normally even when the provider supplied no parts.
+        if (!sawOutput) params.responseDiagnostics?.failureStage = "empty_output"
+        return
+    }
+
+    // 请求可能已经在服务端执行；断流或空输出都交给用户决定是否重发。
+    provider.streamText(providerSetting, messages, params).transformWhile<MessageChunk, Unit> { chunk ->
+        deliver(chunk)
         // Stopping this collector unwinds the provider stream without cancelling its conversation job.
         !stopRequested()
     }.collect {}

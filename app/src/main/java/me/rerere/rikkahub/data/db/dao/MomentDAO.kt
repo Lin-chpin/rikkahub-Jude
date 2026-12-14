@@ -13,6 +13,19 @@ import me.rerere.rikkahub.data.db.entity.MomentProfileEntity
 
 @Dao
 interface MomentDAO {
+    @Query("DELETE FROM moments WHERE assistant_id = :scopeId")
+    suspend fun deleteScopeEntries(scopeId: String): Int
+
+    @Query("DELETE FROM moment_profiles WHERE assistant_id = :scopeId")
+    suspend fun deleteScopeProfile(scopeId: String)
+
+    @Transaction
+    suspend fun deleteScope(scopeId: String): Int {
+        val deleted = deleteScopeEntries(scopeId)
+        deleteScopeProfile(scopeId)
+        return deleted
+    }
+
     @Query("SELECT * FROM moments WHERE assistant_id = :assistantId ORDER BY created_at DESC")
     fun observeMoments(assistantId: String): Flow<List<MomentEntity>>
 

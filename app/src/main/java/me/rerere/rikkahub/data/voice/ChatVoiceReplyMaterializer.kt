@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.voice
 
 import android.util.Log
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.util.GenerationResponseDiagnostics
 import me.rerere.ai.ui.ChatVoiceReplySegment
 import me.rerere.ai.ui.ChatVoiceReplySegmentType
 import me.rerere.ai.ui.UIMessage
@@ -22,6 +23,7 @@ class ChatVoiceReplyMaterializer(
         generationBaseMessageIds: Set<Uuid>,
         onUpdate: (Conversation) -> Unit,
         settings: Settings,
+        diagnostics: GenerationResponseDiagnostics? = null,
     ) {
         val currentMessages = conversation.currentMessages
         val target = findChatVoiceReplyMaterializationTarget(
@@ -31,6 +33,12 @@ class ChatVoiceReplyMaterializer(
             val inspection = inspectChatVoiceReplyMaterialization(
                 conversation = conversation,
                 generationBaseMessageIds = generationBaseMessageIds,
+            )
+            diagnostics?.tool(
+                CHAT_VOICE_REPLY_TOOL_NAME,
+                if (inspection.latestNewToolMessageId == null) "skipped" else "failure",
+                voiceError = inspection.latestNewToolMessageId?.let { ChatVoiceReplyErrorCode.TOOL_FAILURE.name },
+                materialization = true,
             )
             inspection.latestNewToolMessageId?.let { toolMessageId ->
                 onUpdate(
@@ -43,7 +51,25 @@ class ChatVoiceReplyMaterializer(
             }
             return
         }
-        val result = materializeReply(conversation.id, target, settings)
+        val result = try {
+            materializeReply(conversation.id, target, settings)
+        } catch (failure: Throwable) {
+            diagnostics?.tool(
+                CHAT_VOICE_REPLY_TOOL_NAME,
+                if (failure is CancellationException) "cancelled" else "failure",
+                error = failure,
+                materialization = true,
+            )
+            throw failure
+        }
+        val voiceError = result.newError ?: target.toolError
+        diagnostics?.tool(
+            CHAT_VOICE_REPLY_TOOL_NAME,
+            if (voiceError == null) "success" else "failure",
+            voiceError = voiceError?.code?.name,
+            error = result.failure,
+            materialization = true,
+        )
         val updated = conversation.updateReplyMessage(target.replyMessage.id) { result.message }
         onUpdate(result.newError?.let { updated.updateChatVoiceReplyToolError(target.toolMessageId, it) } ?: updated)
     }
@@ -103,6 +129,7 @@ class ChatVoiceReplyMaterializer(
             return ChatVoiceReplyMaterializationResult(
                 message = replyMessage.withChatVoiceReplyPlainText(parsedReply),
                 newError = voiceError,
+                failure = error,
             )
         }
         return ChatVoiceReplyMaterializationResult(materialized)
@@ -116,6 +143,7 @@ class ChatVoiceReplyMaterializer(
 internal data class ChatVoiceReplyMaterializationResult(
     val message: UIMessage,
     val newError: ChatVoiceReplyError? = null,
+    val failure: Throwable? = null,
 )
 
 internal data class ChatVoiceReplyMaterializationTarget(

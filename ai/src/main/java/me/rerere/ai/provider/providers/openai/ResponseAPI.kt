@@ -213,6 +213,9 @@ class ResponseAPI(
                 if (failure != null) {
                     completedNormally.set(true)
                     close(failure)
+                } else if (json["type"]?.jsonPrimitive?.contentOrNull == "response.incomplete") {
+                    completedNormally.set(true)
+                    close()
                 } else if (json["type"]?.jsonPrimitive?.contentOrNull == "response.completed") {
                     val finalTools = try {
                         toolCalls.finish()
@@ -718,6 +721,15 @@ class ResponseAPI(
                 }
             }
 
+            "response.incomplete" -> {
+                val response = jsonObject["response"] as? JsonObject
+                return MessageChunk(
+                    id = response?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    model = "",
+                    choices = listOf(UIMessageChoice(0, null, null, incompleteReason(response))),
+                    usage = parseTokenUsage(response?.get("usage") as? JsonObject),
+                )
+            }
             "response.completed" -> {
                 val response = jsonObject["response"]?.jsonObject
                 response?.get("prompt_cache_diagnostics")?.let {
@@ -734,6 +746,9 @@ class ResponseAPI(
 
         return null
     }
+
+    private fun incompleteReason(response: JsonObject?): String =
+        (response?.get("incomplete_details") as? JsonObject)?.get("reason")?.jsonPrimitive?.contentOrNull ?: "OTHER"
 
     private fun parseResponseOutput(jsonObject: JsonObject): MessageChunk {
         val outputs = jsonObject["output"]?.jsonArray ?: error("output not found")
@@ -821,7 +836,8 @@ class ResponseAPI(
                         role = MessageRole.ASSISTANT,
                         parts = parts,
                     ),
-                    finishReason = null,
+                    finishReason = if (jsonObject["status"]?.jsonPrimitive?.contentOrNull == "incomplete")
+                        incompleteReason(jsonObject) else null,
                     delta = null
                 )
             ),

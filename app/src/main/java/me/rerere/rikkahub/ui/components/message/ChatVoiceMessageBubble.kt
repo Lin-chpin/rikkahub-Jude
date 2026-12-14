@@ -39,7 +39,6 @@ import me.rerere.hugeicons.stroke.Pause
 import me.rerere.hugeicons.stroke.Play
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.voice.withoutFlexibleVoiceCallAudioTags
-import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 import me.rerere.rikkahub.ui.theme.liquidGlassChrome
@@ -51,12 +50,12 @@ import java.util.Locale
 
 @Composable
 internal fun ChatVoiceMessageBubble(
+    imessageStyle: Boolean,
     segment: ChatVoiceReplySegment,
     onTranslate: ((Locale) -> Unit)?,
     onClearTranslation: (() -> Unit)?,
     hasTail: Boolean = true,
 ) {
-    val imessageStyle = LocalSettings.current.displaySetting.imessageChatStyle
     val tts = LocalTTSState.current
     val liquidGlass = LocalLiquidGlass.current.enabled
     val playbackState by tts.playbackState.collectAsStateWithLifecycle()

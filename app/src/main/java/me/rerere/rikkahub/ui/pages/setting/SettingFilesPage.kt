@@ -123,6 +123,7 @@ fun SettingFilesPage(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            StorageCleanupButton()
             FolderRow(
                 folders = folders,
                 selectedFolder = selectedFolder,

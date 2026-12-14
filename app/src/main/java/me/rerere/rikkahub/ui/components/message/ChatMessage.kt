@@ -66,6 +66,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
@@ -143,6 +144,8 @@ fun ChatMessage(
     onOpenVoiceCallRecord: ((String) -> Unit)? = null,
     onUpdateTtsMessage: (messageId: kotlin.uuid.Uuid, transform: (UIMessage) -> UIMessage) -> Unit = { _, _ -> },
     hideThinkingAndToolCardsInChat: Boolean = false,
+    onQuote: ((String?) -> Unit)? = null,
+    onLocateQuote: ((MessageQuote) -> Unit)? = null,
 ) {
     val message = node.messages[node.selectIndex]
     val chatVoiceReply = message.chatVoiceReply()
@@ -179,7 +182,7 @@ fun ChatMessage(
         return
     }
     if (hideThinkingAndToolCardsInChat && !loading && message.role == MessageRole.ASSISTANT &&
-        chatVoiceReply == null && !pendingChatVoiceReply && message.translation == null &&
+        message.quote == null && chatVoiceReply == null && !pendingChatVoiceReply && message.translation == null &&
         message.annotations.none { it is UIMessageAnnotation.UrlCitation || it is UIMessageAnnotation.StreamOutputStopped } &&
         !message.parts.hasChatDisplayContent(message.annotations, hideThinkingAndToolCards = true)
     ) {
@@ -187,7 +190,7 @@ fun ChatMessage(
     }
     val appSettings = LocalSettings.current
     val settings = appSettings.displaySetting
-    val imessageStyle = settings.imessageChatStyle
+    val imessageStyle = assistant?.imessageChatStyle == true
     val chatTts = rememberChatTtsPlayback()
     val chatFontFamily = LocalChatFontFamily.current ?: rememberChatFontFamily(settings)
     val textStyle = LocalTextStyle.current.copy(
@@ -227,6 +230,9 @@ fun ChatMessage(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+        message.quote?.let { quote ->
+            MessageQuoteCard(quote, assistant?.name.orEmpty(), message.role, settings.userNickname, onLocateQuote)
         }
         ProvideTextStyle(textStyle) {
             val onTtsSpeak: ((String) -> Unit)? = if (message.role == MessageRole.ASSISTANT) {
@@ -291,11 +297,26 @@ fun ChatMessage(
                         onToolAnswer = onToolAnswer,
                         hideThinkingAndToolCardsInChat = hideThinkingAndToolCardsInChat,
                         onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
+                        onQuote = onQuote,
                         onTtsSpeak = onTtsSpeak,
                     )
                 }
             }
 
+            message.interruptedBy?.let { reason ->
+                val notice = when (reason) {
+                    "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "CONTENT_FILTER",
+                    "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "REFUSAL" -> R.string.reply_stopped_safety
+                    "MAX_TOKENS", "MAX_OUTPUT_TOKENS", "LENGTH", "MODEL_CONTEXT_WINDOW_EXCEEDED" ->
+                        R.string.reply_stopped_limit
+                    else -> R.string.reply_stopped_server
+                }
+                Text(
+                    text = stringResource(notice, reason),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (message.annotations.any { it is UIMessageAnnotation.StreamOutputStopped }) {
                 Text(
                     text = stringResource(R.string.generation_repetition_stopped),
@@ -366,6 +387,7 @@ fun ChatMessage(
     if (showActionsSheet && allowActions) {
         ChatMessageActionsSheet(
             message = message,
+            onQuote = onQuote?.let { quote -> { quote(null) } },
             onEdit = { if (chatVoiceReply != null) showVoiceReplyEditor = true else onEdit() },
             onDelete = onDelete,
             deleteLabel = if (chatVoiceReply != null) stringResource(R.string.chat_voice_reply_delete_entire_reply) else stringResource(R.string.delete),
@@ -433,6 +455,7 @@ internal fun MessagePartsBlock(
     onUserMessageClick: (() -> Unit)? = null,
     onTtsSpeak: ((String) -> Unit)? = null,
     hideThinkingAndToolCardsInChat: Boolean = false,
+    onQuote: ((String?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
@@ -440,7 +463,9 @@ internal fun MessagePartsBlock(
     // 消息输出HapticFeedback
     val hapticFeedback = LocalHapticFeedback.current
     val settings = LocalSettings.current
+    val imessageStyle = assistant?.imessageChatStyle == true
     val liquidGlass = LocalLiquidGlass.current.enabled
+    val quoteWhole = onQuote?.let { quote -> { quote(null) } }
     val partsState by rememberUpdatedState(parts)
 
     val handleClickCitation: (String) -> Unit = remember {
@@ -574,15 +599,22 @@ internal fun MessagePartsBlock(
                             )
                             if (assistant?.momentsChatStyle == true) {
                                 UserTextParagraphs(
+                                    imessageStyle = imessageStyle,
                                     content = userContent,
                                     onClickCitation = handleClickCitation,
                                     selectionEnabled = !loading,
                                     onClick = onUserMessageClick,
+                                    onQuote = onQuote,
                                 )
                             } else {
                                 val userTextContent = @Composable {
-                                    if (settings.displaySetting.imessageChatStyle) {
-                                        ImessageBubble(isUser = true, modifier = Modifier.animateContentSize(), onClick = onUserMessageClick) {
+                                    if (imessageStyle) {
+                                        ImessageBubble(
+                                            isUser = true,
+                                            modifier = Modifier.animateContentSize(),
+                                            onClick = onUserMessageClick,
+                                            onLongClick = quoteWhole,
+                                        ) {
                                             MarkdownBlock(content = userContent, onClickCitation = handleClickCitation)
                                         }
                                     } else {
@@ -591,6 +623,7 @@ internal fun MessagePartsBlock(
                                             shape = ChatMessageBubbleShape,
                                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                                             onClick = { onUserMessageClick?.invoke() },
+                                            onLongClick = quoteWhole,
                                         ) {
                                             Column(modifier = Modifier.padding(8.dp)) {
                                                 MarkdownBlock(
@@ -601,7 +634,7 @@ internal fun MessagePartsBlock(
                                         }
                                     }
                                 }
-                                if (loading) {
+                                if (loading || onQuote != null) {
                                     userTextContent()
                                 } else {
                                     SelectionContainer {
@@ -618,26 +651,33 @@ internal fun MessagePartsBlock(
                                 lorebooks = settings.lorebooks,
                             )
                             val renderScriptedHtml = assistant?.hasScriptedLorebookHtml(settings.lorebooks) == true
-                            if (bubblePlan != null && (bubblePlan.segments.isNotEmpty() || !settings.displaySetting.imessageChatStyle)) {
+                            if (bubblePlan != null && (bubblePlan.segments.isNotEmpty() || !imessageStyle)) {
                                 val segments = bubblePlan.segments
                                 AssistantTextContent(
                                     content = assistantContent,
+                                    modifier = if (segments.isEmpty()) Modifier.bubbleClicks(null, quoteWhole) else Modifier,
                                     onClickCitation = handleClickCitation,
-                                    selectionEnabled = !loading,
+                                    selectionEnabled = !loading && (segments.isNotEmpty() || onQuote == null),
                                     showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
                                     showParagraphTtsButtons = segments.isNotEmpty() &&
                                         settings.displaySetting.showParagraphTtsButtons,
                                     paragraphBubbleMode = segments.isNotEmpty(),
+                                    imessageStyle = imessageStyle,
                                     paragraphSegments = segments,
+                                    onQuote = onQuote,
                                     onTtsSpeak = onTtsSpeak,
                                     renderScriptedHtml = renderScriptedHtml,
                                 )
-                            } else if (settings.displaySetting.imessageChatStyle) {
-                                ImessageBubble(isUser = false, modifier = Modifier.animateContentSize()) {
+                            } else if (imessageStyle) {
+                                ImessageBubble(
+                                    isUser = false,
+                                    onLongClick = quoteWhole,
+                                    modifier = Modifier.animateContentSize(),
+                                ) {
                                     AssistantTextContent(
                                         content = assistantContent,
                                         onClickCitation = handleClickCitation,
-                                        selectionEnabled = !loading,
+                                        selectionEnabled = !loading && onQuote == null,
                                         showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
                                         showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
                                         paragraphBubbleMode = false,
@@ -650,12 +690,13 @@ internal fun MessagePartsBlock(
                                     modifier = Modifier.animateContentSize(),
                                     shape = ChatMessageBubbleShape,
                                     containerColor = assistantMessageBubbleColor(),
+                                    onLongClick = quoteWhole,
                                 ) {
                                     Column(modifier = Modifier.padding(8.dp)) {
                                         AssistantTextContent(
                                             content = assistantContent,
                                             onClickCitation = handleClickCitation,
-                                            selectionEnabled = !loading,
+                                            selectionEnabled = !loading && onQuote == null,
                                             showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
                                             showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
                                             paragraphBubbleMode = false,
@@ -668,12 +709,13 @@ internal fun MessagePartsBlock(
                                 AssistantTextContent(
                                     content = assistantContent,
                                     onClickCitation = handleClickCitation,
-                                    selectionEnabled = !loading,
+                                    selectionEnabled = !loading && onQuote == null,
                                     showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
                                     showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
                                     paragraphBubbleMode = false,
                                     modifier = Modifier
-                                        .animateContentSize(),
+                                        .animateContentSize()
+                                        .bubbleClicks(null, quoteWhole),
                                     onTtsSpeak = onTtsSpeak,
                                     renderScriptedHtml = renderScriptedHtml,
                                 )
@@ -878,13 +920,14 @@ internal fun MessagePartsBlock(
 }
 @Composable
 private fun UserTextParagraphs(
+    imessageStyle: Boolean,
     content: String,
     onClickCitation: (String) -> Unit,
     selectionEnabled: Boolean,
     onClick: (() -> Unit)?,
+    onQuote: ((String?) -> Unit)?,
 ) {
     val liquidGlass = LocalLiquidGlass.current.enabled
-    val imessageStyle = LocalSettings.current.displaySetting.imessageChatStyle
     val segments = remember(content) {
         content.splitAssistantTextSegments()
     }
@@ -903,14 +946,16 @@ private fun UserTextParagraphs(
                 }
 
                 is AssistantTextSegment.Paragraph -> {
+                    val quoteSegment = onQuote?.let { quote -> { quote(segment.text) } }
                     if (imessageStyle) {
                         ImessageBubble(
                             isUser = true,
                             hasTail = index == segments.indexOfLast { it is AssistantTextSegment.Paragraph },
                             modifier = Modifier.animateContentSize(),
                             onClick = onClick,
+                            onLongClick = quoteSegment,
                         ) {
-                            if (selectionEnabled) {
+                            if (selectionEnabled && onQuote == null) {
                                 SelectionContainer {
                                     MarkdownBlock(content = segment.text, onClickCitation = onClickCitation)
                                 }
@@ -920,11 +965,12 @@ private fun UserTextParagraphs(
                         }
                     } else {
                         val shape = RoundedCornerShape(16.dp)
-                        Surface(
-                            modifier = Modifier.animateContentSize()
-                                .then(if (liquidGlass) Modifier.liquidGlassChrome(shape) else Modifier),
+                        MessageBubbleSurface(
+                            modifier = Modifier.animateContentSize(),
+                            applyLiquidGlass = liquidGlass,
                             shape = shape,
-                            color = if (liquidGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            onLongClick = quoteSegment,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                             onClick = { onClick?.invoke() },
                         ) {
@@ -936,7 +982,7 @@ private fun UserTextParagraphs(
                                     )
                                 }
                             }
-                            if (selectionEnabled) {
+                            if (selectionEnabled && onQuote == null) {
                                 SelectionContainer {
                                     paragraphContent()
                                 }
@@ -999,10 +1045,14 @@ internal fun AssistantTextContent(
     onTtsSpeak: ((String) -> Unit)? = null,
     renderScriptedHtml: Boolean = false,
     paragraphSegments: List<AssistantTextSegment>? = null,
+    onQuote: ((String?) -> Unit)? = null,
+    imessageStyle: Boolean = false,
 ) {
     if (paragraphBubbleMode) {
         AssistantTextParagraphs(
+            imessageStyle = imessageStyle,
             paragraphSegments = paragraphSegments,
+            onQuote = onQuote,
             content = content,
             onClickCitation = onClickCitation,
             modifier = modifier,
@@ -1015,6 +1065,7 @@ internal fun AssistantTextContent(
         )
     } else if (showParagraphTtsButtons) {
         AssistantTextParagraphs(
+            imessageStyle = false,
             content = content,
             onClickCitation = onClickCitation,
             modifier = modifier,
@@ -1047,6 +1098,7 @@ internal fun AssistantTextContent(
 
 @Composable
 private fun AssistantTextParagraphs(
+    imessageStyle: Boolean,
     content: String,
     onClickCitation: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -1057,11 +1109,11 @@ private fun AssistantTextParagraphs(
     onTtsSpeak: ((String) -> Unit)? = null,
     renderScriptedHtml: Boolean = false,
     paragraphSegments: List<AssistantTextSegment>? = null,
+    onQuote: ((String?) -> Unit)? = null,
 ) {
     val tts = LocalTTSState.current
     val isAvailable by tts.isAvailable.collectAsState()
     val displaySetting = LocalSettings.current.displaySetting
-    val imessageStyle = displaySetting.imessageChatStyle && paragraphBubbleMode
     val paragraphBubbleColor = assistantMessageBubbleColor()
     val liquidGlass = LocalLiquidGlass.current.enabled
     val segments = paragraphSegments ?: remember(content, paragraphBubbleMode) {
@@ -1085,6 +1137,7 @@ private fun AssistantTextParagraphs(
                 }
 
                 is AssistantTextSegment.Paragraph -> {
+                    val quoteSegment = onQuote?.let { quote -> { quote(segment.text) } }
                     val textToSpeak = remember(
                         segment.text,
                         displaySetting.ttsOnlyReadQuoted,
@@ -1109,7 +1162,7 @@ private fun AssistantTextParagraphs(
                                     Modifier
                                 }
                             ) {
-                                if (selectionEnabled) {
+                                if (selectionEnabled && onQuote == null) {
                                     SelectionContainer {
                                         AssistantMarkdownBlock(
                                             content = segment.text,
@@ -1151,15 +1204,17 @@ private fun AssistantTextParagraphs(
                         ImessageBubble(
                             isUser = false,
                             hasTail = index == segments.indexOfLast { it is AssistantTextSegment.Paragraph },
+                            onLongClick = quoteSegment,
                         ) {
                             paragraphContent(Modifier)
                         }
                     } else if (paragraphBubbleMode) {
                         val shape = RoundedCornerShape(8.dp)
-                        Surface(
-                            modifier = if (liquidGlass) Modifier.liquidGlassChrome(shape) else Modifier,
+                        MessageBubbleSurface(
+                            applyLiquidGlass = liquidGlass,
                             shape = shape,
-                            color = if (liquidGlass) Color.Transparent else paragraphBubbleColor,
+                            containerColor = paragraphBubbleColor,
+                            onLongClick = quoteSegment,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         ) {
                             paragraphContent(

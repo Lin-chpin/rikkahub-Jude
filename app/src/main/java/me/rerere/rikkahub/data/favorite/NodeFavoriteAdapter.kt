@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.data.favorite
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.db.entity.FavoriteEntity
 import me.rerere.rikkahub.data.model.FavoriteMeta
 import me.rerere.rikkahub.data.model.FavoriteType
@@ -42,6 +48,25 @@ object NodeFavoriteAdapter : FavoriteAdapter<NodeFavoriteTarget> {
             createdAt = existing?.createdAt ?: now,
             updatedAt = now,
         )
+    }
+
+    internal fun archive(node: MessageNodeEntity): String = buildJsonObject {
+        put("archivedNode", buildJsonObject {
+            put("id", node.id)
+            put("selectIndex", node.selectIndex)
+            put("messages", JsonInstant.parseToJsonElement(node.messages))
+        })
+    }.toString()
+
+    internal fun archivedNode(entity: FavoriteEntity): MessageNode? {
+        if (entity.snapshotJson.isBlank()) return null
+        return runCatching {
+            val data = JsonInstant.parseToJsonElement(entity.snapshotJson).jsonObject["archivedNode"]
+                ?: return null
+            JsonInstant.decodeFromJsonElement<MessageNode>(data).takeIf {
+                it.id == decodeRef(entity)?.nodeId && it.selectIndex in it.messages.indices
+            }
+        }.getOrNull()
     }
 
     fun decodeRef(entity: FavoriteEntity): NodeFavoriteRef? {

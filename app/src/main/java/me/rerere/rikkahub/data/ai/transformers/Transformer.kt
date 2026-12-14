@@ -20,6 +20,7 @@ class TransformerContext(
     val onWarning: suspend (Throwable) -> Unit = {},
     val conversationId: Uuid? = null,
     val hasActiveConversationSystemPrompt: Boolean = false,
+    val quoteStream: MessageQuoteStream? = null,
 )
 
 interface MessageTransformer {
@@ -102,8 +103,9 @@ suspend fun List<UIMessage>.visualTransforms(
     model: Model,
     assistant: Assistant,
     settings: Settings,
+    quoteStream: MessageQuoteStream? = null,
 ): List<UIMessage> {
-    val ctx = TransformerContext(context, model, assistant, settings)
+    val ctx = TransformerContext(context, model, assistant, settings, quoteStream = quoteStream)
     return transformers.fold(this) { acc, transformer ->
         if (transformer is OutputMessageTransformer) {
             transformer.visualTransform(ctx, acc)
@@ -119,8 +121,9 @@ suspend fun List<UIMessage>.onGenerationFinish(
     model: Model,
     assistant: Assistant,
     settings: Settings,
+    quoteStream: MessageQuoteStream? = null,
 ): List<UIMessage> {
-    val ctx = TransformerContext(context, model, assistant, settings)
+    val ctx = TransformerContext(context, model, assistant, settings, quoteStream = quoteStream)
     return transformers.fold(this) { acc, transformer ->
         if (transformer is OutputMessageTransformer) {
             transformer.onGenerationFinish(ctx, acc)

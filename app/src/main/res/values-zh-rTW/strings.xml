@@ -1197,5 +1197,17 @@
   <string name="chat_show_tool_thinking_cards">顯示工具/思考卡片</string>
   <string name="assistant_page_emergent_memory">浮現記憶</string>
   <string name="assistant_page_emergent_memory_desc">AI 將具體事件寫入世界書，聊到相關關鍵詞時自動浮現</string>
+    <string name="quote_reply">引用回覆</string>
+    <string name="quote_user">你</string>
+    <string name="quote_self">自己</string>
+    <string name="quote_title">引用 %1$s</string>
+    <string name="quote_locate">定位原訊息</string>
+    <string name="quote_cancel">取消引用</string>
+    <string name="quote_unavailable">原訊息已刪除或已切換到其他分支</string>
+    <string name="quote_ai_title">AI 主動引用</string>
+    <string name="quote_ai_description">允許助手引用目前上下文中的原話。語音通話時不啟用。</string>
+    <string name="reply_stopped_safety">回覆被模型服務端安全政策中斷 (%1$s)</string>
+    <string name="reply_stopped_limit">回覆達到模型長度上限，已中斷 (%1$s)</string>
+    <string name="reply_stopped_server">回覆被模型服務端中斷 (%1$s)</string>
 </resources>
 

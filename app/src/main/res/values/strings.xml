@@ -1386,5 +1386,17 @@
   <string name="chat_page_compress_keep_error">Enter a positive whole number of recent messages to keep.</string>
   <string name="assistant_page_emergent_memory">Emergent Memory</string>
   <string name="assistant_page_emergent_memory_desc">AI stores specific events in a lorebook and recalls them when related keywords appear</string>
+    <string name="quote_reply">Reply with quote</string>
+    <string name="quote_user">You</string>
+    <string name="quote_self">Yourself</string>
+    <string name="quote_title">Quoting %1$s</string>
+    <string name="quote_locate">Locate original</string>
+    <string name="quote_cancel">Cancel quote</string>
+    <string name="quote_unavailable">The original message was deleted or is on another branch.</string>
+    <string name="quote_ai_title">AI quotes</string>
+    <string name="quote_ai_description">Allow the assistant to quote earlier messages in this chat. Off during voice calls.</string>
+    <string name="reply_stopped_safety">The model provider stopped this reply for safety reasons (%1$s)</string>
+    <string name="reply_stopped_limit">The reply reached the model’s length limit (%1$s)</string>
+    <string name="reply_stopped_server">The model provider interrupted this reply (%1$s)</string>
 </resources>
 

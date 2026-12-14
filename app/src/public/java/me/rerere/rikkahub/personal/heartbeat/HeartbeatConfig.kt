@@ -75,3 +75,28 @@ fun HeartbeatConfig.sentinelIntervalsExceedHeartbeat(): Boolean {
     val heartbeatMax = maxIntervalMinutes.coerceIn(heartbeatMin, 7 * 24 * 60)
     return !sentinel.normalized().fitsHeartbeatIntervals(heartbeatMin, heartbeatMax)
 }
+
+internal fun hasUnsavedHeartbeatChanges(
+    draft: HeartbeatConfig,
+    stored: HeartbeatConfig,
+    assistantId: String,
+): Boolean = draft.copy(assistantId = assistantId) != stored.copy(assistantId = assistantId)
+
+// Switches and privacy settings take effect immediately, even if unrelated edits are discarded.
+internal fun immediateHeartbeatSettings(
+    stored: HeartbeatConfig,
+    draft: HeartbeatConfig,
+    assistantId: String,
+): HeartbeatConfig {
+    val activating = draft.sentinel.enabled && !stored.sentinel.enabled
+    return stored.copy(
+        assistantId = assistantId,
+        enabled = draft.enabled,
+        sentinel = stored.sentinel.copy(
+            enabled = draft.sentinel.enabled,
+            blockedPackages = draft.sentinel.blockedPackages,
+            guideAccepted = if (activating) draft.sentinel.guideAccepted else stored.sentinel.guideAccepted,
+            verifiedVisionKey = if (activating) draft.sentinel.verifiedVisionKey else stored.sentinel.verifiedVisionKey,
+        ),
+    ).normalized()
+}

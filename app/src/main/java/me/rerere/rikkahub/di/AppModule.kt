@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.datastore.ImageReferenceStore
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyAudioGenerator
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
+import me.rerere.rikkahub.service.StorageCleanupService
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.MomentsNotifications
 import me.rerere.rikkahub.service.MomentsReplyProcessor
@@ -45,6 +46,7 @@ val appModule = module {
         LocalTools(get(), get(), get(), get(), get(), get())
     }
 
+    singleOf(::StorageCleanupService)
     singleOf(::ModelCatalogAutoSync)
     singleOf(::ImageReferenceStore)
 

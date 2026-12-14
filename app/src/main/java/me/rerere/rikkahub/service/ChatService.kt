@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -50,11 +52,13 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.finishPendingTools
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.isEmptyInputMessage
+import me.rerere.ai.util.GenerationResponseDiagnostics
 import me.rerere.ai.util.GenerationTimingTrace
 import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.common.android.Logging
@@ -76,6 +80,8 @@ import me.rerere.rikkahub.data.ai.transformers.chatInputTransformers
 import me.rerere.rikkahub.data.ai.transformers.HeartbeatVoiceCallContextTransformer
 import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
+import me.rerere.rikkahub.data.ai.transformers.MessageQuoteInputTransformer
+import me.rerere.rikkahub.data.ai.transformers.MessageQuoteOutputTransformer
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -213,6 +219,7 @@ enum class ChatErrorSolution {
 private val outputTransformers by lazy {
     listOf(
         ThinkTagTransformer,
+        MessageQuoteOutputTransformer,
         Base64ImageToLocalFileTransformer,
         RegexOutputTransformer,
     )
@@ -402,6 +409,15 @@ class ChatService(
         )
     }
 
+    private val storageMaintenance = Mutex()
+
+    internal suspend fun <T> whileChatIdle(block: suspend () -> T): T = storageMaintenance.withLock {
+        generationHandler.maintenance.whileIdle {
+            if (sessions.values.any { it.getJob()?.isCompleted == false }) throw StorageBusyException()
+            block()
+        }
+    }
+
     fun getConversationJobs(): Flow<Map<Uuid, Job?>> {
         return _sessionsVersion.flatMapLatest {
             val currentSessions = sessions.values.toList()
@@ -457,6 +473,7 @@ class ChatService(
         onVoiceCallArchiveImagesSaved: (() -> Unit)? = null,
         onVoiceCallVisualSendStatus: ((VoiceCallVisualSendStatus) -> Unit)? = null,
         voiceCallInputTiming: GenerationTimingTrace? = null,
+        quote: MessageQuote? = null,
     ) {
         if (content.isEmptyInputMessage()) return
 
@@ -472,6 +489,8 @@ class ChatService(
             timing?.mark("send_worker_started")
             try {
                 previousJob?.join()
+                // The job is registered before start. New work waits for any ongoing cleanup.
+                storageMaintenance.withLock { }
                 timing?.mark("conversation_initialize_started")
                 initializeConversation(conversationId)
                 timing?.mark("conversation_initialize_finished")
@@ -514,6 +533,7 @@ class ChatService(
                 val userMessage = UIMessage(
                     role = MessageRole.USER,
                     parts = processedContent,
+                    quote = quote,
                     annotations = voiceCallImageAnnotations,
                 )
                 timing?.mark("user_message_save_started", userMessage.id.toString())
@@ -631,6 +651,8 @@ class ChatService(
         val job = appScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 previousJob?.join()
+                // The job is registered before start. New work waits for any ongoing cleanup.
+                storageMaintenance.withLock { }
                 val conversation = session.state.value
 
                 if (message.role == MessageRole.USER) {
@@ -828,6 +850,8 @@ class ChatService(
         val job = appScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 previousJob?.join()
+                // The job is registered before start. New work waits for any ongoing cleanup.
+                storageMaintenance.withLock { }
                 val conversation = session.state.value
                 val isVoiceCallTool = conversation.messageNodes.any { node ->
                     node.messages.any { message ->
@@ -937,6 +961,8 @@ class ChatService(
         val job = appScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 previousJob?.join()
+                // The job is registered before start. New work waits for any ongoing cleanup.
+                storageMaintenance.withLock { }
 
                 // Audio tags are call-only speech metadata. Preserve the primary text while
                 // removing the selected branch's tags before it returns to normal chat.
@@ -1213,7 +1239,11 @@ class ChatService(
                     onFailure = { Logging.log(TAG, "midTurnCompression: ${it.safeFailureDiagnostic()}") },
                 )
             } else null
+            var voiceDiagnostics: GenerationResponseDiagnostics? = null
+            var pendingQuoteMessages: List<UIMessage>? = null
             val generationFlow = generationHandler.generateText(
+                quoteConversation = conversation.takeUnless { requestMode == ChatRequestMode.VoiceCall },
+                onPendingQuote = { pendingQuoteMessages = it },
                 onAfterToolsStep = midTurnCompression?.let { coordinator -> coordinator::afterToolsStep },
                 requestMessageParts = requestMessageParts,
                 requestMessagePartsEnabled = {
@@ -1245,6 +1275,7 @@ class ChatService(
                 conversationId = conversation.id,
                 requestSource = requestMode.name,
                 diagnosticTurn = diagnosticTurn,
+                onVoiceToolStep = { voiceDiagnostics = it },
                 voiceCallTiming = turnTiming,
                 conversationSystemPrompt = conversation.customSystemPrompt,
                 conversationContextSummary = conversation.compressedSummary,
@@ -1272,6 +1303,7 @@ class ChatService(
                     add(HeartbeatVoiceCallContextTransformer)
                     addAll(chatInputTransformers)
                     add(templateTransformer)
+                    add(MessageQuoteInputTransformer(requestMode != ChatRequestMode.VoiceCall))
                 },
                 outputTransformers = outputTransformers,
                 tools = chatToolFactory.createConversationTools(
@@ -1305,7 +1337,7 @@ class ChatService(
                         if (session.getJob() !== generationJob) return@updateGenerationState currentConversation
                         val conversationBeforeFinish = streamProjection.publish(
                             conversation = currentConversation,
-                            messages = latestPrimaryMessages.orEmpty(),
+                            messages = pendingQuoteMessages ?: latestPrimaryMessages.orEmpty(),
                             nowNanos = System.nanoTime(),
                             force = true,
                         )
@@ -1397,6 +1429,7 @@ class ChatService(
                     val materializationBase = getConversationFlow(conversationId).value
                     chatVoiceReplyMaterializer.materialize(
                         conversation = materializationBase,
+                        diagnostics = voiceDiagnostics,
                         generationBaseMessageIds = generationBaseMessageIds,
                         settings = settings,
                         onUpdate = { result ->
@@ -2142,6 +2175,11 @@ class ChatService(
         canAppend: suspend () -> Boolean,
     ): Boolean = conversationPersistence.appendExternalMessage(conversationId, assistant, message, createIfMissing, canAppend)
 
+    internal suspend fun deleteOwnedConversation(id: Uuid, owner: String, preserve: suspend () -> Unit): Int {
+        stopGeneration(id)
+        return conversationPersistence.deleteOwnedConversation(id, owner, preserve)
+    }
+
     suspend fun deleteConversation(conversation: Conversation, deleteFiles: Boolean = true): Conversation {
         stopGeneration(conversation.id)
         return conversationPersistence.deleteConversation(conversation, deleteFiles)
@@ -2432,7 +2470,7 @@ class ChatService(
                 val original = node.messages.first { it.id == messageId }
                 val editedMessage = if (original.chatVoiceReply() != null) {
                     original.withEditedChatVoiceReplyText(processedParts).copy(id = Uuid.random())
-                } else UIMessage(role = node.role, parts = processedParts, modelId = original.modelId)
+                } else UIMessage(role = node.role, parts = processedParts, modelId = original.modelId, quote = original.quote)
 
                 node.copy(
                     messages = node.messages + editedMessage,

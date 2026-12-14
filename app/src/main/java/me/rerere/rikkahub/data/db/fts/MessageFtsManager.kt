@@ -77,6 +77,14 @@ class MessageFtsManager(private val database: AppDatabase, scope: CoroutineScope
         pending.put(MessageFtsPendingEntity(ALL_CONVERSATIONS, nodeChanges = null))
     }
 
+    internal suspend fun flushForCleanup() {
+        drainPending()
+        check(pending.getConversationIds().isEmpty()) { "Search indexing is incomplete" }
+        database.withTransaction {
+            db.execSQL("DELETE FROM message_fts WHERE conversation_id NOT IN (SELECT id FROM conversationentity)")
+        }
+    }
+
     private suspend fun drainPending(
         rebuild: Boolean = false,
         onProgress: (Int, Int) -> Unit = { _, _ -> },

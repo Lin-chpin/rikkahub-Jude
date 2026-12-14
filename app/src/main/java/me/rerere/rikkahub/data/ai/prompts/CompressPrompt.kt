@@ -22,15 +22,18 @@ internal val COMPRESS_FACT_QUALITY_RULES = """
 internal val DEFAULT_COMPRESS_PROMPT = """
     You are a conversation compression assistant. Compress the following conversation into a concise summary.
 
-    Requirements:
-    1. Organize the summary into two compact sections in the conversation language:
-       - Stable facts and agreements: preserve user preferences, people, explicit constraints,
-         long-term decisions and important memories unless new evidence supersedes them.
-       - Recent developments and current state: update recent events, open tasks, current topics
-         and emotions. Remove completed minor events, greetings, repetition and superseded states.
-       Prioritize stable facts and current unresolved state; do not accumulate a chronological diary.
-       Treat dates as evidence of recency, not as a reason to discard lasting facts.
-       When merging an existing summary, reconcile corrections instead of appending another summary.
+    Requirements for a final rolling summary (for a single voice call or intermediate fact notes,
+    follow the specific output format and length instructions for that task):
+    1. Organize each rolling summary into exactly two compact sections in the conversation language:
+       - Stable facts and agreements (protected baseline): carry forward long-term facts, people,
+         relationship milestones, core preferences, constraints, decisions and important agreements.
+         Only add supported facts, merge duplicates or explicitly replace a fact when new evidence
+         clearly contradicts it. Never drop earlier history just because it is old or the topic changed.
+       - Recent developments and current state (rolling): update recent events, open tasks, current topics
+         and relevant temporary emotions. Remove resolved trivia, greetings, repetition and stale emotions.
+         When an event becomes a lasting milestone, distill it into one sentence in the first section
+         before removing it from this section. Do not accumulate a chronological diary.
+       Merge any existing summary into one updated summary rather than appending a second summary.
     2. Keep the summary in the same language as the original conversation
     3. Use compact bullets or telegraphic notes. Preserve every meaningful event and its outcome or current state,
        but merge repeated discussions into one state. Do not copy dialogue, write narrative prose or pile up emotional rhetoric.

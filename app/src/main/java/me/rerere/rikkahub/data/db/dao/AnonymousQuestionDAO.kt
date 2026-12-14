@@ -13,6 +13,19 @@ import me.rerere.rikkahub.data.db.entity.AnonymousQuestionReplyEntity
 
 @Dao
 interface AnonymousQuestionDAO {
+    @Query("DELETE FROM anonymous_questions WHERE scope_id = :scopeId")
+    suspend fun deleteScopeEntries(scopeId: String): Int
+
+    @Query("DELETE FROM anonymous_question_profiles WHERE scope_id = :scopeId")
+    suspend fun deleteScopeProfile(scopeId: String)
+
+    @Transaction
+    suspend fun deleteScope(scopeId: String): Int {
+        val deleted = deleteScopeEntries(scopeId)
+        deleteScopeProfile(scopeId)
+        return deleted
+    }
+
     @Query("SELECT * FROM anonymous_questions WHERE scope_id = :scopeId ORDER BY created_at DESC")
     fun observeQuestions(scopeId: String): Flow<List<AnonymousQuestionEntity>>
 

@@ -7,7 +7,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -125,14 +128,16 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                         observeChanges = true,
                     ).also { activeAssistantStore = it }
                 }
-                val storedConfig by assistantStore.config.collectAsStateWithLifecycle()
+                val storedConfig by androidx.compose.runtime.key(currentAssistantId) {
+                    assistantStore.config.collectAsStateWithLifecycle()
+                }
                 val runStatus by assistantStore.runStatus.collectAsStateWithLifecycle()
                 val diagnostics by assistantStore.diagnostics.collectAsStateWithLifecycle()
                 val sentinelState by assistantStore.sentinelState.collectAsStateWithLifecycle()
                 val sentinelDiagnostics by assistantStore.sentinelDiagnostics.collectAsStateWithLifecycle()
                 val sentinelAccessibilityReady by SentinelCaptureService.available.collectAsStateWithLifecycle()
                 val nextTriggerAt by assistantStore.nextTriggerAt.collectAsStateWithLifecycle()
-                var draft by remember(currentAssistantId, storedConfig) {
+                var draft by remember(currentAssistantId) {
                     mutableStateOf(storedConfig)
                 }
                 var promptExpanded by rememberSaveable(currentAssistantId) {
@@ -141,6 +146,59 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                 var showSentinelIntervalMismatch by remember(currentAssistantId) {
                     mutableStateOf(storedConfig.sentinelIntervalsExceedHeartbeat())
                 }
+                var showUnsavedDialog by remember(currentAssistantId) { mutableStateOf(false) }
+                val hasUnsavedChanges = hasUnsavedHeartbeatChanges(draft, storedConfig, currentAssistantId)
+                BackHandler(enabled = hasUnsavedChanges && !showUnsavedDialog) {
+                    showUnsavedDialog = true
+                }
+
+                fun applyImmediateChange(updated: HeartbeatConfig, preserveRegularPlan: Boolean = false) {
+                    val immediate = immediateHeartbeatSettings(assistantStore.config.value, updated, currentAssistantId)
+                    assistantStore.update(immediate)
+                    draft = updated.copy(
+                        enabled = immediate.enabled,
+                        sentinel = updated.sentinel.copy(
+                            enabled = immediate.sentinel.enabled,
+                            blockedPackages = immediate.sentinel.blockedPackages,
+                        ),
+                    )
+                    HeartbeatScheduler.scheduleNext(
+                        this@HeartbeatSettingsActivity, immediate, preserveRegularPlan = preserveRegularPlan,
+                    )
+                    if (updated.sentinel.enabled && !immediate.sentinel.enabled) showSentinelIntervalMismatch = true
+                }
+
+                fun persistManualRunConfig() {
+                    val updated = draft.copy(assistantId = currentAssistantId)
+                    assistantStore.update(updated)
+                    draft = assistantStore.config.value
+                    if (updated.sentinelIntervalsExceedHeartbeat()) showSentinelIntervalMismatch = true
+                }
+
+                fun saveHeartbeatDraft(finishAfter: Boolean = false) {
+                    val previous = assistantStore.config.value
+                    val updated = draft.copy(assistantId = currentAssistantId)
+                    val normalized = updated.normalized()
+                    val onlyAlarmModeChanged = normalized.useAlarmClock != previous.useAlarmClock &&
+                        normalized == previous.copy(assistantId = currentAssistantId, useAlarmClock = normalized.useAlarmClock)
+                    assistantStore.update(normalized)
+                    draft = normalized
+                    HeartbeatScheduler.scheduleNext(
+                        this@HeartbeatSettingsActivity, normalized, preserveRegularPlan = onlyAlarmModeChanged,
+                    )
+                    val notice = if (updated == normalized) R.string.heartbeat_saved else R.string.heartbeat_saved_adjusted
+                    Toast.makeText(this@HeartbeatSettingsActivity, notice, Toast.LENGTH_SHORT).show()
+                    showUnsavedDialog = false
+                    if (updated.sentinelIntervalsExceedHeartbeat()) {
+                        showSentinelIntervalMismatch = true
+                        return
+                    }
+                    if (normalized.enabled || (normalized.useAlarmClock && !previous.useAlarmClock)) {
+                        requestExactAlarmPermissionIfNeeded()
+                    }
+                    if (finishAfter) finish()
+                }
+
                 val visibleRunStatus = runStatus.takeIf {
                     it.assistantId == currentAssistantId
                 } ?: HeartbeatRunStatus()
@@ -175,12 +233,10 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                                     Switch(
                                         checked = draft.enabled,
                                         onCheckedChange = {
-                                            val updated = draft.copy(enabled = it, sentinel = draft.sentinel.copy(enabled = it && draft.sentinel.enabled), assistantId = currentAssistantId)
-                                            val normalized = updated.normalized()
-                                            draft = normalized
-                                            assistantStore.update(normalized)
-                                            HeartbeatScheduler.scheduleNext(this@HeartbeatSettingsActivity, normalized)
-                                            if (updated.sentinelIntervalsExceedHeartbeat()) showSentinelIntervalMismatch = true
+                                            applyImmediateChange(draft.copy(
+                                                enabled = it,
+                                                sentinel = draft.sentinel.copy(enabled = it && draft.sentinel.enabled),
+                                            ))
                                         },
                                     )
                                 },
@@ -312,14 +368,20 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                             onChange = { updated ->
                                 val changedEnabled = updated.sentinel.enabled != draft.sentinel.enabled
                                 val changedPrivacy = updated.sentinel.blockedPackages != draft.sentinel.blockedPackages
-                                draft = updated
                                 if (changedEnabled || changedPrivacy) {
-                                    assistantStore.update(updated.copy(assistantId = currentAssistantId))
-                                    HeartbeatScheduler.scheduleNext(this@HeartbeatSettingsActivity, updated.copy(assistantId = currentAssistantId), preserveRegularPlan = !changedEnabled)
+                                    applyImmediateChange(updated, preserveRegularPlan = !changedEnabled)
+                                } else {
+                                    draft = updated
                                 }
                             },
                             onResumeObservation = {
-                                assistantStore.update(draft.copy(assistantId = currentAssistantId))
+                                val current = assistantStore.config.value
+                                if (current.sentinel.verifiedVisionKey != draft.sentinel.verifiedVisionKey) {
+                                    assistantStore.update(current.copy(
+                                        assistantId = currentAssistantId,
+                                        sentinel = current.sentinel.copy(verifiedVisionKey = draft.sentinel.verifiedVisionKey),
+                                    ))
+                                }
                                 assistantStore.updateSentinelState { it.copy(pauseReason = null).invalidate() }
                             },
                         )
@@ -375,31 +437,14 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Button(
-                                onClick = {
-                                    val updated = draft.copy(assistantId = currentAssistantId)
-                                    val normalized = updated.normalized()
-                                    val onlyAlarmModeChanged = normalized.useAlarmClock != storedConfig.useAlarmClock &&
-                                        normalized == storedConfig.copy(useAlarmClock = normalized.useAlarmClock)
-                                    draft = normalized
-                                    assistantStore.update(normalized)
-                                    HeartbeatScheduler.scheduleNext(
-                                        this@HeartbeatSettingsActivity,
-                                        normalized,
-                                        preserveRegularPlan = onlyAlarmModeChanged,
-                                    )
-                                    if (updated.sentinelIntervalsExceedHeartbeat()) showSentinelIntervalMismatch = true
-                                    if (normalized.enabled || (normalized.useAlarmClock && !storedConfig.useAlarmClock)) {
-                                        requestExactAlarmPermissionIfNeeded()
-                                    }
-                                },
+                                onClick = { saveHeartbeatDraft() },
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text(stringResource(R.string.heartbeat_save))
                             }
                             OutlinedButton(
                                 onClick = {
-                                    assistantStore.update(draft.copy(assistantId = currentAssistantId))
-                                    if (draft.sentinelIntervalsExceedHeartbeat()) showSentinelIntervalMismatch = true
+                                    persistManualRunConfig()
                                     HeartbeatScheduler.triggerNow(
                                         context = this@HeartbeatSettingsActivity,
                                         assistantId = currentAssistantId,
@@ -424,8 +469,7 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                             )
                             TextButton(
                                 onClick = {
-                                    assistantStore.update(draft.copy(assistantId = currentAssistantId))
-                                    if (draft.sentinelIntervalsExceedHeartbeat()) showSentinelIntervalMismatch = true
+                                    persistManualRunConfig()
                                     HeartbeatScheduler.triggerReadOnlyTest(
                                         context = this@HeartbeatSettingsActivity,
                                         assistantId = currentAssistantId,
@@ -441,7 +485,25 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (showSentinelIntervalMismatch) androidx.compose.material3.AlertDialog(
+                if (showUnsavedDialog) AlertDialog(
+                    onDismissRequest = { showUnsavedDialog = false },
+                    title = { Text(stringResource(R.string.heartbeat_unsaved_title)) },
+                    text = { Text(stringResource(R.string.heartbeat_unsaved_message)) },
+                    confirmButton = {
+                        TextButton(onClick = { saveHeartbeatDraft(finishAfter = true) }) {
+                            Text(stringResource(R.string.heartbeat_save_and_exit))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { finish() }) {
+                            Text(stringResource(R.string.heartbeat_discard))
+                        }
+                        TextButton(onClick = { showUnsavedDialog = false }) {
+                            Text(stringResource(android.R.string.cancel))
+                        }
+                    },
+                )
+                if (showSentinelIntervalMismatch) AlertDialog(
                     onDismissRequest = { showSentinelIntervalMismatch = false },
                     title = { Text(stringResource(R.string.sentinel_interval_mismatch_title)) },
                     text = { Text(stringResource(R.string.sentinel_interval_mismatch_blocked)) },

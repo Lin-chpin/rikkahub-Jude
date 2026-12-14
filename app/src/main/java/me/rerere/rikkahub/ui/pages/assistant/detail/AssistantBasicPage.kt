@@ -232,6 +232,19 @@ internal fun AssistantBasicContent(
                 }
             )
 
+            HorizontalDivider()
+
+            FormItem(
+                modifier = Modifier.padding(8.dp),
+                label = { Text(stringResource(R.string.imessage_chat_style_title)) },
+                description = { Text(stringResource(R.string.imessage_chat_style_desc)) },
+                tail = {
+                    Switch(
+                        checked = assistant.imessageChatStyle,
+                        onCheckedChange = { onUpdate(assistant.copy(imessageChatStyle = it)) },
+                    )
+                }
+            )
         }
 
         Card(

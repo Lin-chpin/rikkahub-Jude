@@ -7,7 +7,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import me.rerere.ai.ui.ChatVoiceReplySegment
 import me.rerere.ai.ui.ChatVoiceReplySegmentType
-import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.data.model.Assistant
 
 @Composable
@@ -17,7 +16,7 @@ internal fun ChatVoiceReplyPendingContent(
     loading: Boolean,
     onTtsSpeak: ((String) -> Unit)?,
 ) {
-    val imessageStyle = LocalSettings.current.displaySetting.imessageChatStyle
+    val imessageStyle = assistant?.imessageChatStyle == true
     val visibleSegments = textSegments.filter { it.type == ChatVoiceReplySegmentType.TEXT }
     Column(
         horizontalAlignment = Alignment.Start,

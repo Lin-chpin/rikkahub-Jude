@@ -33,10 +33,13 @@ class CompressionTextGeneratorTest {
     }
 
     @Test
-    fun `custom prompt without slots still receives names and fact quality rules`() {
+    fun `legacy template is ignored while names and fact quality rules are retained`() {
         val prompt = renderCompressionPrompt(Settings.dummy().copy(compressPrompt = "Summarize: {content}"),
             "history", null, "", speakers = CompressionSpeakers.from("小林", "莉卡"))
-        assertTrue(prompt.startsWith("Summarize: history"))
+        assertFalse(prompt.contains("Summarize:"))
+        assertTrue(prompt.contains("Stable facts and agreements (protected baseline)"))
+        assertTrue(prompt.contains("Recent developments and current state (rolling)"))
+        assertTrue(prompt.contains("<conversation>\nhistory\n</conversation>"))
         assertTrue(prompt.contains("小林 = the historical user speaker"))
         assertTrue(prompt.contains("莉卡 = the historical assistant speaker"))
         assertTrue(prompt.contains("never guess"))
@@ -58,20 +61,21 @@ class CompressionTextGeneratorTest {
         }
     }
     @Test
-    fun `custom prompt retains budget and refinement instructions without placeholders`() {
+    fun `legacy prompt cannot override budget or refinement instructions`() {
         val prompt = renderCompressionPrompt(Settings.dummy().copy(compressPrompt = "My style: {content}"),
             "summary", 1000, "ignored internal style",
             requiredInstructions = "2500 tokens; exceeds target by 1500 tokens")
-        org.junit.Assert.assertTrue(prompt.startsWith("My style: summary"))
+        assertFalse(prompt.contains("My style:"))
         org.junit.Assert.assertTrue(prompt.contains("1000 tokens"))
         org.junit.Assert.assertTrue(prompt.contains("1500 tokens"))
     }
 
     @Test
-    fun `custom prompt omission of additional context is respected for shared call summaries`() {
+    fun `legacy template cannot omit voice call instructions`() {
         val prompt = renderCompressionPrompt(Settings.dummy().copy(compressPrompt = "List: {content}"),
             "summary", 1000, "Only write a paragraph")
-        org.junit.Assert.assertFalse(prompt.contains("Only write a paragraph"))
+        assertTrue(prompt.contains("Only write a paragraph"))
+        assertFalse(prompt.contains("List: summary"))
     }
 
     @Test
@@ -94,7 +98,7 @@ class CompressionTextGeneratorTest {
     }
 
     @Test
-    fun `shared prompt renderer applies the current compression template`() {
+    fun `shared prompt renderer gives identical output for old and default settings`() {
         val settings = Settings.dummy().copy(
             compressPrompt = "{locale}|{target_tokens}|{additional_context}|{content}",
         )
@@ -106,7 +110,14 @@ class CompressionTextGeneratorTest {
             additionalContext = "preserve decisions",
             locale = "zh-CN",
         )
-        assertTrue(prompt.startsWith("zh-CN|700|preserve decisions|conversation text"))
+        assertEquals(
+            renderCompressionPrompt(Settings.dummy(), "conversation text", 700, "preserve decisions", "zh-CN"),
+            prompt,
+        )
+        assertTrue(prompt.contains("zh-CN"))
+        assertTrue(prompt.contains("700 tokens"))
+        assertTrue(prompt.contains("preserve decisions"))
+        assertTrue(prompt.contains("conversation text"))
         assertTrue(prompt.contains("Fact quality rules:"))
         assertFalse(prompt.contains("Speaker identity rules:"))
     }

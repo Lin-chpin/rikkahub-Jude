@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.datastore
 
 import android.content.Context
 import android.util.Log
+import androidx.datastore.core.DataMigration
 import androidx.datastore.core.IOException
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.MutablePreferences
@@ -15,6 +16,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import io.pebbletemplates.pebble.PebbleEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -72,7 +74,8 @@ private val Context.settingsStore by preferencesDataStore(
         listOf(
             PreferenceStoreV1Migration(),
             PreferenceStoreV2Migration(),
-            PreferenceStoreV3Migration()
+            PreferenceStoreV3Migration(),
+            AssistantChatStyleMigration,
         )
     }
 )
@@ -403,6 +406,25 @@ class SettingsStore(
             )
         }
     }
+    // Cleanup cannot use the UI fallback: a read failure would make live owners look deleted.
+    internal suspend fun cleanupSnapshot(): Settings = checkedSnapshot(dataStore.data.first())
+
+    // Hold settings writes while the Room writer verifies references and unlinks files.
+    internal suspend fun <T : Any> withCleanupSnapshot(block: suspend (Settings) -> T): T {
+        var result: T? = null
+        dataStore.updateData { current ->
+            result = block(checkedSnapshot(current))
+            current
+        }
+        return checkNotNull(result)
+    }
+
+    private suspend fun checkedSnapshot(preferences: Preferences): Settings {
+        val assistants = JsonInstant.decodeFromString<List<Assistant>>(checkNotNull(preferences[ASSISTANTS]))
+        check(assistants.isNotEmpty())
+        return snapshotCache.read(preferences)
+    }
+
     val settingsFlowRaw = dataStore.data
         .catch { exception ->
             if (exception is IOException) {
@@ -540,6 +562,33 @@ private suspend fun persistImportedSettings(context: Context, settings: Settings
         removedPaths.forEach { FilesManager.deleteImageReferenceFile(context, it) }
     }
 
+// 旧开关本身就是迁移标记。首次加载和后续恢复旧备份都要原子地更新这两个键。
+internal object AssistantChatStyleMigration : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+        currentData[SettingsStore.DISPLAY_SETTING]?.let {
+            JsonInstant.decodeFromString<DisplaySetting>(it).imessageChatStyle
+        } == true
+
+    override suspend fun migrate(currentData: Preferences): Preferences {
+        val display = JsonInstant.decodeFromString<DisplaySetting>(currentData[SettingsStore.DISPLAY_SETTING] ?: "{}")
+        if (!display.imessageChatStyle) return currentData
+        val assistants = JsonInstant.decodeFromString<List<Assistant>>(currentData[SettingsStore.ASSISTANTS] ?: "[]")
+        return currentData.toMutablePreferences().apply {
+            writeChatStyleSettings(display, assistants)
+        }
+    }
+
+    override suspend fun cleanUp() = Unit
+}
+
+private fun MutablePreferences.writeChatStyleSettings(display: DisplaySetting, assistants: List<Assistant>) {
+    val migrated = if (display.imessageChatStyle) {
+        assistants.ifEmpty { DEFAULT_ASSISTANTS }.map { it.copy(imessageChatStyle = true) }
+    } else assistants
+    this[SettingsStore.DISPLAY_SETTING] = JsonInstant.encodeToString(display.copy(imessageChatStyle = false))
+    this[SettingsStore.ASSISTANTS] = JsonInstant.encodeToString(migrated)
+}
+
 private fun persistSettings(preferences: MutablePreferences, settings: Settings) {
         preferences[SettingsStore.DYNAMIC_COLOR] = settings.dynamicColor
         preferences[SettingsStore.THEME_ID] = settings.themeId
@@ -550,7 +599,7 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.LIQUID_GLASS_WORKSPACE_BLUR] = settings.liquidGlassWorkspaceBlur.coerceIn(0, 60)
         preferences[SettingsStore.CUSTOM_THEMES] = JsonInstant.encodeToString(settings.customThemes)
         preferences[SettingsStore.DEVELOPER_MODE] = settings.developerMode
-        preferences[SettingsStore.DISPLAY_SETTING] = JsonInstant.encodeToString(settings.displaySetting)
+        preferences.writeChatStyleSettings(settings.displaySetting, settings.assistants)
 
         preferences[SettingsStore.ENABLE_WEB_SEARCH] = settings.enableWebSearch
         preferences[SettingsStore.SEND_SESSION_ID_FOR_API_KEY] = settings.sendSessionIdForApiKey
@@ -583,7 +632,6 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences.remove(SettingsStore.ASR_CUSTOM_VOCABULARY)
 
         preferences[SettingsStore.PROVIDERS] = JsonInstant.encodeToString(settings.providers)
-        preferences[SettingsStore.ASSISTANTS] = JsonInstant.encodeToString(settings.assistants)
         preferences[SettingsStore.SELECT_ASSISTANT] = settings.assistantId.toString()
         preferences[SettingsStore.ASSISTANT_TAGS] = JsonInstant.encodeToString(settings.assistantTags)
 

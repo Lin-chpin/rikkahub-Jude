@@ -20,6 +20,8 @@ import me.rerere.rikkahub.ui.theme.LiquidGlassModalBottomSheet as ModalBottomShe
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -212,6 +214,7 @@ fun ChatMessageActionsSheet(
     onWebViewPreview: () -> Unit,
     onDismissRequest: () -> Unit,
     deleteLabel: String = stringResource(R.string.delete),
+    onQuote: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -220,10 +223,31 @@ fun ChatMessageActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val hasTextContent = message.parts.any { it is UIMessagePart.Text && it.text.isNotBlank() }
+            if (onQuote != null && hasTextContent) {
+                Card(
+                    onClick = {
+                        onDismissRequest()
+                        onQuote()
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    ) {
+                        Text("\u21a9", modifier = Modifier.padding(4.dp), style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.quote_reply), style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
+
             // Select and Copy
             Card(
                 onClick = {
@@ -251,9 +275,6 @@ fun ChatMessageActionsSheet(
                 }
             }
 
-            // WebView Preview (only show if message has text content)
-            val hasTextContent = message.parts.filterIsInstance<UIMessagePart.Text>()
-                .any { it.text.isNotBlank() }
 
             if (hasTextContent) {
                 Card(

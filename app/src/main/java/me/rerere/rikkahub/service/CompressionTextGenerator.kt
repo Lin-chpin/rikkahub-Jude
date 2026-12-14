@@ -5,8 +5,9 @@ import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
-import me.rerere.rikkahub.data.ai.prompts.COMPRESS_SPEAKER_RULES
 import me.rerere.rikkahub.data.ai.prompts.COMPRESS_FACT_QUALITY_RULES
+import me.rerere.rikkahub.data.ai.prompts.COMPRESS_SPEAKER_RULES
+import me.rerere.rikkahub.data.ai.prompts.DEFAULT_COMPRESS_PROMPT
 import me.rerere.rikkahub.data.datastore.CompressOpenAIConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -61,7 +62,8 @@ internal class CompressionTextGenerator(
 }
 
 internal fun renderCompressionPrompt(
-    settings: Settings,
+    // Keep existing callers compatible while ignoring templates restored from old backups.
+    @Suppress("UNUSED_PARAMETER") settings: Settings,
     content: String,
     targetTokens: Int?,
     additionalContext: String,
@@ -72,25 +74,19 @@ internal fun renderCompressionPrompt(
     val speakerRules = speakers?.let {
         COMPRESS_SPEAKER_RULES.applyPlaceholders("user_name" to it.userName, "assistant_name" to it.assistantName)
     }.orEmpty()
-    val rendered = settings.compressPrompt.applyPlaceholders(
+    val rendered = DEFAULT_COMPRESS_PROMPT.applyPlaceholders(
         "content" to content,
-        "target_tokens" to (targetTokens?.toString() ?: "a compact length appropriate to the important information"),
         "additional_context" to additionalContext,
         "locale" to locale,
         "speaker_rules" to speakerRules,
         "fact_quality_rules" to COMPRESS_FACT_QUALITY_RULES,
-        "user_name" to speakers?.userName.orEmpty(),
-        "assistant_name" to speakers?.assistantName.orEmpty(),
     )
     return buildString {
         append(rendered)
         if (requiredInstructions.isNotBlank()) append("\n\n$requiredInstructions")
-        if (targetTokens != null && "{target_tokens}" !in settings.compressPrompt) {
+        if (targetTokens != null) {
             append("\n\nSummary budget: approximately $targetTokens tokens; use complete sentences.")
         }
-        // Custom templates may omit every optional slot; these compression invariants must still reach the model.
-        if (speakerRules.isNotBlank() && "{speaker_rules}" !in settings.compressPrompt) append("\n\n$speakerRules")
-        if ("{fact_quality_rules}" !in settings.compressPrompt) append("\n\n$COMPRESS_FACT_QUALITY_RULES")
     }
 }
 

@@ -74,6 +74,26 @@ enum class DiagnosticField {
     TOOL_RESULT_BYTES,
     TURN,
     TOOL_CONTINUATION_INDEX,
+    STEP_ID,
+    WIRE_EVENTS,
+    RESPONSE_FRAMES,
+    MALFORMED_FRAMES,
+    CANDIDATE_COUNT,
+    EMPTY_CANDIDATE_FRAMES,
+    USAGE_ONLY_FRAMES,
+    RAW_PARTS,
+    RAW_TEXT_PARTS,
+    RAW_THOUGHT_PARTS,
+    RAW_TOOL_CALLS,
+    MALFORMED_TOOL_CALLS,
+    PARSED_CHUNKS,
+    IGNORED_FRAMES,
+    PARSED_TOOL_CALLS,
+    OUTPUT_PARTS,
+    FINISH_REASON,
+    STREAM_END,
+    FAILURE_STAGE,
+    VOICE_ERROR,
     INPUT_TOKENS,
     CACHED_TOKENS,
     CONVERSATION_TAG,
@@ -281,6 +301,29 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.EXCEPTION_TYPES,
     )
     DiagnosticEventKind.GENERATION_STAGE -> setOf(
+        DiagnosticField.STEP_ID,
+        DiagnosticField.WIRE_EVENTS,
+        DiagnosticField.RESPONSE_FRAMES,
+        DiagnosticField.MALFORMED_FRAMES,
+        DiagnosticField.CANDIDATE_COUNT,
+        DiagnosticField.EMPTY_CANDIDATE_FRAMES,
+        DiagnosticField.USAGE_ONLY_FRAMES,
+        DiagnosticField.RAW_PARTS,
+        DiagnosticField.RAW_TEXT_PARTS,
+        DiagnosticField.RAW_THOUGHT_PARTS,
+        DiagnosticField.RAW_TOOL_CALLS,
+        DiagnosticField.MALFORMED_TOOL_CALLS,
+        DiagnosticField.PARSED_CHUNKS,
+        DiagnosticField.IGNORED_FRAMES,
+        DiagnosticField.PARSED_TOOL_CALLS,
+        DiagnosticField.OUTPUT_PARTS,
+        DiagnosticField.FINISH_REASON,
+        DiagnosticField.STREAM_END,
+        DiagnosticField.FAILURE_STAGE,
+        DiagnosticField.VOICE_ERROR,
+        DiagnosticField.EXCEPTION_TYPES,
+        DiagnosticField.TOOL_NAME,
+        DiagnosticField.COUNT,
         DiagnosticField.STAGE,
         DiagnosticField.DURATION_MS,
         DiagnosticField.RESULT,
@@ -388,6 +431,9 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.PROVIDER_STATUS,
     DiagnosticField.GOOGLE_ERROR_REASON,
     DiagnosticField.GOOGLE_ERROR_DOMAIN,
+    DiagnosticField.STREAM_END,
+    DiagnosticField.FAILURE_STAGE,
+    DiagnosticField.VOICE_ERROR,
     -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { isSafeEnum(field, it) }
         ?.let(::JsonPrimitive)
@@ -397,6 +443,10 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.SETTINGS_SECURE_FOUND,
     DiagnosticField.SETTINGS_SECURE_READABLE,
     -> (value as? DiagnosticValue.BooleanValue)?.value?.let(::JsonPrimitive)
+
+    // Never pass through an unrecognized provider string, even when it looks like an enum.
+    DiagnosticField.FINISH_REASON -> (value as? DiagnosticValue.EnumValue)?.value
+        ?.let { JsonPrimitive(if (it in SAFE_FINISH_REASONS) it else "UNKNOWN") }
 
     DiagnosticField.HOST -> (value as? DiagnosticValue.HostValue)?.value
         ?.let(::sanitizeHost)?.let(::JsonPrimitive)
@@ -438,6 +488,22 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.TOOL_RESULT_BYTES,
     DiagnosticField.TURN,
     DiagnosticField.TOOL_CONTINUATION_INDEX,
+    DiagnosticField.STEP_ID,
+    DiagnosticField.WIRE_EVENTS,
+    DiagnosticField.RESPONSE_FRAMES,
+    DiagnosticField.MALFORMED_FRAMES,
+    DiagnosticField.CANDIDATE_COUNT,
+    DiagnosticField.EMPTY_CANDIDATE_FRAMES,
+    DiagnosticField.USAGE_ONLY_FRAMES,
+    DiagnosticField.RAW_PARTS,
+    DiagnosticField.RAW_TEXT_PARTS,
+    DiagnosticField.RAW_THOUGHT_PARTS,
+    DiagnosticField.RAW_TOOL_CALLS,
+    DiagnosticField.MALFORMED_TOOL_CALLS,
+    DiagnosticField.PARSED_CHUNKS,
+    DiagnosticField.IGNORED_FRAMES,
+    DiagnosticField.PARSED_TOOL_CALLS,
+    DiagnosticField.OUTPUT_PARTS,
     -> (value as? DiagnosticValue.NumberValue)?.value?.takeIf { it >= 0 }?.let(::JsonPrimitive)
 
     DiagnosticField.VIOLATION_COUNT,
@@ -578,10 +644,13 @@ private fun sanitizePath(value: String): String? {
 private fun isSafeEnum(field: DiagnosticField, value: String): Boolean {
     if (value.length !in 1..MAX_ENUM_LENGTH || !SAFE_ENUM_PATTERN.matches(value)) return false
     return when (field) {
+        DiagnosticField.STREAM_END -> value == "closed" || value == "failed"
+        DiagnosticField.FAILURE_STAGE -> value in SAFE_FAILURE_STAGES
+        DiagnosticField.VOICE_ERROR -> value in SAFE_VOICE_ERRORS
         DiagnosticField.TAG -> value in SAFE_TEXT_LOG_TAGS
         DiagnosticField.STAGE -> value in SAFE_ENUM_STAGES
+        DiagnosticField.RESULT -> value == "empty_output" || value.lowercase() in SAFE_TEXT_LOG_STATES
         DiagnosticField.STATE,
-        DiagnosticField.RESULT,
         DiagnosticField.STATUS,
         -> value.lowercase() in SAFE_TEXT_LOG_STATES
         DiagnosticField.REASON -> value.lowercase() in SAFE_ENUM_REASONS
@@ -757,7 +826,7 @@ internal class DiagnosticLogWriter(
 
 private val EMPTY_TEXT_LOG_FIELD_NAMES = setOf("tag", "message_length")
 private val EXPORTED_GENERATION_STAGES = setOf(
-    "generation_summary", "model_request_prepared", "provider_first_chunk_consumed",
+    "generation_summary", "tool_execution", "voice_materialization", "model_request_prepared", "provider_first_chunk_consumed",
     "provider_text_consumed", "provider_stream_collected", "final_text_event_emitted",
     "tts_first_audio", "asr_final",
 )
@@ -821,6 +890,25 @@ private val SAFE_GOOGLE_ERROR_DOMAINS = setOf(
 private val SAFE_ENUM_PROVIDERS = setOf(
     "google", "gemini_oauth", "claude", "openai_chat_completions", "openai_responses",
 )
+private val SAFE_FINISH_REASONS = setOf(
+    "CONTENT_FILTER", "REFUSAL", "LENGTH", "MAX_OUTPUT_TOKENS", "INSUFFICIENT_SYSTEM_RESOURCE",
+    "MODEL_CONTEXT_WINDOW_EXCEEDED", "PAUSE_TURN", "ERROR",
+    "FINISH_REASON_UNSPECIFIED", "STOP", "MAX_TOKENS", "SAFETY", "RECITATION", "LANGUAGE",
+    "OTHER", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "MALFORMED_FUNCTION_CALL", "IMAGE_SAFETY",
+    "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "IMAGE_OTHER", "NO_IMAGE", "UNEXPECTED_TOOL_CALL",
+    "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE", "UNKNOWN",
+)
+private val SAFE_FAILURE_STAGES = setOf(
+    "wire_json", "wire_envelope", "wire_shape", "wire_parse", "wire_delivery", "transport",
+    "provider_error", "prompt_blocked", "empty_output", "client_processing", "request",
+    "resolution", "argument_parsing", "argument_validation", "execution",
+)
+private val SAFE_VOICE_ERRORS = setOf(
+    "NO_MODEL", "MISSING_API_KEY", "MISSING_VOICE", "MISSING_ENDPOINT", "AUTHENTICATION",
+    "PERMISSION", "BALANCE", "RATE_LIMIT", "TIMEOUT", "NETWORK", "SYSTEM_ENGINE", "INVALID_REQUEST",
+    "MODEL_UNAVAILABLE", "RESOURCE_NOT_FOUND", "EMPTY_AUDIO", "EMPTY_TEXT", "AUDIO_STORAGE",
+    "RESPONSE_PARSING", "REQUEST_TOO_LARGE", "SERVER_ERROR", "TOOL_FAILURE", "UNKNOWN",
+)
 private val SAFE_TEXT_LOG_STAGES = setOf(
     "request_started", "request_completed", "request_failed", "provider_started", "provider_failed",
     "stream_open", "stream_closed", "response_received", "response_parsed", "generation_started",
@@ -835,7 +923,7 @@ private val SAFE_TEXT_LOG_STAGES = setOf(
     "screenshot", "vision",
 )
 private val SAFE_ENUM_STAGES = SAFE_TEXT_LOG_STAGES + setOf(
-    "generation_summary", "sentinel_tool_call", "screenshot", "vision",
+    "generation_summary", "voice_materialization", "sentinel_tool_call", "screenshot", "vision",
     "step_started", "output_transforms_started", "text_before_transforms", "text_after_transforms",
     "text_after_visual_transforms", "visual_transforms_finished", "text_event_emitted",
     "generation_finish_transforms_started", "generation_finish_transforms_finished", "final_text_event_emitted",

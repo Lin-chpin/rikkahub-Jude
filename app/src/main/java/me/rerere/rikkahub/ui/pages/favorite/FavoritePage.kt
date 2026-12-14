@@ -3,6 +3,16 @@ package me.rerere.rikkahub.ui.pages.favorite
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Delete01
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.favorite.NodeFavoriteAdapter
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.ui.components.message.ChatMessage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +70,30 @@ fun FavoritePage(vm: FavoriteVM = koinViewModel()) {
     val favoriteRemovedText = stringResource(R.string.favorite_page_removed)
     val undoText = stringResource(R.string.history_page_undo)
 
+    val archive = remember { mutableStateOf<MessageNode?>(null) }
+    archive.value?.let { node ->
+        AlertDialog(
+            onDismissRequest = { archive.value = null },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ChatMessage(
+                        node = node,
+                        allowActions = false,
+                        showGenerationSpeed = false,
+                        onFork = {}, onRegenerate = {}, onEdit = {},
+                        onShare = {}, onDelete = {},
+                        onUpdate = { archive.value = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { archive.value = null }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
@@ -102,7 +136,15 @@ fun FavoritePage(vm: FavoriteVM = koinViewModel()) {
             items(favorites, key = { it.id }) { item ->
                 SwipeableFavoriteCard(
                     item = item,
-                    onClick = { navigateToChatPage(navController, item.conversationId, nodeId = item.nodeId) },
+                    onClick = {
+                        scope.launch {
+                            val snapshot = withContext(Dispatchers.IO) {
+                                vm.getEntityByRefKey(item.refKey)?.let(NodeFavoriteAdapter::archivedNode)
+                            }
+                            if (snapshot != null) archive.value = snapshot
+                            else navigateToChatPage(navController, item.conversationId, nodeId = item.nodeId)
+                        }
+                    },
                     onDelete = {
                         scope.launch {
                             val entity = vm.getEntityByRefKey(item.refKey) ?: return@launch

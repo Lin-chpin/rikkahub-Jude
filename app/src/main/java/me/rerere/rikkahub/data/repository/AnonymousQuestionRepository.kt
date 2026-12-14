@@ -12,6 +12,8 @@ import kotlin.random.Random
 import kotlin.uuid.Uuid
 
 class AnonymousQuestionRepository(private val dao: AnonymousQuestionDAO) {
+    suspend fun deleteScope(scopeId: String): Int = dao.deleteScope(scopeId)
+
     fun observeQuestions(scopeId: Uuid): Flow<List<AnonymousQuestionEntry>> {
         val key = scopeId.toString()
         return combine(dao.observeQuestions(key), dao.observeReplies(key)) { questions, replies ->

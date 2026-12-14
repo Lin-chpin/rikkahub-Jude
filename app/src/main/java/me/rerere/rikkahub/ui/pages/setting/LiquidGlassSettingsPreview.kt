@@ -28,7 +28,7 @@ import me.rerere.rikkahub.ui.theme.*
 internal fun LiquidGlassBubbleSettingsPreview(settings: Settings, opacity: Float, blur: Float) {
     LiquidGlassPreviewScene(settings, opacity, blur) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (settings.displaySetting.imessageChatStyle) {
+            if (settings.getCurrentAssistant().imessageChatStyle) {
                 ImessageBubble(isUser = false) {
                     Text(stringResource(R.string.liquid_glass_preview_assistant))
                 }
