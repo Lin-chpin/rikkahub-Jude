@@ -167,16 +167,20 @@ internal fun resolveEffectiveLorebookIds(
     }.mapTo(linkedSetOf()) { it.id }
 }
 
-private const val AT_DEPTH_DEFAULT_STEP = 10
+private const val AT_DEPTH_DEFAULT_STEP = 4
+
+// 首个阶梯尚未填满时，向下取整会把所有深度都锚定在历史开头。
+private fun initialBucketEnd(count: Int, step: Int): Int =
+    if (count < step) count else count / step * step
 
 internal fun atDepthBucketEnd(count: Int, limit: Int?): Int {
-    if (limit == null) return count / AT_DEPTH_DEFAULT_STEP * AT_DEPTH_DEFAULT_STEP
+    if (limit == null) return initialBucketEnd(count, AT_DEPTH_DEFAULT_STEP)
     // 首次填满可达到 limit，后续跳窗从 target 开始。避免首次满窗时单独推进一次。
     val target = (limit * 0.5f).roundToInt().coerceIn(1, limit)
     val stride = (limit - target).coerceAtLeast(1)
     val chunks = if (stride <= 16) 1 else (stride + 11) / 12
     val step = (stride + chunks - 1) / chunks
-    if (count < target) return count / step * step
+    if (count < target) return initialBucketEnd(count, step)
     // 工具链对齐可能额外保留一些历史，不让其触发下一窗口的锚点。
     val offset = (count - target).coerceAtMost(stride - 1)
     return target + offset / step * step

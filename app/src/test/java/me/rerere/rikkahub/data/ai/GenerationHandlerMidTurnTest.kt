@@ -52,6 +52,8 @@ class GenerationHandlerMidTurnTest {
                 providerOverride = ProviderSetting.OpenAI(), maxSteps = 3,
                 tools = listOf(Tool("search", "test search", execute = { executions++; output })),
                 conversationContextSummary = "old summary",
+                voiceCallSummaryPrompt = "archived call",
+                runtimeStateSystemPrompt = "other runtime state",
                 onAfterToolsStep = { step, messages, tools ->
                     hooks++
                     assertEquals(0, step)
@@ -64,7 +66,10 @@ class GenerationHandlerMidTurnTest {
             assertEquals(2, provider.requests.size)
             assertEquals(1, executions)
             assertEquals(1, hooks)
+            assertTrue(provider.requests.first().any { it.toText().contains("archived call") })
             val next = provider.requests[1]
+            assertFalse(next.any { it.toText().contains("archived call") })
+            assertTrue(next.any { it.toText().contains("other runtime state") })
             assertTrue(next.first().toText().contains("new compressed summary"))
             assertFalse(next.any { it.toText().contains("old summary") || it.toText() == "old question" })
             assertEquals(user, next.first { it.role == MessageRole.USER })

@@ -5,17 +5,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
+import me.rerere.ai.ui.ChatVoiceReplySegment
 import me.rerere.ai.ui.ChatVoiceReplySegmentType
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.voice.stripVoiceCallAudioTagsForDisplay
 import me.rerere.rikkahub.data.voice.withoutFlexibleVoiceCallAudioTags
 import java.util.Locale
+
+internal fun ChatVoiceReplySegment.transcriptForDisplay(hideAudioTags: Boolean): String =
+    if (hideAudioTags && type == ChatVoiceReplySegmentType.VOICE) text.stripVoiceCallAudioTagsForDisplay() else text
 
 @Composable
 internal fun ChatVoiceReplyContent(
     message: UIMessage,
     reply: UIMessageAnnotation.ChatVoiceReply,
+    hideAudioTags: Boolean,
     assistant: Assistant?,
     loading: Boolean,
     onTtsSpeak: ((String) -> Unit)?,
@@ -31,7 +37,7 @@ internal fun ChatVoiceReplyContent(
             when (segment.type) {
                 ChatVoiceReplySegmentType.TEXT -> {
                     ChatVoiceReplyTextSegment(
-                        text = segment.text,
+                        text = segment.transcriptForDisplay(hideAudioTags),
                         assistant = assistant,
                         loading = loading,
                         onTtsSpeak = onTtsSpeak,
@@ -41,6 +47,7 @@ internal fun ChatVoiceReplyContent(
 
                 ChatVoiceReplySegmentType.VOICE -> ChatVoiceMessageBubble(
                     imessageStyle = imessageStyle,
+                    hideAudioTags = hideAudioTags,
                     segment = segment,
                     hasTail = index == reply.segments.lastIndex,
                     onTranslate = onTranslateSegment?.let { callback ->

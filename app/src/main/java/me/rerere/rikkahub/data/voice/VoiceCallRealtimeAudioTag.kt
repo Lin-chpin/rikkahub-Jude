@@ -12,3 +12,22 @@ internal fun String.withoutFlexibleVoiceCallAudioTags(): String =
 
 internal fun String.flexibleVoiceCallAudioTags(): List<String> =
     voiceCallRealtimeAudioTagRegex.findAll(this).map { it.value }.toList()
+
+private val miniMaxDisplayTag by lazy {
+    val tags = VoiceCallAudioTag.entries.joinToString("|") {
+        Regex.escape(VoiceCallAudioTagFormat.MINIMAX_SPEECH_2_8.render(it.word))
+    }
+    Regex("""(?:$tags)(?:[ \t]*[，,])?""", RegexOption.IGNORE_CASE)
+}
+private val displaySpaces = Regex("""[ \t]{2,}""")
+
+/** Apply only to voice transcripts after audio alignment. Brackets in ordinary chat are literal. */
+internal fun String.stripVoiceCallAudioTagsForDisplay(streaming: Boolean = false): String {
+    val complete = if (streaming) withoutIncompleteVoiceCallAudioTag() else this
+    return complete.withoutFlexibleVoiceCallAudioTags()
+        .replace(miniMaxDisplayTag, "")
+        .lineSequence()
+        .map { it.trim().replace(displaySpaces, " ") }
+        .filter { it.isNotEmpty() }
+        .joinToString("\n")
+}

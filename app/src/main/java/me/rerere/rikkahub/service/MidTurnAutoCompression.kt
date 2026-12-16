@@ -16,6 +16,7 @@ import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.messagesForGeneration
 import me.rerere.rikkahub.data.voice.withoutVoiceCallAudioTagsForNormalContext
+import me.rerere.rikkahub.data.voice.voiceCallSummaryPrompt
 import kotlin.uuid.Uuid
 
 /** One generation job owns this coordinator; compression never starts a replacement job. */
@@ -83,7 +84,10 @@ internal class MidTurnAutoCompression(
                 // duplicate earlier tool steps, which already belong to the unchanged continuation tail.
                 val prefix = updated.messagesForGeneration(null).filter { it.id in prefixIds }
                     .map(UIMessage::withoutVoiceCallAudioTagsForNormalContext)
-                MidTurnCompressionRefresh(contextMessagesForGeneration(assistant, prefix), updated.compressedSummary, version)
+                MidTurnCompressionRefresh(
+                    contextMessagesForGeneration(assistant, prefix), updated.compressedSummary, version,
+                    updated.voiceCallSummaryPrompt(),
+                )
             }
         } catch (failure: Throwable) {
             if (failure is CancellationException) throw failure

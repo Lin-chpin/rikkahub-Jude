@@ -1,62 +1,100 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.prompts.VOICE_CALL_SUMMARY_FORMAT
 import me.rerere.rikkahub.data.datastore.Settings
-
-private const val VOICE_CALL_SUMMARY_TARGET_TOKENS = 500
-
-private const val VOICE_CALL_SUMMARY_INSTRUCTIONS = """
-仅总结这一通已结束的语音通话。按时间顺序概括事情经过，保留重要事实、决定、截图识别到的内容、结论和未解决的问题。目标约 300 至 500 个中文字符，短通话可以更短。只输出一个自然段，不要标题或列表，不要添加对话里没有的事实。
-"""
-
-private const val VOICE_CALL_SUMMARY_MERGE_INSTRUCTIONS = """
-以下是同一通语音通话按时间顺序生成的片段摘要。请合并为一个连贯的自然段，保留重要事实、决定、截图识别到的内容、结论和未解决的问题，删除重复信息。目标约 300 至 500 个中文字符，短通话可以更短。只输出一个自然段，不要标题或列表，不要添加对话里没有的事实。
-"""
+import kotlin.time.Clock
 
 internal suspend fun ProviderManager.generateVoiceCallSummary(
     settings: Settings,
     messages: List<UIMessage>,
+    speakers: CompressionSpeakers,
+    known: CompressionKnownContextData,
+    chatModel: Model?,
 ): String {
-    val textGenerator = CompressionTextGenerator(this, settings)
+    val generator = CompressionTextGenerator(this, settings, speakers, chatModel)
+    return compressVoiceCall(messages, speakers, known, generator::generatePrompt)
+}
 
-    suspend fun generate(content: String, merge: Boolean): String {
-        return textGenerator.generate(
-            content = content,
-            targetTokens = VOICE_CALL_SUMMARY_TARGET_TOKENS,
-            additionalContext = if (merge) {
-                VOICE_CALL_SUMMARY_MERGE_INSTRUCTIONS.trimIndent()
-            } else {
-                VOICE_CALL_SUMMARY_INSTRUCTIONS.trimIndent()
-            },
-        )
-            ?: throw IllegalStateException("Failed to generate voice-call summary")
+internal suspend fun compressVoiceCall(
+    messages: List<UIMessage>,
+    speakers: CompressionSpeakers,
+    known: CompressionKnownContextData,
+    generate: suspend (String) -> String?,
+): String {
+    val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+    val transcript = renderConversationCompressionMessages(messages, today, speakers, ::VoiceTranscriptEntry)
+    check(transcript.isNotEmpty()) { "通话记录没有可压缩的对话内容" }
+
+    fun prompt(content: String, instructions: String) =
+        renderVoiceCallCompressionPrompt(speakers, content, known.promptSection, instructions)
+
+    suspend fun summarize(content: String, task: String): String {
+        val result = generate(prompt(content, "$task\n$VOICE_CALL_SUMMARY_FORMAT"))
+        return checkNotNull(result?.takeIf { it.isNotBlank() }) { "未生成通话摘要" }
+            .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
     }
 
-    var summaries = splitMessagesForCompression(
-        messages = messages.map { it.forConversationCompression(isVoiceCallTranscript = true) },
-        targetTokens = VOICE_CALL_SUMMARY_TARGET_TOKENS,
-    ).map { chunk ->
-        generate(chunk.joinToString("\n\n") { it.summaryAsText() }, merge = false)
-    }.filter { it.isNotBlank() }
-
-    if (summaries.isEmpty()) throw IllegalStateException("Failed to generate voice-call summary")
-    while (summaries.size > 1) {
-        val mergedSummaries = splitTextsForCompression(summaries, VOICE_CALL_SUMMARY_TARGET_TOKENS)
-            .map { group ->
-                if (group.size == 1) group.single()
-                else generate(group.joinToString("\n\n"), merge = true)
-            }
-            .filter { it.isNotBlank() }
-        if (mergedSummaries.isEmpty() || mergedSummaries.size >= summaries.size) {
-            throw IllegalStateException("Failed to merge voice-call summary")
+    val draft = try {
+        summarize(transcript.renderTranscript(), "总结整通通话。")
+    } catch (error: Exception) {
+        if (!error.isCompressionContextLimit()) throw error
+        val semaphore = Semaphore(2)
+        fun factPrompt(request: CompressionRequest) = prompt(request.content, request.requiredInstructions)
+        val instructions = "保留本通话片段的说话人、日期和截图识别结果，以便全局合并。"
+        fun blocks(entries: List<VoiceTranscriptEntry>, budget: Int) = entries.splitForFacts(budget) {
+            estimateCompressionTokens(factPrompt(factExtractionRequest(it, budget, instructions)))
         }
-        summaries = mergedSummaries
+        val notes = extractFactBlocks(
+            blocks = blocks(transcript, COMPRESSION_FACT_INPUT_TOKENS),
+            additionalInstructions = instructions,
+            request = { request -> semaphore.withPermit { generate(factPrompt(request))?.takeIf { it.isNotBlank() } } },
+            render = { it.renderTranscript() },
+            split = ::blocks,
+        )
+        summarize(notes.joinToString("\n\n"), "按时间顺序合并同一通话的全部事实笔记，串联因果，消解重复和前后更正。")
     }
 
-    return summaries.single()
-        .lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotBlank() }
-        .joinToString(" ")
+    val hits = detectSummaryMemoryOverlaps(draft, known.dedupeTargets)
+    if (hits.isEmpty()) return draft
+    val cleaned = summarize(draft, "修订通话摘要初稿。\n" + compressionAuditInstructions(hits))
+    check(detectSummaryMemoryOverlaps(cleaned, known.dedupeTargets).isEmpty()) {
+        "通话摘要仍与记忆重合，未保存"
+    }
+    return cleaned
+}
+
+private data class VoiceTranscriptEntry(val header: String, val body: String)
+
+private fun List<VoiceTranscriptEntry>.renderTranscript() = joinToString("\n\n") { it.header + it.body }
+
+private fun List<VoiceTranscriptEntry>.splitForFacts(
+    budget: Int,
+    estimate: (String) -> Int,
+): List<List<VoiceTranscriptEntry>> = buildList {
+    if (estimate(this@splitForFacts.renderTranscript()) <= budget) {
+        add(this@splitForFacts)
+        return@buildList
+    }
+    var current = mutableListOf<VoiceTranscriptEntry>()
+    for (entry in this@splitForFacts) {
+        val parts = if (estimate(entry.header + entry.body) <= budget) listOf(entry.body) else {
+            splitCompressionInput(entry.body, budget) { estimate(entry.header + it) }
+        }
+        for (body in parts) {
+            val piece = entry.copy(body = body)
+            if (current.isNotEmpty() && estimate((current + piece).renderTranscript()) > budget) {
+                add(current)
+                current = mutableListOf()
+            }
+            current.add(piece)
+        }
+    }
+    if (current.isNotEmpty()) add(current)
 }

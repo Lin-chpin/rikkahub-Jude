@@ -20,7 +20,14 @@ internal fun renderConversationCompressionMessages(
     messages: List<UIMessage>,
     today: LocalDate,
     speakers: CompressionSpeakers? = null,
-): List<String> = buildList {
+): List<String> = renderConversationCompressionMessages(messages, today, speakers) { header, body -> header + body }
+
+internal fun <T> renderConversationCompressionMessages(
+    messages: List<UIMessage>,
+    today: LocalDate,
+    speakers: CompressionSpeakers?,
+    render: (String, String) -> T,
+): List<T> = buildList {
     val systemReceipts = mutableSetOf<String>()
     for (message in messages) {
         val body = message.parts.mapNotNull(::compressionPartText).filter { it.isNotBlank() }.joinToString("\n")
@@ -39,7 +46,7 @@ internal fun renderConversationCompressionMessages(
             MessageRole.ASSISTANT -> speakers?.assistantName
             else -> null
         } ?: message.role.name
-        add("[$label $date]\n[$speaker]: $body")
+        add(render("[$label $date]\n[$speaker]: ", body))
     }
 }
 
@@ -57,5 +64,9 @@ private fun compressionPartText(part: UIMessagePart): String? = when (part) {
     else -> null
 }
 
-private fun toolExcerpt(name: String, output: String): String =
-    "[Tool: ${name.take(40)} -> ${output.take(800).replace(Regex("\\s+"), " ").take(140)}]"
+private val memoryToolNames = setOf("emergent_memory", "memory_tool", "create_memory", "edit_memory", "delete_memory")
+
+private fun toolExcerpt(name: String, output: String): String? {
+    if (name in memoryToolNames) return null
+    return "[Tool: ${name.take(40)} -> ${output.take(800).replace(Regex("\\s+"), " ").take(140)}]"
+}

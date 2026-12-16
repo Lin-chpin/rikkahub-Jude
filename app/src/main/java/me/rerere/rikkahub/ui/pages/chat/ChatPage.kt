@@ -505,8 +505,10 @@ private fun ChatPageContent(
                         onToggleThinkingAndToolCards = {
                             vm.toggleAssistantChatThinkingAndToolCards(assistant.id)
                         },
+                        cleaningCompressedSummary = vm.cleaningCompressedSummary,
+                        onCleanCompressedSummary = vm::cleanCompressedSummary,
                         onCompressedSummaryChange = { newSummary ->
-                            vm.updateConversation { current ->
+                            if (!vm.cleaningCompressedSummary) vm.updateConversation { current ->
                                 if (newSummary.isNullOrBlank() && current.activeCompressedMessageNodeIds.isNotEmpty()) {
                                     current
                                 } else {
@@ -864,6 +866,8 @@ private fun TopBar(
     onToggleCompressedMessages: () -> Unit,
     onToggleThinkingAndToolCards: () -> Unit,
     onCompressedSummaryChange: (String?) -> Unit,
+    cleaningCompressedSummary: Boolean,
+    onCleanCompressedSummary: ((Result<String>) -> Unit) -> Unit,
     onSummaryEditorVisibilityChange: (Boolean) -> Unit,
     onOpenVoiceCall: () -> Unit,
     showMoments: Boolean,
@@ -951,13 +955,17 @@ private fun TopBar(
                     }
                 }
             add {
-                ConversationSummaryButton(
-                    summary = summary,
-                    autoCompressEnabled = autoCompressConfig?.enabled == true,
-                    onSummaryChange = onCompressedSummaryChange,
-                    onEditorVisibilityChange = onSummaryEditorVisibilityChange,
-                    allowClear = conversation.activeCompressedMessageNodeIds.isEmpty(),
-                )
+                key(conversation.id) {
+                    ConversationSummaryButton(
+                        summary = summary,
+                        autoCompressEnabled = autoCompressConfig?.enabled == true,
+                        onSummaryChange = onCompressedSummaryChange,
+                        onEditorVisibilityChange = onSummaryEditorVisibilityChange,
+                        allowClear = conversation.activeCompressedMessageNodeIds.isEmpty(),
+                        cleaning = cleaningCompressedSummary,
+                        onCleanSummary = onCleanCompressedSummary,
+                    )
+                }
             }
         }
 

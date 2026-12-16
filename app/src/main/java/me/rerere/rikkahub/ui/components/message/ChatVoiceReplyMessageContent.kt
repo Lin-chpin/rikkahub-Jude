@@ -55,6 +55,7 @@ internal fun ChatVoiceReplyMessageContent(
         ChatVoiceReplyContent(
             message = message,
             reply = reply,
+            hideAudioTags = hideThinkingAndToolCardsInChat,
             assistant = assistant,
             loading = loading,
             onTtsSpeak = onTtsSpeak,

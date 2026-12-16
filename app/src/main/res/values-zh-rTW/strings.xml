@@ -312,6 +312,9 @@
   <string name="chat_page_conversation_system_prompt_clear">清除</string>
   <string name="chat_page_conversation_system_prompt_hint">覆蓋此對話的助理系統提示</string>
   <string name="chat_page_conversation_system_prompt_save">儲存</string>
+  <string name="chat_summary_clean">去重重壓</string>
+  <string name="chat_summary_cleaned">摘要去重重壓完成</string>
+  <string name="chat_summary_clean_failed">摘要去重重壓失敗</string>
   <string name="chat_page_delete">刪除</string>
   <string name="chat_page_dismiss_error">關閉錯誤</string>
   <string name="chat_page_edit_nickname">編輯暱稱</string>

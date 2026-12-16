@@ -9,27 +9,57 @@ import org.junit.Test
 
 class CompressionKnownContextTest {
     @Test
-    fun `independent persona excludes foreign books and triggered memories from already known context`() {
+    fun `independent persona includes its entire triggerable bank but excludes foreign and disabled memories`() {
         val assistant = Assistant(allowConversationSystemPrompt = true)
         val conversation = Conversation(assistantId = assistant.id, messageNodes = emptyList(), customSystemPrompt = "independent persona")
         val resident = PromptInjection.RegexInjection(content = "own resident setting", constantActive = true)
-        val keyword = PromptInjection.RegexInjection(content = "own event must be summarized", keywords = listOf("topic"))
-        val own = Lorebook(entries = listOf(resident, keyword), emergentMemoryOwnerKey = emergentMemoryConversationOwnerKey(conversation.id))
+        val keyword = PromptInjection.RegexInjection(name = "outing", content = "own event", keywords = listOf("sea", "park"),
+            modelConditionRegex = "CHAT-MODEL", modelConditionIgnoreCase = true)
+        val own = Lorebook(entries = listOf(
+            resident, keyword,
+            keyword.copy(enabled = false, content = "disabled memory"),
+            keyword.copy(modelConditionRegex = "other-model", content = "model mismatch"),
+            keyword.copy(keywords = listOf(" "), content = "blank trigger"),
+            keyword.copy(useRegex = true, keywords = listOf("["), content = "invalid regex"),
+        ), emergentMemoryOwnerKey = emergentMemoryConversationOwnerKey(conversation.id))
         val inherited = Lorebook(entries = listOf(resident.copy(content = "assistant setting must be absent")),
             emergentMemoryOwnerKey = emergentMemoryAssistantOwnerKey(assistant.id))
         val foreign = Lorebook(entries = listOf(resident.copy(content = "foreign setting must be absent")),
             emergentMemoryOwnerKey = emergentMemoryConversationOwnerKey(kotlin.uuid.Uuid.random()))
         val settings = Settings.dummy().copy(lorebooks = listOf(own, inherited, foreign))
         val selected = assistant.copy(lorebookIds = setOf(own.id, inherited.id, foreign.id))
-        val result = compressionKnownContext(settings, selected, conversation, emptyList(), emptyList(), null)
-        assertTrue("own resident setting" in result)
-        assertFalse("own event must be summarized" in result)
-        assertFalse("assistant setting must be absent" in result)
-        assertFalse("foreign setting must be absent" in result)
+        val result = compressionKnownContext(settings, selected, conversation, emptyList(), emptyList(), "chat-model")
+        assertTrue("own resident setting" in result.promptSection)
+        assertTrue("Emergent memory bank:" in result.promptSection)
+        assertTrue("[outing] (keywords: sea, park): own event" in result.promptSection)
+        assertEquals(listOf(resident.content, keyword.content), result.dedupeTargets.map { it.body })
+        assertEquals(MemoryDedupeTarget(true, "outing", keyword.keywords, keyword.content), result.dedupeTargets.last())
+        listOf("assistant setting must be absent", "foreign setting must be absent", "disabled memory",
+            "model mismatch", "blank trigger", "invalid regex").forEach { assertFalse(it, it in result.promptSection) }
 
         val deselected = compressionKnownContext(settings, selected.copy(allowConversationPromptInjection = true),
-            conversation.copy(lorebookIds = emptySet()), emptyList(), emptyList(), null)
-        assertFalse("own resident setting" in deselected)
+            conversation.copy(lorebookIds = emptySet()), emptyList(), emptyList(), "chat-model")
+        assertFalse("own resident setting" in deselected.promptSection)
+        assertTrue(deselected.dedupeTargets.isEmpty())
+    }
+
+    @Test
+    fun `assistant bank is available independently of long term memory and ordinary keyword lore`() {
+        val assistant = Assistant(enableMemory = false)
+        val entry = PromptInjection.RegexInjection(name = "约定", content = "周五一起散步", keywords = listOf("周五"))
+        val own = Lorebook(entries = listOf(entry), emergentMemoryOwnerKey = emergentMemoryAssistantOwnerKey(assistant.id))
+        val disabled = Lorebook(enabled = false, entries = listOf(entry.copy(content = "disabled book")),
+            emergentMemoryOwnerKey = own.emergentMemoryOwnerKey)
+        val ordinary = Lorebook(entries = listOf(entry.copy(content = "ordinary keyword entry")))
+        val books = listOf(own, disabled, ordinary)
+        val result = compressionKnownContext(
+            Settings.dummy().copy(lorebooks = books), assistant.copy(lorebookIds = books.map { it.id }.toSet()),
+            Conversation(assistantId = assistant.id, messageNodes = emptyList()),
+            listOf(AssistantMemory(1, "hidden long-term")), emptyList(), null,
+        )
+        assertEquals(listOf(MemoryDedupeTarget(true, "约定", entry.keywords, entry.content)), result.dedupeTargets)
+        assertTrue(entry.content in result.promptSection)
+        listOf("disabled book", "ordinary keyword entry", "hidden long-term").forEach { assertFalse(it in result.promptSection) }
     }
 
     @Test
@@ -49,8 +79,10 @@ class CompressionKnownContextTest {
             listOf(AssistantMemory(1, "long-term fact")),
             listOf(SkillMetadata("drawing", "draw pictures", skillDir = File("unused"))), "chat-model")
         listOf("<already_known_do_not_repeat>", "conversation persona", "resident mode", "resident lore",
-            "long-term fact", "drawing", "draw pictures", "never reproduce lorebook source text").forEach { assertTrue(it, it in result) }
-        listOf("assistant persona", "keyword lore secret", "wrong model").forEach { assertFalse(it, it in result) }
+            "Long-term memories:", "long-term fact", "drawing", "draw pictures", "never reproduce lorebook source text",
+            "已存入浮现记忆库", "one sentence").forEach { assertTrue(it, it in result.promptSection) }
+        listOf("assistant persona", "keyword lore secret", "wrong model").forEach { assertFalse(it, it in result.promptSection) }
+        assertEquals(listOf(MemoryDedupeTarget(false, "long-term fact", emptyList(), "long-term fact")), result.dedupeTargets)
         assertNull(conversation.compressedSummary)
     }
 
@@ -61,8 +93,9 @@ class CompressionKnownContextTest {
             Conversation(assistantId = assistant.id, messageNodes = emptyList()),
             listOf(AssistantMemory(1, "private memory")),
             listOf(SkillMetadata("disabled", "private skill", skillDir = File("unused"))), null)
-        assertTrue("persona" in result)
-        assertFalse("private memory" in result)
-        assertFalse("private skill" in result)
+        assertTrue("persona" in result.promptSection)
+        assertFalse("private memory" in result.promptSection)
+        assertFalse("private skill" in result.promptSection)
+        assertTrue(result.dedupeTargets.isEmpty())
     }
 }

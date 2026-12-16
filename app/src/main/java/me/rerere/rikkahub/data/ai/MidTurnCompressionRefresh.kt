@@ -6,4 +6,5 @@ data class MidTurnCompressionRefresh(
     val stablePrefix: List<UIMessage>,
     val conversationContextSummary: String?,
     val conversationUsageContextVersion: String?,
+    val voiceCallSummaryPrompt: String? = null,
 )

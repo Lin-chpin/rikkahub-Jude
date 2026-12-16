@@ -8,6 +8,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.prompts.COMPRESS_FACT_QUALITY_RULES
 import me.rerere.rikkahub.data.ai.prompts.COMPRESS_SPEAKER_RULES
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_COMPRESS_PROMPT
+import me.rerere.rikkahub.data.ai.prompts.VOICE_CALL_COMPRESS_PROMPT
 import me.rerere.rikkahub.data.datastore.CompressOpenAIConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -52,6 +53,10 @@ internal class CompressionTextGenerator(
             requiredInstructions = requiredInstructions,
             speakers = speakers,
         )
+        return generatePrompt(prompt)
+    }
+
+    suspend fun generatePrompt(prompt: String): String? {
         return providerHandler.generateText(
             providerSetting = compressionProvider,
             messages = listOf(UIMessage.user(prompt)),
@@ -60,6 +65,21 @@ internal class CompressionTextGenerator(
             ?.takeIf { it.isNotBlank() }
     }
 }
+
+private fun CompressionSpeakers.rules() = COMPRESS_SPEAKER_RULES.applyPlaceholders(
+    "user_name" to userName, "assistant_name" to assistantName,
+)
+
+internal fun renderVoiceCallCompressionPrompt(
+    speakers: CompressionSpeakers,
+    content: String,
+    knownContext: String,
+    instructions: String,
+): String = VOICE_CALL_COMPRESS_PROMPT.applyPlaceholders(
+    "speaker_rules" to speakers.rules(),
+    "fact_quality_rules" to COMPRESS_FACT_QUALITY_RULES,
+    "content" to content,
+) + "\n\n$knownContext\n\n$instructions"
 
 internal fun renderCompressionPrompt(
     // Keep existing callers compatible while ignoring templates restored from old backups.
@@ -71,14 +91,11 @@ internal fun renderCompressionPrompt(
     requiredInstructions: String = "",
     speakers: CompressionSpeakers? = null,
 ): String {
-    val speakerRules = speakers?.let {
-        COMPRESS_SPEAKER_RULES.applyPlaceholders("user_name" to it.userName, "assistant_name" to it.assistantName)
-    }.orEmpty()
     val rendered = DEFAULT_COMPRESS_PROMPT.applyPlaceholders(
         "content" to content,
         "additional_context" to additionalContext,
         "locale" to locale,
-        "speaker_rules" to speakerRules,
+        "speaker_rules" to speakers?.rules().orEmpty(),
         "fact_quality_rules" to COMPRESS_FACT_QUALITY_RULES,
     )
     return buildString {

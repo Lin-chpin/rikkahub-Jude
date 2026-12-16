@@ -328,6 +328,9 @@
   <string name="chat_page_conversation_system_prompt_clear">清除</string>
   <string name="chat_page_conversation_system_prompt_hint">覆盖此对话的助手系统提示</string>
   <string name="chat_page_conversation_system_prompt_save">保存</string>
+  <string name="chat_summary_clean">去重重压</string>
+  <string name="chat_summary_cleaned">摘要去重重压完成</string>
+  <string name="chat_summary_clean_failed">摘要去重重压失败</string>
   <string name="chat_page_delete">删除</string>
   <string name="chat_page_dismiss_error">关闭错误</string>
   <string name="chat_page_edit_nickname">编辑昵称</string>

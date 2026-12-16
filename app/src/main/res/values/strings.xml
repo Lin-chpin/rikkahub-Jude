@@ -366,6 +366,9 @@
   <string name="chat_page_conversation_system_prompt_clear">Clear</string>
   <string name="chat_page_conversation_system_prompt_hint">Override the assistant\'s system prompt for this conversation</string>
   <string name="chat_page_conversation_system_prompt_save">Save</string>
+  <string name="chat_summary_clean">Deduplicate</string>
+  <string name="chat_summary_cleaned">Summary updated</string>
+  <string name="chat_summary_clean_failed">Could not deduplicate the summary</string>
   <string name="chat_page_delete">Delete</string>
   <string name="chat_page_dismiss_error">Dismiss error</string>
   <string name="chat_page_edit_nickname">Edit Nickname</string>

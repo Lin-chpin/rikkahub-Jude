@@ -132,6 +132,7 @@ import me.rerere.rikkahub.data.voice.voiceCallAudioTagFormatOrNull
 import me.rerere.rikkahub.data.voice.voiceCallDisplayTextOrPlainText
 import me.rerere.rikkahub.data.voice.withoutVoiceCallRealtimeEmotionMarker
 import me.rerere.rikkahub.data.voice.sanitizeVoiceCallTextForTranslation
+import me.rerere.rikkahub.data.voice.stripVoiceCallAudioTagsForDisplay
 import me.rerere.rikkahub.service.ChatRequestMode
 import me.rerere.rikkahub.service.VoiceCallSessionRegistry
 import me.rerere.rikkahub.service.VoiceCallFloatingBallActions
@@ -1387,6 +1388,8 @@ fun VoiceCallOverlay(
                                 VoiceCallMessageBubble(
                                     imessageStyle = imessageStyle,
                                     role = message.role,
+                                    hideAudioTags = callAssistant.hideChatThinkingAndToolCards,
+                                    streaming = displayItems.getOrNull(index + 1) is VoiceCallDisplayItem.Loading,
                                     item = item,
                                     hasTail = index == tailIndex,
                                     translation = translation,
@@ -1701,6 +1704,8 @@ private fun VoiceCallMessageBubble(
     imessageStyle: Boolean,
     role: MessageRole,
     item: VoiceCallDisplayItem,
+    hideAudioTags: Boolean = false,
+    streaming: Boolean = false,
     hasTail: Boolean = true,
     translation: String? = null,
     onTranslate: ((Locale) -> Unit)? = null,
@@ -1793,18 +1798,23 @@ private fun VoiceCallMessageBubble(
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = buildAnnotatedString {
-                                        if (showVoiceCallAudioTagAnnotations) {
-                                            appendVoiceCallAudioTagAwareText(item.text, colorScheme)
-                                        } else {
-                                            append(item.text)
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = secondaryColor,
-                                )
+                                val displayText = remember(item.text, hideAudioTags, streaming) {
+                                    if (hideAudioTags) item.text.stripVoiceCallAudioTagsForDisplay(streaming) else item.text
+                                }
+                                if (displayText.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = buildAnnotatedString {
+                                            if (!hideAudioTags && showVoiceCallAudioTagAnnotations) {
+                                                appendVoiceCallAudioTagAwareText(displayText, colorScheme)
+                                            } else {
+                                                append(displayText)
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = secondaryColor,
+                                    )
+                                }
                             }
                         }
 

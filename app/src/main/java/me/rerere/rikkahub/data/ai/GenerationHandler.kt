@@ -234,6 +234,7 @@ class GenerationHandler(
         onVoiceToolStep: ((GenerationResponseDiagnostics) -> Unit)? = null,
         quoteConversation: Conversation? = null,
         onPendingQuote: (List<UIMessage>?) -> Unit = {},
+        voiceCallSummaryPrompt: String? = null,
         onAfterToolsStep: (suspend (Int, List<UIMessage>, List<UIMessagePart.Tool>) -> MidTurnCompressionRefresh?)? = null,
     ): Flow<GenerationChunk> = maintenance.track(flow<GenerationChunk> {
         val provider = providerOverride ?: model.findProvider(settings.providers)
@@ -245,6 +246,7 @@ class GenerationHandler(
         val resumesPendingTools = initialMessages.lastOrNull()?.getTools()?.any { it.canResumeExecution } == true
         val continuationBoundary = initialMessages.size - if (resumesPendingTools) 1 else 0
         var stablePrefix = contextMessagesForGeneration(assistant, initialMessages.take(continuationBoundary))
+        var activeCallSummary = voiceCallSummaryPrompt
         var activeContextSummary = conversationContextSummary
         var activeUsageContextVersion = conversationUsageContextVersion
         val initialContextMessages = generationStepContextMessages(stablePrefix, continuationBoundary, initialMessages)
@@ -405,7 +407,8 @@ class GenerationHandler(
                         } else {
                             null
                         },
-                        runtimeStateSystemPrompt = runtimeStateSystemPrompt,
+                        runtimeStateSystemPrompt = listOfNotNull(activeCallSummary, runtimeStateSystemPrompt)
+                            .joinToString("\n\n").takeIf { it.isNotBlank() },
                         runtimeUserContextPrompt = runtimeUserContextPrompt,
                         requestMessageParts = requestMessageParts.onlyWhile(requestMessagePartsEnabled),
                         maxTokensOverride = maxTokensOverride,
@@ -681,6 +684,7 @@ class GenerationHandler(
             if (!waitingForTools && stepIndex + 1 < stepLimit.requestCount) {
                 onAfterToolsStep?.invoke(stepIndex, messages, executedTools)?.let { refreshed ->
                     stablePrefix = refreshed.stablePrefix
+                    activeCallSummary = refreshed.voiceCallSummaryPrompt
                     activeContextSummary = refreshed.conversationContextSummary
                     activeUsageContextVersion = refreshed.conversationUsageContextVersion
                 }

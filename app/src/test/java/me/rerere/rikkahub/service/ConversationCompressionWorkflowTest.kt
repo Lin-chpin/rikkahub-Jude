@@ -5,14 +5,155 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.HttpException
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Collections
+import kotlin.uuid.Uuid
 
 class ConversationCompressionWorkflowTest {
+    @Test
+    fun cleanSummaryRejectsConcurrentReplacementButPreservesAppendedHistory() {
+        val nodes = listOf(MessageNode.of(UIMessage.user("old")), MessageNode.of(UIMessage.user("current")))
+        val base = Conversation(assistantId = Uuid.random(), messageNodes = nodes,
+            compressedSummary = "before", compressedMessageNodeIds = setOf(nodes.first().id))
+        val latest = base.copy(messageNodes = nodes + MessageNode.of(UIMessage.user("new")))
+        val saved = requireNotNull(latest.withCleanedSummary(base, "clean"))
+        assertSame(latest.messageNodes, saved.messageNodes)
+        assertEquals(latest.copy(compressedSummary = "clean"), saved)
+        assertNull(saved.withCleanedSummary(base, "late"))
+        assertNull(latest.copy(compressedMessageNodeIds = emptySet()).withCleanedSummary(base, "late"))
+        assertNull(latest.copy(id = Uuid.random()).withCleanedSummary(base, "late"))
+        assertNull(latest.withCleanedSummary(base, " "))
+    }
+
+    @Test
+    fun failedSummarySaveRollsBackOnlyItsOwnEditAcrossStreamingUpdates() {
+        val previous = Conversation(assistantId = Uuid.random(), messageNodes = emptyList(), compressedSummary = "old")
+        val attempt = previous.copy(compressedSummary = "cleaned")
+        val streaming = attempt.copy(messageNodes = listOf(MessageNode.of(UIMessage.assistant("new reply"))))
+        assertEquals(streaming.copy(compressedSummary = "old"), streaming.rollbackSummarySave(attempt, previous))
+        val edited = streaming.copy(compressedSummary = "newer")
+        assertSame(edited, edited.rollbackSummarySave(attempt, previous))
+        val shifted = streaming.copy(compressedMessageNodeIds = setOf(streaming.messageNodes.first().id))
+        assertSame(shifted, shifted.rollbackSummarySave(attempt, previous))
+    }
+
+    private val event = MemoryDedupeTarget(true, "春招安排", listOf("面试", "复盘", " 面试 ", ""), "周三下午去科技园参加面试")
+
+    @Test
+    fun pointersAreAuditedPerLineWithoutTargets() {
+        val pointers = listOf("已存记忆", "已存入长期记忆", "另存为两条记忆", "浮现记忆库", "emergent_memory", "memergent_memory")
+        val hits = detectSummaryMemoryOverlaps(pointers.joinToString("\n") + "\n已存文档，记忆测试", emptyList())
+        assertEquals(pointers.size, hits.size)
+        pointers.forEach { pointer -> assertTrue(hits.any { pointer in it }) }
+    }
+
+    @Test
+    fun keywordPairsMustBelongToOneEmergentMemoryAndOneLine() {
+        val other = event.copy(title = "旅行", keywords = listOf("机票", "行李"))
+        assertTrue(detectSummaryMemoryOverlaps("面试面试，机票\n复盘", listOf(event, other)).isEmpty())
+        assertTrue(detectSummaryMemoryOverlaps("复盘面试", listOf(event.copy(isEmergent = false))).isEmpty())
+        assertTrue(event.title in detectSummaryMemoryOverlaps("面试过后要复盘", listOf(event)).single())
+        assertEquals(1, detectSummaryMemoryOverlaps(event.body + "并复盘", listOf(event)).size)
+    }
+
+    @Test
+    fun trigramsRequireSixDistinctMatchesAnd28PercentOfTheShorterSide() {
+        val memory = MemoryDedupeTarget(false, "偏好", emptyList(), "abcdefghijklmnopqrstuvwxyz0")
+        fun hits(line: String) = detectSummaryMemoryOverlaps(line, listOf(memory)).size
+        assertEquals(0, hits("abcdefg"))
+        assertEquals(1, hits("abc，d ef！gh"))
+        // Both candidates have 25 unique trigrams. Six shared is below 28%, seven is exactly 28%.
+        assertEquals(0, hits("abcdefgh1234567899876543210"))
+        assertEquals(1, hits("abcdefghi123456789987654321"))
+        assertEquals(0, hits("abc".repeat(20)))
+    }
+
+    @Test
+    fun oneGenericKeywordDoesNotCauseASecondRequest() = runBlocking {
+        val result = ConversationCompressionWorkflow { "面试地点待定" }
+            .compress(listOf("讨论".repeat(100)), null, "", 1000, "", dedupeTargets = listOf(event))
+        assertEquals(1, result.calls)
+        assertEquals(0, result.overlapHitsBefore)
+        assertEquals(0, result.overlapHitsAfter)
+    }
+
+    @Test
+    fun overlapRefinementNamesTheTargetAndAcceptsLongerCleanText() = runBlocking {
+        val requests = mutableListOf<CompressionRequest>()
+        val first = "面试复盘，周四看牙\n已存记忆"
+        val clean = "长期事实与重要约定：无新增\n近期进展与当前状态：周四看牙，具体时间尚未确定。"
+        val result = ConversationCompressionWorkflow {
+            requests += it
+            if (requests.size == 1) first else clean
+        }.compress(listOf("历史".repeat(100)), "旧摘要", "", 1000, "", "reference", listOf(event))
+        assertEquals(2, requests.size)
+        val refine = requests.last()
+        assertEquals(first, refine.content)
+        listOf("0.", event.title, "已存记忆", "reference").forEach { assertTrue(it in refine.requiredInstructions) }
+        assertEquals(clean, result.summary)
+        assertEquals(2, result.overlapHitsBefore)
+        assertEquals(0, result.overlapHitsAfter)
+    }
+
+    @Test
+    fun overlapRefinementRejectsBlankOrShorterEquallyRepetitiveText() = runBlocking {
+        for (answer in listOf("面试复盘", "  ", "<think>thought</think>")) {
+            val first = "面试后复盘，周四看牙"
+            var calls = 0
+            val result = ConversationCompressionWorkflow {
+                if (++calls == 1) first else answer
+            }.compress(listOf("历史"), null, "", 1000, "", dedupeTargets = listOf(event))
+            assertEquals(2, calls)
+            assertEquals(first, result.summary)
+            assertEquals(1, result.overlapHitsAfter)
+        }
+    }
+
+    @Test
+    fun existingSummaryCleanupUsesFreshReferenceAndAuditsTheDraft() = runBlocking {
+        val original = "长期事实：面试后复盘\n近期：周四看牙"
+        for (needsRefine in listOf(false, true)) {
+            val requests = mutableListOf<CompressionRequest>()
+            val result = ConversationCompressionWorkflow {
+                requests += it
+                if (needsRefine && requests.size == 1) "面试复盘，周四看牙" else "长期事实：无新增\n近期：周四看牙"
+            }.cleanExistingSummary(original, "current reference", listOf(event))
+            assertEquals(original, requests.first().content)
+            assertTrue(requests.all { "current reference" in it.requiredInstructions })
+            assertEquals(if (needsRefine) 2 else 1, requests.size)
+            assertEquals(if (needsRefine) 1 else 0, result.overlapHitsBefore)
+            assertEquals(0, result.overlapHitsAfter)
+            assertEquals("长期事实：无新增\n近期：周四看牙", result.summary)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun compressionSkipsCurrentAndLegacyMemoryToolCallsAndReceiptsOnly() {
+        val names = listOf("emergent_memory", "memory_tool", "create_memory", "edit_memory", "delete_memory")
+        val parts = names.flatMap { name ->
+            listOf(
+                UIMessagePart.Tool("id", name, "{}", output = listOf(UIMessagePart.Text("hidden receipt"))),
+                UIMessagePart.ToolCall("legacy", name, "{}"),
+                UIMessagePart.ToolResult("legacy", name, JsonPrimitive("hidden receipt"), JsonNull),
+            )
+        } + UIMessagePart.Tool("other", "search_web", "{}", output = listOf(UIMessagePart.Text("visible result"))) +
+            UIMessagePart.Text("周四看牙")
+        val projected = renderConversationCompressionInput(listOf(UIMessage.assistant("").copy(parts = parts)))
+        names.forEach { assertFalse(it in projected) }
+        assertFalse("hidden receipt" in projected)
+        assertTrue("[Tool: search_web -> visible result]" in projected)
+        assertTrue("周四看牙" in projected)
+    }
+
     @Test
     fun `custom template cannot omit read only exclusions and chat requests have no fixed target`() = runBlocking {
         val prompts = mutableListOf<String>()

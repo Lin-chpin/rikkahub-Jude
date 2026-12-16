@@ -48,7 +48,8 @@ internal fun projectMessageQuotes(messages: List<UIMessage>, injectProtocol: Boo
     if (injectProtocol) {
         val first = result.indexOfFirst { it.role != MessageRole.SYSTEM }.takeIf { it >= 0 } ?: result.size
         val index = findSafeInsertIndex(result, (result.size - 4).coerceIn(first, result.size))
-        result.add(index, UIMessage.system(QUOTE_PROTOCOL))
+        // 部分提供商会汇总所有 system 消息，协议需留在最近的对话中。
+        result.add(index, UIMessage.user(QUOTE_PROTOCOL))
     }
     return result
 }

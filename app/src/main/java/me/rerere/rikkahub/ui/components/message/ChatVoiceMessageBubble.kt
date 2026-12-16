@@ -52,6 +52,7 @@ import java.util.Locale
 internal fun ChatVoiceMessageBubble(
     imessageStyle: Boolean,
     segment: ChatVoiceReplySegment,
+    hideAudioTags: Boolean,
     onTranslate: ((Locale) -> Unit)?,
     onClearTranslation: (() -> Unit)?,
     hasTail: Boolean = true,
@@ -64,6 +65,8 @@ internal fun ChatVoiceMessageBubble(
     var voicePlaybackSessionId by remember { mutableStateOf<Long?>(null) }
     val audioReady = segment.audioSegments.isNotEmpty()
     val speechText = remember(segment.text) { segment.text.withoutFlexibleVoiceCallAudioTags() }
+    val displayText = remember(segment.text, hideAudioTags) { segment.transcriptForDisplay(hideAudioTags) }
+    val hasTranscript = !hideAudioTags || displayText.isNotBlank()
     val durationSeconds = remember(speechText) {
         estimateVoiceCallDurationSeconds(speechText)
     }
@@ -131,7 +134,7 @@ internal fun ChatVoiceMessageBubble(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                if (!audioReady || hasTranscript) Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
                     if (!audioReady) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
@@ -160,7 +163,7 @@ internal fun ChatVoiceMessageBubble(
                 }
             }
 
-            AnimatedVisibility(
+            if (hasTranscript) AnimatedVisibility(
                 visible = textExpanded,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
@@ -175,7 +178,7 @@ internal fun ChatVoiceMessageBubble(
                     Column(if (imessageStyle) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = segment.text,
+                            text = displayText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -64,7 +64,9 @@ fun Conversation.voiceCallSummaryRecordsForGeneration(
     messageRange: ClosedRange<Int>? = null,
 ): List<UIMessageAnnotation.VoiceCallRecord> {
     val sourceNodes = messageRange?.let { messageNodes.subList(it.start, it.endInclusive + 1) } ?: messageNodes
+    val archived = activeCompressedMessageNodeIds
     return sourceNodes.mapNotNull { node ->
+        if (node.id in archived) return@mapNotNull null
         node.currentMessage.voiceCallRecord()?.takeIf {
             it.standalone && !it.summary.isNullOrBlank()
         }

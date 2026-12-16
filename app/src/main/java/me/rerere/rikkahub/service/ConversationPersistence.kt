@@ -18,6 +18,13 @@ import me.rerere.rikkahub.data.repository.removeAlbumImage
 import java.time.Instant
 import kotlin.uuid.Uuid
 
+internal fun Conversation.rollbackSummarySave(attempt: Conversation, previous: Conversation): Conversation {
+    if (id != attempt.id || assistantId != attempt.assistantId ||
+        compressedSummary != attempt.compressedSummary || compressedMessageNodeIds != attempt.compressedMessageNodeIds
+    ) return this
+    return copy(compressedSummary = previous.compressedSummary)
+}
+
 /** Coordinates persisted mutations with the live session; callers supply intent, not old snapshots. */
 internal class ConversationPersistence(
     private val repository: ConversationRepository,
@@ -110,7 +117,17 @@ internal class ConversationPersistence(
                         throw error
                     }
                 } else {
-                    persistConversationSnapshot(session, updated)
+                    try {
+                        persistConversationSnapshot(session, updated)
+                    } catch (error: Exception) {
+                        // A failed summary-only save must not publish its draft or undo a newer live edit.
+                        if (updated.compressedSummary != previous.compressedSummary &&
+                            updated.copy(compressedSummary = previous.compressedSummary) == previous
+                        ) {
+                            session.updateInitializedState { it.rollbackSummarySave(updated, previous) }
+                        }
+                        throw error
+                    }
                     checkFilesDelete(session.state.value, previous)
                 }
                 updated

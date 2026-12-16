@@ -119,10 +119,14 @@ class MessageQuoteTransformerTest {
         val input = listOf(system, first, tool, first, last, first)
         val result = projectMessageQuotes(input, true)
         assertEquals(system, result.first())
-        assertEquals(MessageRole.SYSTEM, result[1].role)
+        assertEquals(MessageRole.USER, result[1].role)
+        assertTrue(result[1].toText().startsWith("<client_protocol name=\"message_quote\""))
         assertEquals(input.drop(1), result.drop(2))
-        assertEquals(first, projectMessageQuotes(input + last, true)[1])
-        assertEquals(MessageRole.SYSTEM, projectMessageQuotes(input + last, true)[3].role)
+        val extended = projectMessageQuotes(input + last, true)
+        assertEquals(listOf(system, first, tool), extended.take(3))
+        assertEquals(MessageRole.USER, extended[3].role)
+        assertEquals(result[1].toText(), extended[3].toText())
+        assertEquals(listOf(first, last, first, last), extended.takeLast(4))
     }
 
     @Test

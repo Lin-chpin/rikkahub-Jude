@@ -14,6 +14,7 @@ import me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANT_ID
 import java.time.Instant
 import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.voice.isStandaloneVoiceCallRecord
+import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.voiceCallSummaryRecordsForGeneration
 
 @Serializable
@@ -177,7 +178,9 @@ data class Conversation(
             if (expectedMessages.any { (nodeId, expected) ->
                     val node = currentById[nodeId]
                     val current = node?.messages?.getOrNull(node.selectIndex)
-                    current == null || current.id != expected.id || current.parts != expected.parts
+                    current == null || current.id != expected.id || current.parts != expected.parts ||
+                        current.voiceCallRecord()?.summary != expected.voiceCallRecord()?.summary ||
+                        current.voiceCallRecord()?.messageIds != expected.voiceCallRecord()?.messageIds
                 }
             ) return null
         }
@@ -256,13 +259,7 @@ data class Conversation(
 
     fun updateCurrentMessages(messages: List<UIMessage>): Conversation {
         val newNodes = this.messageNodes.toMutableList()
-        val compressedNodeIds = activeCompressedMessageNodeIds
-        val targetNodeIndices = newNodes.mapIndexedNotNull { index, node ->
-            index.takeIf {
-                node.id !in compressedNodeIds &&
-                    !node.currentMessage.isStandaloneVoiceCallRecord()
-            }
-        }
+        val targetNodeIndices = generationNodeIndices().toList()
 
         val existingNodeIndexByMessageId = buildMap {
             newNodes.forEachIndexed { nodeIndex, node ->
@@ -315,17 +312,22 @@ data class Conversation(
      */
     fun visibleMessageNodeIndexAt(index: Int): Int? {
         if (index < 0) return null
-        val compressedIds = activeCompressedMessageNodeIds
-        var visibleIndex = 0
-        return messageNodes.indexOfFirst { node ->
-            if (node.id in compressedIds ||
-                node.currentMessage.isStandaloneVoiceCallRecord()
-            ) {
-                false
-            } else {
-                visibleIndex++ == index
-            }
-        }.takeIf { it >= 0 }
+        return generationNodeIndices().elementAtOrNull(index)
+    }
+
+    internal fun summarizedVoiceCallMessageIds(range: ClosedRange<Int>? = null): Set<String> =
+        voiceCallSummaryRecordsForGeneration(range).flatMapTo(mutableSetOf()) { it.messageIds }
+
+    // Request history, positional writes and regeneration must count exactly the same nodes.
+    internal fun generationNodeIndices(range: ClosedRange<Int>? = null): Sequence<Int> {
+        val archived = activeCompressedMessageNodeIds
+        val hidden = summarizedVoiceCallMessageIds(range)
+        val indices = range?.let { it.start..it.endInclusive } ?: messageNodes.indices
+        return indices.asSequence().filter { index ->
+            val node = messageNodes[index]
+            node.id !in archived && !node.currentMessage.isStandaloneVoiceCallRecord() &&
+                (hidden.isEmpty() || node.currentMessage.id.toString() !in hidden)
+        }
     }
 
     /**
@@ -387,25 +389,7 @@ data class ConversationForkCompressionState(
 )
 
 fun Conversation.messagesForGeneration(messageRange: ClosedRange<Int>? = null): List<UIMessage> {
-    val sourceNodes = if (messageRange != null) {
-        messageNodes.subList(messageRange.start, messageRange.endInclusive + 1)
-    } else {
-        messageNodes
-    }
-    val summarizedVoiceCallMessageIds = voiceCallSummaryRecordsForGeneration(messageRange)
-        .flatMapTo(mutableSetOf()) { it.messageIds }
-    val visibleMessages = sourceNodes
-        .filterNot { it.id in compressedMessageNodeIds }
-        .filterNot { it.currentMessage.isStandaloneVoiceCallRecord() }
-        .filterNot { it.currentMessage.id.toString() in summarizedVoiceCallMessageIds }
-        .map { it.currentMessage }
-    return visibleMessages.ifEmpty {
-        sourceNodes.lastOrNull {
-            !it.currentMessage.isStandaloneVoiceCallRecord() &&
-                it.currentMessage.id.toString() !in summarizedVoiceCallMessageIds
-        }
-            ?.currentMessage?.let(::listOf).orEmpty()
-    }
+    return generationNodeIndices(messageRange).map { messageNodes[it].currentMessage }.toList()
 }
 
 @Serializable

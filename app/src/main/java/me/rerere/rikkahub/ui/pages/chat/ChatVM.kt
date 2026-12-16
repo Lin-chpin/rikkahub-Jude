@@ -320,6 +320,23 @@ class ChatVM(
         }
     }
 
+    var cleaningCompressedSummary by mutableStateOf(false)
+        private set
+
+    fun cleanCompressedSummary(onComplete: (Result<String>) -> Unit) {
+        if (cleaningCompressedSummary) return
+        cleaningCompressedSummary = true
+        viewModelScope.launch {
+            try {
+                val result = chatService.cleanCompressedSummary(_conversationId)
+                result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                onComplete(result)
+            } finally {
+                cleaningCompressedSummary = false
+            }
+        }
+    }
+
     fun compressVoiceCallRecord(callId: String, onComplete: (Result<Unit>) -> Unit) {
         viewModelScope.launch {
             onComplete(chatService.compressVoiceCallRecord(_conversationId, callId))

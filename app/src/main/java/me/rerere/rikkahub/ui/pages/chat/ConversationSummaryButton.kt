@@ -1,12 +1,15 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -18,15 +21,19 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.isActive
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.FileZip
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.ui.Tooltip
-import androidx.compose.ui.res.stringResource
 
 @Composable
 fun ConversationSummaryButton(
@@ -38,7 +45,11 @@ fun ConversationSummaryButton(
     title: String = "滚动摘要",
     statusLabel: String? = null,
     allowClear: Boolean = true,
+    cleaning: Boolean = false,
+    onCleanSummary: (((Result<String>) -> Unit) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var editorVisible by rememberSaveable { mutableStateOf(false) }
     var editText by rememberSaveable(summary) {
         mutableStateOf(summary)
@@ -77,21 +88,51 @@ fun ConversationSummaryButton(
             onDismissRequest = { editorVisible = false },
             modifier = Modifier.imePadding(),
             title = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(title)
-                    Text(
-                        text = statusLabel ?: if (autoCompressEnabled) "自动更新" else "手动摘要",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(title)
+                        Text(
+                            text = statusLabel ?: if (autoCompressEnabled) "自动更新" else "手动摘要",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (onCleanSummary != null) {
+                        TextButton(
+                            enabled = !cleaning && summary.isNotBlank() && editText == summary,
+                            onClick = {
+                                onCleanSummary { result ->
+                                    if (!scope.isActive) return@onCleanSummary
+                                    val message = result.fold(
+                                        onSuccess = {
+                                            editText = it
+                                            context.getString(R.string.chat_summary_cleaned)
+                                        },
+                                        onFailure = {
+                                            context.getString(R.string.chat_summary_clean_failed)
+                                        },
+                                    )
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) {
+                            if (cleaning) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text(stringResource(R.string.chat_summary_clean))
+                            }
+                        }
+                    }
                 }
             },
             text = {
                 OutlinedTextField(
                     value = editText,
                     onValueChange = { editText = it },
+                    readOnly = cleaning,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 220.dp, max = 460.dp),
@@ -102,7 +143,7 @@ fun ConversationSummaryButton(
             },
             confirmButton = {
                 TextButton(
-                    enabled = allowClear || editText.isNotBlank(),
+                    enabled = !cleaning && (allowClear || editText.isNotBlank()),
                     onClick = {
                         onSummaryChange(editText.ifBlank { null })
                         editorVisible = false
@@ -117,6 +158,7 @@ fun ConversationSummaryButton(
                 ) {
                     if (allowClear) {
                         TextButton(
+                            enabled = !cleaning,
                             onClick = {
                                 editText = ""
                                 onSummaryChange(null)
