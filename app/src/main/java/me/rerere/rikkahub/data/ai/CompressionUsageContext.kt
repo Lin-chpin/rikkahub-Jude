@@ -10,9 +10,12 @@ internal fun compressionUsageContextVersion(
     summary: String?,
     compressedNodeIds: Set<Uuid> = emptySet(),
 ): String? {
-    if (summary.isNullOrBlank() && compressedNodeIds.isEmpty()) return null
+    val hasSummary = !summary.isNullOrBlank()
+    if (!hasSummary && compressedNodeIds.isEmpty()) return null
     val context = buildString {
-        append(summary.orEmpty().length).append(':').append(summary.orEmpty())
+        // Summary-only edits/deduplication keep the same compressed node coverage,
+        // so only summary presence and compressed node membership invalidate prior usage.
+        append(if (hasSummary) "summary:1" else "summary:0")
         compressedNodeIds.map { it.toString() }.sorted().forEach { append('\n').append(it) }
     }
     return MessageDigest.getInstance("SHA-256").digest(context.toByteArray(Charsets.UTF_8))

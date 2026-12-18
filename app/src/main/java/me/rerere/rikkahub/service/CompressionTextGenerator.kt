@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
@@ -56,17 +59,53 @@ internal class CompressionTextGenerator(
         return generatePrompt(prompt)
     }
 
-    suspend fun generatePrompt(prompt: String): String? {
+    suspend fun generatePrompt(prompt: String): String? =
+        generateRawPrompt(prompt)?.let(::cleanCompressionSummary)?.takeIf { it.isNotBlank() }
+
+    suspend fun generateRawPrompt(prompt: String): String? {
         return providerHandler.generateText(
             providerSetting = compressionProvider,
             messages = listOf(UIMessage.user(prompt)),
             params = TextGenerationParams(model = compressionModel, maxTokens = null),
-        ).choices.firstOrNull()?.message?.toText()?.let(::cleanCompressionSummary)
-            ?.takeIf { it.isNotBlank() }
+        ).choices.firstOrNull()?.message?.toText()
     }
 }
 
-private fun CompressionSpeakers.rules() = COMPRESS_SPEAKER_RULES.applyPlaceholders(
+@PublishedApi
+internal val summaryJson = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+}
+
+@PublishedApi
+internal fun unwrapSummaryJsonObject(raw: String): String {
+    val cleaned = cleanCompressionSummary(raw)
+    val fenced = Regex("""^```(?:[A-Za-z0-9_-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$""")
+        .matchEntire(cleaned)
+    return fenced?.groupValues?.get(1)?.trim() ?: cleaned
+}
+
+// Decode the whole response. Extracting a brace-delimited substring can accept a partial patch.
+internal suspend inline fun <reified T> generateJson(
+    prompt: String,
+    generate: suspend (String) -> String?,
+): T {
+    val response = unwrapSummaryJsonObject(generate(prompt).orEmpty())
+    try {
+        require(response.startsWith('{') && response.endsWith('}'))
+        val obj = summaryJson.parseToJsonElement(response).jsonObject
+        require(obj.isNotEmpty())
+        return summaryJson.decodeFromJsonElement<T>(obj)
+    } catch (error: IllegalArgumentException) {
+        // Serialization exceptions can include the response body. Only report the parse location.
+        val offset = Regex("offset (\\d+)").find(error.message.orEmpty())?.value.orEmpty()
+        throw InvalidSummaryJson("Expected a single JSON object matching the schema. $offset")
+    }
+}
+
+internal class InvalidSummaryJson(message: String) : IllegalArgumentException(message)
+
+internal fun CompressionSpeakers.rules() = COMPRESS_SPEAKER_RULES.applyPlaceholders(
     "user_name" to userName, "assistant_name" to assistantName,
 )
 

@@ -26,6 +26,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationHandler
+import me.rerere.rikkahub.data.ai.contextMessagesForGeneration
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.buildAssistantMemoryTools
@@ -61,6 +62,21 @@ import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import kotlin.time.TimeMark
 import kotlin.uuid.Uuid
+
+internal fun heartbeatRequestMessages(
+    messages: List<UIMessage>,
+    assistant: Assistant,
+    prompt: UIMessage,
+): List<UIMessage> {
+    val history = if (assistant.contextMessageSize > 0) {
+        contextMessagesForGeneration(assistant, messages)
+    } else {
+        messages
+    }
+    return history
+        .dropWhile { it.role != MessageRole.USER }
+        .dropLastWhile { it.role == MessageRole.USER } + prompt
+}
 
 class HeartbeatGenerationWorkflow(
     private val context: Context,
@@ -117,38 +133,24 @@ class HeartbeatGenerationWorkflow(
             .firstOrNull()
             ?.let { conversationRepository.getConversationById(it.id) }
         val conversationId = storedConversation?.id ?: Uuid.random()
+        val completedConversationMessages = storedConversation
+            ?.currentMessages
+            .orEmpty()
+            .filterCompletedToolMessages()
 
         deliveryGuard.beforeGeneration(
             conversationId = conversationId,
             expectedAssistantId = assistant.id.toString(),
-            lastMessage = storedConversation?.currentMessages?.lastOrNull(),
+            lastMessage = completedConversationMessages.lastOrNull() ?: storedConversation?.currentMessages?.lastOrNull(),
             repairAssistantActivity = isLiveRun,
         )?.let { block ->
             recordExperience(mode, conversationId, block.name)
             return block.toGenerationResult()
         }
-        val completedConversationMessages = storedConversation
-            ?.currentMessages
-            .orEmpty()
-            .filterCompletedToolMessages()
         val generationConversationMessages = storedConversation
             ?.messagesForGeneration()
             .orEmpty()
             .filterCompletedToolMessages()
-        val history = generationConversationMessages
-            .let { messages ->
-                if (assistant.contextMessageSize > 0) {
-                    messages.takeLast(assistant.contextMessageSize)
-                } else {
-                    messages
-                }
-            }
-        Logging.log(
-            tag = "Heartbeat",
-            message = "context=all:${completedConversationMessages.size} generation:${generationConversationMessages.size} " +
-                "history:${history.size} compressed:${storedConversation?.activeCompressedMessageNodeIds?.size ?: 0} " +
-                "summary:${!storedConversation?.compressedSummary.isNullOrBlank()}",
-        )
         val goodNightActive = readGoodNightMode(config.assistantId)
 
         if (isLiveRun) updateLastUserMessageAt(completedConversationMessages, config.assistantId)
@@ -200,7 +202,15 @@ class HeartbeatGenerationWorkflow(
                         "\nMost recent voice invitation: initiated_at_ms=${it.initiatedAtMillis}; status=${it.effectiveStatus(runStartedAtMillis)}. Pending does not mean answered."
                     }.orEmpty(),
             )
-            val requestMessages = history + prompt
+            val requestMessages = heartbeatRequestMessages(generationConversationMessages, assistant, prompt)
+            val history = requestMessages.subList(0, requestMessages.lastIndex)
+            Logging.log(
+                tag = "Heartbeat",
+                message = "context=all:${completedConversationMessages.size} generation:${generationConversationMessages.size} " +
+                    "history:${history.size} compressed:${storedConversation?.activeCompressedMessageNodeIds?.size ?: 0} " +
+                    "summary:${!storedConversation?.compressedSummary.isNullOrBlank()} " +
+                    "firstRole=${history.firstOrNull()?.role} lastRole=${history.lastOrNull()?.role}",
+            )
             val filteredTools = HeartbeatToolPolicy(effectiveConfig).filter(allAvailableTools, mode)
             val allowedTools = sentinelRun?.guard(filteredTools) ?: filteredTools
             val assistantMemoryScope = MemoryScope.assistant(assistant.id)
@@ -211,6 +221,7 @@ class HeartbeatGenerationWorkflow(
             }
             val generationAssistant = assistant.copy(
                 enableMemory = false,
+                contextMessageLimitEnabled = assistant.contextMessageLimitEnabled && assistant.contextMessageSize > 0,
                 streamOutput = false,
             )
             var generatedMessages: List<UIMessage> = requestMessages
@@ -220,6 +231,7 @@ class HeartbeatGenerationWorkflow(
                 settings = settings,
                 model = model,
                 messages = requestMessages,
+                historyAlreadyWindowed = true,
                 assistant = generationAssistant,
                 conversationId = conversationId,
                 memories = memories,

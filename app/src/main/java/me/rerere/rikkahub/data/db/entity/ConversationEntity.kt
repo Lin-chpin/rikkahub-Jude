@@ -36,4 +36,6 @@ data class ConversationEntity(
     val compressedMessageNodeIds: String = "[]",
     @ColumnInfo("auto_compress_config", defaultValue = "")
     val autoCompressConfig: String = "",
+    @ColumnInfo("compressed_summary_state")
+    val compressedSummaryStateJson: String? = null,
 )

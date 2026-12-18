@@ -130,7 +130,6 @@ class ChatToolFactory(
             createSkillTools(
                 enabledSkills = enabledSkills,
                 allSkills = skillManager.listSkills(),
-                skillManager = skillManager,
             )
         } else {
             emptyList()

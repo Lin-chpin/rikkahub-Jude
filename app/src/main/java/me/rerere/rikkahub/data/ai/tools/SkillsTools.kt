@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -7,37 +9,47 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.files.SkillManager
+import me.rerere.rikkahub.data.files.SkillFrontmatterParser
 import me.rerere.rikkahub.data.files.SkillMetadata
+import me.rerere.rikkahub.data.files.SkillPaths
+
+// 与 Agent Skills 规范的 description 上限一致
+private const val MAX_SKILL_DESCRIPTION_LENGTH = 1024
 
 fun createSkillTools(
     enabledSkills: Set<String>,
     allSkills: List<SkillMetadata>,
-    skillManager: SkillManager,
 ): List<Tool> {
-    val available = allSkills.filter { it.name in enabledSkills }
+    val available = allSkills
+        .filter { it.name in enabledSkills }
+        .sortedBy { it.name }
     if (available.isEmpty()) return emptyList()
+
+    val availableSkillsXml = buildString {
+        appendLine("<available_skills>")
+        available.forEach { skill ->
+            appendLine("  <skill>")
+            // 转义并限长，防止第三方技能的 name/description 闭合标签注入任意提示词
+            appendLine("    <name>${skill.name.escapeXml()}</name>")
+            appendLine("    <description>${skill.description.take(MAX_SKILL_DESCRIPTION_LENGTH).escapeXml()}</description>")
+            appendLine("  </skill>")
+        }
+        append("</available_skills>")
+    }
+    val skillNameList = available.joinToString(", ") { "`${it.name.escapeXml()}`" }
 
     return listOf(
         Tool(
             name = "use_skill",
-            description = """
-                Load and apply a skill to get specialized instructions or capabilities.
-                Call this tool when the user's request matches one of the available skills.
-            """.trimIndent(),
+            description = buildString {
+                appendLine("Load and apply a skill to get specialized instructions or capabilities.")
+                appendLine("BEFORE responding to the user, check <available_skills> below: if any skill is relevant to the user's request, you MUST call `use_skill` first and follow its instructions.")
+                append(availableSkillsXml)
+            },
             systemPrompt = { _, _ ->
                 buildString {
                     appendLine("**Skills**")
-                    appendLine("You have access to the following skills. Use the `use_skill` tool to load a skill's instructions when the user's request matches.")
-                    appendLine("<available_skills>")
-                    available.forEach { skill ->
-                        appendLine("  <skill>")
-                        appendLine("    <name>${skill.name}</name>")
-                        appendLine("    <description>${skill.description}</description>")
-                        appendLine("  </skill>")
-                    }
-                    append("</available_skills>")
-                    appendLine()
+                    appendLine("Before answering, if the user's request matches any skill in the `use_skill` tool ($skillNameList), you MUST call `use_skill` first to read its `SKILL.md` instructions before proceeding.")
                 }
             },
             parameters = {
@@ -45,7 +57,10 @@ fun createSkillTools(
                     properties = buildJsonObject {
                         put("name", buildJsonObject {
                             put("type", "string")
-                            put("description", "The name of the skill to use")
+                            put("description", "The exact name of the skill to load from <available_skills>")
+                            put("enum", buildJsonArray {
+                                available.forEach { add(JsonPrimitive(it.name)) }
+                            })
                         })
                         put("path", buildJsonObject {
                             put("type", "string")
@@ -61,15 +76,15 @@ fun createSkillTools(
             execute = {
                 val name = it.jsonObject["name"]?.jsonPrimitive?.content
                     ?: error("name is required")
-                if (name !in enabledSkills) {
-                    error("Skill '$name' is not available. Available skills: ${enabledSkills.joinToString()}")
-                }
+                // 模型可能照抄 XML 转义后的名称，两种形式都接受；按 metadata 目录读取，避免目录名与 frontmatter name 不一致时找不到文件
+                val skill = available.firstOrNull { skill -> skill.name == name || skill.name.escapeXml() == name }
+                    ?: error("Skill '$name' is not available. Available skills: ${available.joinToString { it.name }}")
                 val path = it.jsonObject["path"]?.jsonPrimitive?.content
                 val content = if (path.isNullOrBlank()) {
-                    skillManager.readSkillBody(name)
-                        ?: error("Skill '$name' not found")
+                    require(skill.skillFile.exists()) { "Skill '$name' not found" }
+                    SkillFrontmatterParser.extractBody(skill.skillFile.readText())
                 } else {
-                    val target = skillManager.resolveSkillFile(name, path)
+                    val target = SkillPaths.resolveSkillFile(skill.skillDir, path)
                         ?: error("Path '$path' is outside the skill directory")
                     require(target.exists()) { "File '$path' not found in skill '$name'" }
                     target.readText()
@@ -78,4 +93,15 @@ fun createSkillTools(
             }
         )
     )
+}
+
+private fun String.escapeXml(): String = buildString(length) {
+    for (c in this@escapeXml) {
+        when (c) {
+            '&' -> append("&amp;")
+            '<' -> append("&lt;")
+            '>' -> append("&gt;")
+            else -> append(c)
+        }
+    }
 }

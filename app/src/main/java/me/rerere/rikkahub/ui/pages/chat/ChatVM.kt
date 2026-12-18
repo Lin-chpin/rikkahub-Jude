@@ -328,7 +328,7 @@ class ChatVM(
         cleaningCompressedSummary = true
         viewModelScope.launch {
             try {
-                val result = chatService.cleanCompressedSummary(_conversationId)
+                val result = chatService.deduplicateCompressedSummary(_conversationId)
                 result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
                 onComplete(result)
             } finally {

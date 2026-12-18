@@ -20,9 +20,17 @@ import kotlin.uuid.Uuid
 
 internal fun Conversation.rollbackSummarySave(attempt: Conversation, previous: Conversation): Conversation {
     if (id != attempt.id || assistantId != attempt.assistantId ||
-        compressedSummary != attempt.compressedSummary || compressedMessageNodeIds != attempt.compressedMessageNodeIds
+        compressedSummary != attempt.compressedSummary ||
+        compressedSummaryStateJson != attempt.compressedSummaryStateJson ||
+        compressedMessageNodeIds != attempt.compressedMessageNodeIds
     ) return this
-    return copy(compressedSummary = previous.compressedSummary)
+    // Restore the summary and coverage as one unit, keeping any later stream frames.
+    return copy(
+        compressedSummary = previous.compressedSummary,
+        compressedSummaryStateJson = previous.compressedSummaryStateJson,
+        compressedMessageNodeIds = previous.compressedMessageNodeIds,
+        autoCompressConfig = if (autoCompressConfig == attempt.autoCompressConfig) previous.autoCompressConfig else autoCompressConfig,
+    ).normalizeCompressionState()
 }
 
 /** Coordinates persisted mutations with the live session; callers supply intent, not old snapshots. */
@@ -95,7 +103,12 @@ internal class ConversationPersistence(
                 var appendBaseline: PersistedConversationNodes? = null
                 val updated = session.updateState { current ->
                     previous = current
-                    val base = update(current)
+                    val draft = update(current)
+                    // Plain text edits invalidate the model's previous entry IDs and rendered content.
+                    val base = if (draft.compressedSummary != current.compressedSummary &&
+                        draft.compressedSummaryStateJson != null &&
+                        draft.compressedSummaryStateJson == current.compressedSummaryStateJson
+                    ) draft.copy(compressedSummaryStateJson = null) else draft
                     // Streaming can change live nodes before the next full save. Only append to a known durable prefix.
                     if (appendedNode != null && base.messageNodes === current.messageNodes) {
                         appendBaseline = session.persistedNodesOf(current)
@@ -120,9 +133,10 @@ internal class ConversationPersistence(
                     try {
                         persistConversationSnapshot(session, updated)
                     } catch (error: Exception) {
-                        // A failed summary-only save must not publish its draft or undo a newer live edit.
-                        if (updated.compressedSummary != previous.compressedSummary &&
-                            updated.copy(compressedSummary = previous.compressedSummary) == previous
+                        if (updated.messageNodes === previous.messageNodes &&
+                            (updated.compressedSummary != previous.compressedSummary ||
+                                updated.compressedSummaryStateJson != previous.compressedSummaryStateJson ||
+                                updated.compressedMessageNodeIds != previous.compressedMessageNodeIds)
                         ) {
                             session.updateInitializedState { it.rollbackSummarySave(updated, previous) }
                         }

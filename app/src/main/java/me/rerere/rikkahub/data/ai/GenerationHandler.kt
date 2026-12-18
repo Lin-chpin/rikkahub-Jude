@@ -235,6 +235,7 @@ class GenerationHandler(
         quoteConversation: Conversation? = null,
         onPendingQuote: (List<UIMessage>?) -> Unit = {},
         voiceCallSummaryPrompt: String? = null,
+        historyAlreadyWindowed: Boolean = false,
         onAfterToolsStep: (suspend (Int, List<UIMessage>, List<UIMessagePart.Tool>) -> MidTurnCompressionRefresh?)? = null,
     ): Flow<GenerationChunk> = maintenance.track(flow<GenerationChunk> {
         val provider = providerOverride ?: model.findProvider(settings.providers)
@@ -245,7 +246,9 @@ class GenerationHandler(
         val initialMessages = messages
         val resumesPendingTools = initialMessages.lastOrNull()?.getTools()?.any { it.canResumeExecution } == true
         val continuationBoundary = initialMessages.size - if (resumesPendingTools) 1 else 0
-        var stablePrefix = contextMessagesForGeneration(assistant, initialMessages.take(continuationBoundary))
+        // Heartbeat has already windowed the history before appending its synthetic prompt.
+        val initialPrefix = initialMessages.take(continuationBoundary)
+        var stablePrefix = if (historyAlreadyWindowed) initialPrefix else contextMessagesForGeneration(assistant, initialPrefix)
         var activeCallSummary = voiceCallSummaryPrompt
         var activeContextSummary = conversationContextSummary
         var activeUsageContextVersion = conversationUsageContextVersion
@@ -335,6 +338,9 @@ class GenerationHandler(
                     execute = { error("Tool unavailable in the current voice-call state") },
                 ) else tool
             }
+            // Sentinel filtering can shorten the prefix, but preserves this turn's tool results.
+            val atDepthContinuationTailCount = contextMessages.drop(stablePrefix.size)
+                .count { it.role != MessageRole.SYSTEM }
             val requestContextMessages = (projectedHistory?.messages ?: contextMessages)
                 .withoutUnavailableHeartbeatSentinelHistory(
                     availableToolNames = toolsInternal.mapTo(mutableSetOf()) { it.name },
@@ -360,6 +366,7 @@ class GenerationHandler(
                         settings = settings,
                         messages = messages,
                         contextMessages = requestContextMessages,
+                        atDepthContinuationTailCount = atDepthContinuationTailCount,
                         onUpdateMessages = {
                             timing.markOnce("output_transforms_started")
                             timing.firstText("text_before_transforms", it.lastOrNull())
@@ -734,6 +741,7 @@ class GenerationHandler(
         timing: GenerationTimingTrace,
         voiceCallTiming: GenerationTimingTrace?,
         repetitionGuard: StreamRepetitionGuard?,
+        atDepthContinuationTailCount: Int = 0,
     ): Boolean {
         val configuredSystemPrompt =
             if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
@@ -820,6 +828,7 @@ class GenerationHandler(
             systemPrompt = configuredSystemPrompt,
             conversationId = conversationId,
             hasActiveConversationSystemPrompt = hasActiveConversationSystemPrompt,
+            atDepthContinuationTailCount = atDepthContinuationTailCount,
             processingStatus = processingStatus,
             onWarning = onInputWarning,
         ).withRequestMessageParts(requestMessageParts)

@@ -16,6 +16,26 @@ import org.junit.Test
 
 class ErrorParserTest {
     @Test
+    fun googleBadRequestMessageIsReducedToProtocolConstantsBeforeLogging() {
+        val body = """{"error":{"message":"Function call turn must come after a user turn: private-input"}}"""
+        val response = Response.Builder()
+            .request(Request.Builder().url("https://example.invalid").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(400)
+            .message("Bad Request")
+            .body(body.toResponseBody())
+            .build()
+        val fields = response.toHttpException(readFromPeekBody = true, googleResponse = true)
+            .providerFailureDiagnosticFields("gemini_oauth")
+        assertEquals(DiagnosticValue.ProtocolPathValue("contents.parts.function_call"), fields[DiagnosticField.PROTOCOL_PATH])
+        assertEquals(DiagnosticValue.EnumValue("INVALID_FUNCTION_CALL"), fields[DiagnosticField.GOOGLE_ERROR_REASON])
+        assertFalse(fields.toString().contains("private-input"))
+        assertEquals(body, response.body.string())
+        assertEquals(null, Json.parseToJsonElement(body).parseErrorDetail(429, googleResponse = true).protocolPath)
+        val unknown = Json.parseToJsonElement("""{"error":{"message":"private-input"}}""")
+        assertEquals(null, unknown.parseErrorDetail(400, googleResponse = true).googleErrorReason)
+    }
+    @Test
     fun `structured provider error fields and HTTP status survive wrapping`() {
         val parsed = Json.parseToJsonElement(
             """{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error","message":"slow down"}}"""

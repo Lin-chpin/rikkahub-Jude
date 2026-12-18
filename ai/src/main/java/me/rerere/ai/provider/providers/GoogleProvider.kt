@@ -657,7 +657,91 @@ class GoogleProvider(
             "contents",
             buildContents(messages, params.model.modelId)
         )
-    }.mergeCustomBody(params.customBody).let(AssistantTurnProtocol.GOOGLE::separate)
+    }.mergeCustomBody(params.customBody).let { request ->
+        val contents = request["contents"] as? JsonArray ?: return@let request
+        // A custom body can replace contents. Normalize before adding time markers so a
+        // marker between two leading model turns cannot become the first user prompt.
+        val aligned = alignGoogleHistory(contents)
+        val separated = AssistantTurnProtocol.GOOGLE.separate(JsonObject(request + ("contents" to aligned)))
+        val normalized = mergeConsecutiveTurns(separated.getValue("contents").jsonArray)
+        validateFunctionPairs(normalized)
+        JsonObject(separated + ("contents" to normalized))
+    }
+
+    // Custom contents can bypass addModelMessage, which normally emits calls and responses together.
+    private fun validateFunctionPairs(contents: JsonArray) {
+        var pending = emptyList<Pair<String, String?>>()
+        for ((index, entry) in contents.withIndex()) {
+            val turn = entry.jsonObject
+            val parts = turn["parts"] as? JsonArray ?: error("Missing contents.parts")
+            fun functions(key: String) = parts.mapNotNull { part ->
+                val function = part.jsonObject[key]?.jsonObject ?: return@mapNotNull null
+                val name = requireNotNull(function["name"]?.jsonPrimitive?.contentOrNull) { "Missing $key.name" }
+                name to function["id"]?.jsonPrimitive?.contentOrNull
+            }
+            val responses = functions("functionResponse")
+            require(responses == pending && (responses.isEmpty() || turn["role"] == JsonPrimitive("user"))) {
+                "Unmatched functionResponse at contents[$index]"
+            }
+            pending = functions("functionCall")
+            require(pending.isEmpty() || (turn["role"] == JsonPrimitive("model") &&
+                contents.getOrNull(index - 1)?.jsonObject?.get("role") == JsonPrimitive("user"))) {
+                "Missing user turn before functionCall at contents[$index]"
+            }
+        }
+        require(pending.isEmpty()) { "Missing functionResponse after functionCall" }
+    }
+
+    private fun alignGoogleHistory(contents: JsonArray): JsonArray {
+        val firstUser = contents.indexOfFirst { entry ->
+            val turn = entry as? JsonObject ?: return@indexOfFirst false
+            turn["role"] == JsonPrimitive("user") &&
+                (turn["parts"] as? JsonArray)?.any { part ->
+                    part is JsonObject && "functionResponse" !in part
+                } == true
+        }
+        return buildJsonArray {
+            if (firstUser < 0) {
+                // Preserve assistant-only continuations, including signed call/result pairs.
+                addUserMessage(UIMessage.user(NO_USER_REPLY_BOUNDARY))
+                contents.dropWhile { (it as? JsonObject)?.get("role") != JsonPrimitive("model") }.forEach { add(it) }
+            } else {
+                val user = contents[firstUser].jsonObject
+                val parts = user.getValue("parts").jsonArray.filterNot { it is JsonObject && "functionResponse" in it }
+                add(JsonObject(user + ("parts" to JsonArray(parts))))
+                for (index in firstUser + 1 until contents.size) add(contents[index])
+            }
+        }
+    }
+
+    // Keep the existing time-passed markers between separate assistant replies. A model
+    // prologue immediately before a functionCall belongs to that call's model turn.
+    private fun mergeConsecutiveTurns(contents: JsonArray): JsonArray = buildJsonArray {
+        var index = 0
+        while (index < contents.size) {
+            val entry = contents[index++]
+            val first = entry as? JsonObject
+            val role = first?.get("role")
+            val firstParts = first?.get("parts") as? JsonArray
+            if (first == null || firstParts == null || role == null ||
+                (contents.getOrNull(index) as? JsonObject)?.get("role") != role
+            ) {
+                add(entry)
+                continue
+            }
+            val parts = buildJsonArray {
+                firstParts.forEach { add(it) }
+                while (index < contents.size) {
+                    val next = contents[index] as? JsonObject ?: break
+                    if (next["role"] != role) break
+                    val more = next["parts"] as? JsonArray ?: break
+                    more.forEach { add(it) }
+                    index++
+                }
+            }
+            add(JsonObject(first + ("parts" to parts)))
+        }
+    }
 
     private fun commonRoleToGoogleRole(role: MessageRole): String {
         return when (role) {
@@ -779,16 +863,15 @@ class GoogleProvider(
         val requiresThoughtSignature = ModelRegistry.GEMINI_3_SERIES.match(modelId) ||
             ModelRegistry.GEMINI_4.match(modelId)
         return buildJsonArray {
-            messages
-                .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
-                .forEach { message ->
-                    if (message.role == MessageRole.ASSISTANT) {
-                        addModelMessage(message, requiresThoughtSignature)
-                    } else {
-                        addUserMessage(message)
-                    }
+            for (message in messages) {
+                if (message.role == MessageRole.SYSTEM || !message.isValidToUpload()) continue
+                if (message.role == MessageRole.ASSISTANT) {
+                    addModelMessage(message, requiresThoughtSignature)
+                } else {
+                    addUserMessage(message)
                 }
-        }.let { mergeAdjacentUserEntries(it, "parts") }
+            }
+        }
     }
 
     private fun JsonArrayBuilder.addModelMessage(
@@ -848,11 +931,11 @@ class GoogleProvider(
     }
 
     private fun JsonArrayBuilder.addUserMessage(message: UIMessage) {
+        val parts = message.parts.mapNotNull { it.toGooglePart() }
+        if (parts.isEmpty()) return
         add(buildJsonObject {
             put("role", commonRoleToGoogleRole(message.role))
-            putJsonArray("parts") {
-                message.parts.mapNotNull { it.toGooglePart() }.forEach { add(it) }
-            }
+            put("parts", JsonArray(parts))
         })
     }
 

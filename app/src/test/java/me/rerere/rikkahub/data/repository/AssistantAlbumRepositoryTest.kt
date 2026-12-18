@@ -116,6 +116,22 @@ class AssistantAlbumRepositoryTest {
     }
 
     @Test
+    fun removingCompressedImageInvalidatesRenderedAndStructuredSummaryTogether() {
+        val node = MessageNode(messages = listOf(assistantMessage(first)))
+        val conversation = Conversation(
+            assistantId = assistant,
+            messageNodes = listOf(node, MessageNode.of(UIMessage.user("current"))),
+            compressedMessageNodeIds = setOf(node.id),
+            compressedSummary = "image summary",
+            compressedSummaryStateJson = "state",
+        )
+        val updated = checkNotNull(conversation.removeAlbumImage(conversation.entries(node).single()))
+        assertNull(updated.compressedSummary)
+        assertNull(updated.compressedSummaryStateJson)
+        assertEquals(emptySet<Uuid>(), updated.compressedMessageNodeIds)
+    }
+
+    @Test
     fun sortsNewestImagesFirstAcrossMonthsWithoutReorderingToolImages() {
         val older = MessageNode(messages = listOf(
             assistantMessage(other).copy(createdAt = LocalDateTime(2026, 11, 30, 23, 59)),

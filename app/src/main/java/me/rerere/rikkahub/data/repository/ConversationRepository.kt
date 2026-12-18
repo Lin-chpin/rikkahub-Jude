@@ -384,6 +384,7 @@ class ConversationRepository(
             modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
             compressedSummary = conversation.compressedSummary ?: "",
+            compressedSummaryStateJson = conversation.compressedSummaryStateJson,
             compressedMessageNodeIds = JsonInstant.encodeToString(conversation.compressedMessageNodeIds),
             autoCompressConfig = conversation.autoCompressConfig?.let(JsonInstant::encodeToString) ?: "",
         )
@@ -405,6 +406,7 @@ class ConversationRepository(
             modeInjectionIds = JsonInstant.decodeFromString(conversationEntity.modeInjectionIds),
             lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
             compressedSummary = conversationEntity.compressedSummary.ifEmpty { null },
+            compressedSummaryStateJson = conversationEntity.compressedSummaryStateJson,
             compressedMessageNodeIds = JsonInstant.decodeFromString(conversationEntity.compressedMessageNodeIds),
             autoCompressConfig = conversationEntity.autoCompressConfig
                 .takeIf { it.isNotBlank() }

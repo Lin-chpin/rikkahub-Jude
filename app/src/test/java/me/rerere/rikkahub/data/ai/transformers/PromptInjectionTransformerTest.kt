@@ -14,7 +14,12 @@ import org.junit.Test
 class PromptInjectionTransformerTest {
     private val history = List(201) { UIMessage.user("m$it") }
 
-    private fun project(messages: List<UIMessage>, limit: Int? = null, depths: List<Int> = listOf(2, 4)): List<String> {
+    private fun project(
+        messages: List<UIMessage>,
+        limit: Int? = null,
+        depths: List<Int> = listOf(2, 4),
+        continuationTailCount: Int = 0,
+    ): List<String> {
         val book = Lorebook(entries = depths.map { depth ->
             PromptInjection.RegexInjection(
                 constantActive = true, position = InjectionPosition.AT_DEPTH, injectDepth = depth,
@@ -28,14 +33,15 @@ class PromptInjectionTransformerTest {
         return transformMessages(
             listOf(UIMessage.system("base"), UIMessage.system("summary")) + messages,
             assistant, emptyList(), listOf(book),
+            continuationTailCount = continuationTailCount,
         ).map { it.toText() }
     }
 
     @Test
     fun allDepthsMoveTogetherAndKeepSystemPrefix() {
-        for (start in listOf(4, 8, 12, 196)) {
+        for (start in listOf(8, 16, 24, 192)) {
             val prefix = project(history.take(start))
-            for (n in start..start + 3) {
+            for (n in start..start + 7) {
                 val result = project(history.take(n))
                 assertEquals(prefix, result.take(prefix.size))
                 assertEquals("m${start - 4}", result[result.indexOf("d4") + 1])
@@ -56,6 +62,19 @@ class PromptInjectionTransformerTest {
         val nine = project(history.take(9), limit = 20)
         assertEquals("m5", nine[nine.indexOf("d4") + 1])
         assertEquals("m7", nine[nine.indexOf("d2") + 1])
+    }
+
+    @Test
+    fun toolContinuationTailFreezesAtDepthAnchorAcrossStepBoundary() {
+        val prefix = history.take(7)
+        val tail = listOf("use_skill", "generate_image").map { name ->
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Tool(name, name, "{}", listOf(UIMessagePart.Text("ok")))))
+        }
+        val depths = listOf(0, 2, 4)
+        val first = project(prefix, depths = depths)
+        assertEquals("m5", first[first.indexOf("d2") + 1])
+        val continued = project(prefix + tail, depths = depths, continuationTailCount = 2)
+        assertEquals(first.dropLast(1) + tail.map { it.toText() } + "d0", continued)
     }
 
     @Test

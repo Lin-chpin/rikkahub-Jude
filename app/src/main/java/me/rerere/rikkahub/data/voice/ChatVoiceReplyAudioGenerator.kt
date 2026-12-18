@@ -101,23 +101,24 @@ internal class ChatVoiceReplyGenerationException(
     cause: Throwable? = null,
 ) : IllegalStateException(errorCode.name, cause)
 
-internal fun elevenLabsV4ChatVoiceReplyChunks(text: String): List<TtsChunk> {
-    if (text.isBlank()) return emptyList()
-    require(text.length <= 10_000) { "invalid request: ElevenLabs v4 models support at most 10000 characters" }
-    return listOf(TtsChunk(index = 0, text = text))
-}
-
+private const val ELEVENLABS_V4_SINGLE_REQUEST_MAX_CHARS = 10_000
 private const val MINIMAX_SINGLE_REQUEST_MAX_CHARS = 9_999
 
-internal fun miniMaxChatVoiceReplyChunks(text: String): List<TtsChunk> {
+internal fun elevenLabsV4ChatVoiceReplyChunks(text: String): List<TtsChunk> =
+    splitChatVoiceReplyByLimit(text, ELEVENLABS_V4_SINGLE_REQUEST_MAX_CHARS)
+
+internal fun miniMaxChatVoiceReplyChunks(text: String): List<TtsChunk> =
+    splitChatVoiceReplyByLimit(text, MINIMAX_SINGLE_REQUEST_MAX_CHARS)
+
+private fun splitChatVoiceReplyByLimit(text: String, maxChars: Int): List<TtsChunk> {
     if (text.isBlank()) return emptyList()
     val chunks = mutableListOf<TtsChunk>()
     var start = 0
     while (start < text.length) {
-        val limit = minOf(start + MINIMAX_SINGLE_REQUEST_MAX_CHARS, text.length)
+        val limit = minOf(start + maxChars, text.length)
         val boundary = if (limit < text.length) {
             text.lastIndexOfAny(charArrayOf('\n', '。', '！', '？', '.', '!', '?', '；', ';', ' ', '\t'), limit - 1)
-                .takeIf { it >= start + MINIMAX_SINGLE_REQUEST_MAX_CHARS / 2 }
+                .takeIf { it >= start + maxChars / 2 }
                 ?.plus(1)
         } else null
         val end = (boundary ?: limit).let { candidate ->

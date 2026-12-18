@@ -867,6 +867,8 @@ private val SAFE_PATH_ACTIONS = setOf(
     "generateimage", "embedcontent", "batchembedcontents",
 )
 private val SAFE_PROTOCOL_PATH_SEGMENTS = setOf(
+    "contents", "parts", "role", "function_call", "function_response", "thought_signature",
+    "system_instruction", "generation_config",
     "request", "tools", "function_declarations", "parameters", "properties", "required",
     "type", "format", "enum", "items", "any_of", "one_of", "nullable", "description",
     "min_items", "max_items", "min_length", "max_length", "minimum", "maximum", "*",
@@ -878,6 +880,9 @@ private val SAFE_PROVIDER_STATUSES = setOf(
 )
 // ErrorInfo values come from response bodies. Exact matches prevent arbitrary identifiers from entering the export.
 private val SAFE_GOOGLE_ERROR_REASONS = setOf(
+    "INVALID_THOUGHT_SIGNATURE", "INVALID_FUNCTION_RESPONSE", "INVALID_FUNCTION_CALL", "INVALID_TURN_ROLE",
+    "INVALID_PARTS", "INVALID_CONTENTS", "INVALID_FUNCTION_DECLARATION", "INVALID_SYSTEM_INSTRUCTION",
+    "INVALID_GENERATION_CONFIG",
     "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "API_KEY_ANDROID_APP_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED",
     "API_KEY_INVALID", "API_KEY_IP_ADDRESS_BLOCKED", "API_KEY_SERVICE_BLOCKED", "BILLING_DISABLED",
     "CONSUMER_INVALID", "LOCATION_POLICY_VIOLATED", "RATE_LIMIT_EXCEEDED", "RESOURCE_QUOTA_EXCEEDED",

@@ -75,9 +75,10 @@ class AssistantTurnBoundaryTest {
         for (wire in wires) {
             val short = wire.request(history.take(4)).getValue(wire.historyKey).jsonArray
             val long = wire.request(history).getValue(wire.historyKey).jsonArray
-            assertEquals(wire.name, expectedRoles(wire.assistantRole, 2), short.map(::role))
-            assertEquals(wire.name, expectedRoles(wire.assistantRole, 4), long.map(::role))
-            assertEquals(wire.name, listOf(3, 5, 7), long.indices.filter { text(long[it].jsonObject) == marker })
+            val merged = if (wire.historyKey == "contents") 1 else 0
+            assertEquals(wire.name, expectedRoles(wire.assistantRole, 2).drop(merged), short.map(::role))
+            assertEquals(wire.name, expectedRoles(wire.assistantRole, 4).drop(merged), long.map(::role))
+            assertEquals(wire.name, listOf(3, 5, 7).map { it - merged }, long.indices.filter { text(long[it].jsonObject) == marker })
             assertEquals(wire.name, short.toString(), JsonArray(long.take(short.size)).toString())
         }
         assertEquals((1..4).map { "assistant turn $it" }, assistantTurns.map { it.toText() })
@@ -99,10 +100,11 @@ class AssistantTurnBoundaryTest {
         )
         for (wire in wires) {
             val entries = wire.request(history).getValue(wire.historyKey).jsonArray
-            assertEquals(wire.name, 5, entries.size)
+            val callIndex = if (wire.historyKey == "contents") 1 else 2
+            assertEquals(wire.name, callIndex + 3, entries.size)
             assertFalse(wire.name, entries.toString().contains(marker))
-            assertTrue(wire.name, entries[2].toString().contains(wire.callKey))
-            assertTrue(wire.name, entries[3].toString().contains(wire.resultKey))
+            assertTrue(wire.name, entries[callIndex].toString().contains(wire.callKey))
+            assertTrue(wire.name, entries[callIndex + 1].toString().contains(wire.resultKey))
         }
     }
 
@@ -125,8 +127,11 @@ class AssistantTurnBoundaryTest {
         val oauthContents = oauth.buildRequestContents(history, gemini, "project").getValue("contents").jsonArray
 
         for (contents in listOf(googleContents, oauthContents)) {
-            assertEquals(listOf("user", "model", "model", "model"), contents.map(::role))
-            assertTrue(text(contents[2].jsonObject).orEmpty().startsWith("[Historical tool call: "))
+            assertEquals(listOf("user", "model"), contents.map(::role))
+            val parts = contents[1].jsonObject.getValue("parts").jsonArray
+            assertEquals("prologue", parts.first().jsonObject.getValue("text").jsonPrimitive.content)
+            assertTrue(parts[1].jsonObject.getValue("text").jsonPrimitive.content.startsWith("[Historical tool call: "))
+            assertEquals("final reply", parts.last().jsonObject.getValue("text").jsonPrimitive.content)
             assertFalse(contents.toString().contains(marker))
         }
     }

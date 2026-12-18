@@ -13,13 +13,16 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val COMPRESSION_SUMMARY_SOFT_MAX_TOKENS = 4000
 
 // Apply to the latest state so messages appended during the request survive the summary edit.
-internal fun Conversation.withCleanedSummary(base: Conversation, cleaned: String): Conversation? {
+internal fun Conversation.withCleanedSummary(
+    base: Conversation, cleaned: String, stateJson: String? = null,
+): Conversation? {
     if (id != base.id || assistantId != base.assistantId || cleaned.isBlank() ||
         compressedSummary.isNullOrBlank() || compressedSummary != base.compressedSummary ||
+        compressedSummaryStateJson != base.compressedSummaryStateJson ||
         compressedMessageNodeIds != base.compressedMessageNodeIds ||
         activeCompressedMessageNodeIds != base.compressedMessageNodeIds
     ) return null
-    return copy(compressedSummary = cleaned)
+    return copy(compressedSummary = cleaned, compressedSummaryStateJson = stateJson)
 }
 
 internal data class ConversationCompressionResult(
@@ -31,10 +34,15 @@ internal data class ConversationCompressionResult(
     val refined: Boolean,
     val overlapHitsBefore: Int,
     val overlapHitsAfter: Int,
+    val stateJson: String? = null,
+    val removedCount: Int = 0,
+    val mergedCount: Int = 0,
+    val charsReduced: Int = 0,
 ) {
     fun diagnosticDetails(): String = "path=$path calls=$calls inputTokens=$inputTokens " +
         "firstSummaryTokens=$firstSummaryTokens refined=$refined finalSummaryTokens=${estimateCompressionTokens(summary)} " +
-        "overlapHitsBefore=$overlapHitsBefore overlapHitsAfter=$overlapHitsAfter"
+        "overlapHitsBefore=$overlapHitsBefore overlapHitsAfter=$overlapHitsAfter " +
+        "removedCount=$removedCount mergedCount=$mergedCount charsReduced=$charsReduced"
 }
 
 internal class ConversationCompressionWorkflow(
@@ -110,7 +118,7 @@ internal class ConversationCompressionWorkflow(
         }
         if (candidate == null) {
             path = "two_stage"
-            val notes = extractCompressionFacts(messageTexts, additionalInstructions, ::estimate, ::request)
+            val notes = extractCompressionFacts(messageTexts, additionalInstructions, ::estimate, ::request, legacyFold = true)
             val notesInput = existing + "Dated fact notes in chronological order:\n" + notes.joinToString("\n\n")
             val finalRequest = CompressionRequest(notesInput, null, additional,
                     "Produce the single final summary from all dated notes. Reconcile the full timeline, " +
@@ -170,9 +178,10 @@ internal suspend fun extractCompressionFacts(
     additionalInstructions: String,
     estimate: (CompressionRequest) -> Int,
     request: suspend (CompressionRequest) -> String?,
+    legacyFold: Boolean = false,
 ): List<String> {
     val blocks = compressionFactBlocks(messageTexts, COMPRESSION_FACT_INPUT_TOKENS,
-        additionalInstructions, estimate)
+        additionalInstructions, estimate, legacyFold)
     return extractFactBlocks(blocks, additionalInstructions, request, { it }) { text, budget ->
         splitCompressionInput(text, budget) { estimate(factExtractionRequest(it, budget, additionalInstructions)) }
     }

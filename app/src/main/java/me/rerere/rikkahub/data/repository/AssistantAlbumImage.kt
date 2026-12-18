@@ -149,6 +149,7 @@ internal fun Conversation.removeAlbumImage(image: AssistantAlbumImage): Conversa
     return copy(
         messageNodes = nodes,
         compressedSummary = if (wasCompressed) null else compressedSummary,
+        compressedSummaryStateJson = if (wasCompressed) null else compressedSummaryStateJson,
         compressedMessageNodeIds = if (wasCompressed) emptySet() else compressedMessageNodeIds,
     )
 }

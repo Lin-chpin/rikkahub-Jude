@@ -21,6 +21,7 @@ class TransformerContext(
     val conversationId: Uuid? = null,
     val hasActiveConversationSystemPrompt: Boolean = false,
     val quoteStream: MessageQuoteStream? = null,
+    val atDepthContinuationTailCount: Int = 0,
 )
 
 interface MessageTransformer {
@@ -78,6 +79,7 @@ suspend fun List<UIMessage>.transforms(
     onWarning: suspend (Throwable) -> Unit = {},
     conversationId: Uuid? = null,
     hasActiveConversationSystemPrompt: Boolean = false,
+    atDepthContinuationTailCount: Int = 0,
 ): List<UIMessage> {
     val ctx = TransformerContext(
         context = context,
@@ -91,6 +93,7 @@ suspend fun List<UIMessage>.transforms(
         onWarning = onWarning,
         conversationId = conversationId,
         hasActiveConversationSystemPrompt = hasActiveConversationSystemPrompt,
+        atDepthContinuationTailCount = atDepthContinuationTailCount,
     )
     return transformers.fold(this) { acc, transformer ->
         transformer.transform(ctx, acc)

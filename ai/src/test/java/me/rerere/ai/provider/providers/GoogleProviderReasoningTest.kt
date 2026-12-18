@@ -52,7 +52,8 @@ class GoogleProviderReasoningTest {
                 "[VOICE_CALL_AUDIO_TAG_PROTOCOL] treat audio tags as spoken output\nvoice worldbook instructions",
             systemText,
         )
-        assertEquals(2, body.getValue("contents").jsonArray.size)
+        val parts = body.getValue("contents").jsonArray.single().jsonObject.getValue("parts").jsonArray
+        assertEquals(listOf("spoken input", "mode injection"), parts.map { it.jsonObject.getValue("text").jsonPrimitive.content })
     }
 
     @Test

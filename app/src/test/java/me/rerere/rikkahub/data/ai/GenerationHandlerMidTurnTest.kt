@@ -24,9 +24,13 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.ToolCatalog
 import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
 import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
+import me.rerere.rikkahub.data.ai.transformers.PromptInjectionTransformer
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.InjectionPosition
+import me.rerere.rikkahub.data.model.Lorebook
+import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import org.junit.Assert.*
@@ -40,6 +44,25 @@ class GenerationHandlerMidTurnTest {
     private val call = UIMessagePart.Tool("call-1", "search", "{}")
     private val output = listOf(UIMessagePart.Text("complete original tool result"))
     private val model = Model(modelId = "test")
+
+    @Test fun heartbeatDoesNotSlideTheWindowAgainWhenAppendingTheWakePrompt() = runBlocking {
+        val provider = FakeProvider(call)
+        val assistant = Assistant(
+            enableMemory = false, streamOutput = false, contextMessageLimitEnabled = true, contextMessageSize = 2,
+        )
+        val request = initial.dropLast(1) + UIMessage.user("heartbeat")
+        handler(provider).generateText(
+            settings = Settings(), model = model, messages = request,
+            assistant = assistant, requestSource = "Heartbeat", historyAlreadyWindowed = true,
+            providerOverride = ProviderSetting.OpenAI(), maxSteps = 3,
+            tools = listOf(Tool("search", "test search", execute = { output })),
+        ).toList()
+
+        assertEquals(2, provider.requests.size)
+        for (step in provider.requests) {
+            assertEquals(request, step.filter { it.role != MessageRole.SYSTEM }.take(request.size))
+        }
+    }
 
     @Test fun nextRequestUsesRefreshedSummaryAndPrefixWithoutRerunningTheTool() = runBlocking {
         for (stream in listOf(false, true)) {
@@ -81,6 +104,39 @@ class GenerationHandlerMidTurnTest {
             assertTrue(finalMessage.toText().contains("final answer"))
             assertEquals("new-version", finalMessage.usage?.contextVersion)
         }
+    }
+
+    @Test fun sentinelFilteringDoesNotMoveDepthAnchorOnToolContinuation() = runBlocking {
+        val provider = FakeProvider(call)
+        val sentinel = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Tool("old", "sentinel_observe", "{}", output)),
+        )
+        val entry = PromptInjection.RegexInjection(
+            constantActive = true, position = InjectionPosition.AT_DEPTH, injectDepth = 2,
+            content = "anchor", preserveRole = true, role = MessageRole.SYSTEM,
+        )
+        val book = Lorebook(entries = listOf(entry))
+        handler(provider).generateText(
+            settings = Settings(lorebooks = listOf(book)), model = model,
+            messages = listOf(sentinel) + initial, requestSource = "Normal",
+            assistant = Assistant(
+                enableMemory = false, streamOutput = false, contextMessageLimitEnabled = false,
+                lorebookIds = setOf(book.id),
+            ),
+            inputTransformers = listOf(PromptInjectionTransformer),
+            providerOverride = ProviderSetting.OpenAI(), maxSteps = 3,
+            tools = listOf(Tool("search", "test search", execute = { output })),
+        ).toList()
+
+        assertEquals(2, provider.requests.size)
+        for (request in provider.requests) {
+            assertFalse(request.contains(sentinel))
+            val anchor = request.indexOfFirst { it.toText() == "anchor" }
+            assertTrue(anchor >= 0)
+            assertEquals("old answer", request[anchor + 1].toText())
+        }
+        assertEquals(output, provider.requests.last().last().getTools().single().output)
     }
 
     @Test fun nullRefreshContinuesWithOriginalContextAndDoesNotRepeatTools() = runBlocking {
@@ -153,15 +209,20 @@ class GenerationHandlerMidTurnTest {
         val dao = Proxy.newProxyInstance(MemoryDAO::class.java.classLoader, arrayOf(MemoryDAO::class.java)) { _, method, _ ->
             error("Memory is disabled; unexpected DAO access: ${method.name}")
         } as MemoryDAO
+        // Normal requests read tool rankings. Seed an empty cache to avoid Android preferences.
+        val stats = unused(ToolUsageStatsStore::class.java)
+        ToolUsageStatsStore::class.java.getDeclaredField("lock").apply { isAccessible = true }.set(stats, Any())
+        ToolUsageStatsStore::class.java.getDeclaredField("cachedEvents").apply { isAccessible = true }
+            .set(stats, emptyList<Any>())
         return GenerationHandler(
             unused(ContextWrapper::class.java), manager, Json, MemoryRepository(dao),
             unused(ConversationRepository::class.java), AILoggingManager(), ToolCatalog(),
-            unused(ToolSearchIndex::class.java), unused(ToolUsageStatsStore::class.java),
+            unused(ToolSearchIndex::class.java), stats,
         )
     }
 
-    // This path disables memory, image OCR, persistence and dynamic catalogs. Only their constructor
-    // dependencies are inert; generateText, provider dispatch, tool execution and refresh run unchanged.
+    // These tests disable memory, image OCR and persistence, and never invoke tool search.
+    // Generation, provider dispatch, tool execution and refresh run unchanged.
     // No Android method defaults are enabled: an accidental access still fails the test immediately.
     private fun <T> unused(type: Class<T>): T {
         val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as Unsafe

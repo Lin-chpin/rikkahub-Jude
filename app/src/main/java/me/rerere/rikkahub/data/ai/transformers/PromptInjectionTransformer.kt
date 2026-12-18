@@ -41,6 +41,7 @@ object PromptInjectionTransformer : InputMessageTransformer {
             modelId = ctx.model.modelId,
             conversationId = ctx.conversationId,
             hasActiveConversationSystemPrompt = ctx.hasActiveConversationSystemPrompt,
+            continuationTailCount = ctx.atDepthContinuationTailCount,
         )
     }
 }
@@ -58,6 +59,7 @@ internal fun transformMessages(
     modelId: String? = null,
     conversationId: Uuid? = null,
     hasActiveConversationSystemPrompt: Boolean = false,
+    continuationTailCount: Int = 0,
 ): List<UIMessage> {
     // 收集所有需要注入的内容
     val injections = collectInjections(
@@ -83,7 +85,7 @@ internal fun transformMessages(
 
     // 应用注入
     val limit = assistant.contextMessageSize.coerceIn(1, 512).takeIf { assistant.contextMessageLimitEnabled }
-    return applyInjections(messages, byPosition, limit)
+    return applyInjections(messages, byPosition, limit, continuationTailCount)
 }
 
 /**
@@ -167,7 +169,7 @@ internal fun resolveEffectiveLorebookIds(
     }.mapTo(linkedSetOf()) { it.id }
 }
 
-private const val AT_DEPTH_DEFAULT_STEP = 4
+private const val AT_DEPTH_DEFAULT_STEP = 8
 
 // 首个阶梯尚未填满时，向下取整会把所有深度都锚定在历史开头。
 private fun initialBucketEnd(count: Int, step: Int): Int =
@@ -190,6 +192,7 @@ internal fun applyInjections(
     messages: List<UIMessage>,
     byPosition: Map<InjectionPosition, List<PromptInjection>>,
     contextLimit: Int? = null,
+    continuationTailCount: Int = 0,
 ): List<UIMessage> {
     val result = messages.toMutableList()
 
@@ -285,7 +288,8 @@ internal fun applyInjections(
             next = if (history.hasNext()) history.next() else null
             true
         }
-        val bucketEnd = atDepthBucketEnd(positions.size, contextLimit)
+        val anchorHistoryCount = (positions.size - continuationTailCount.coerceAtLeast(0)).coerceAtLeast(0)
+        val bucketEnd = atDepthBucketEnd(anchorHistoryCount, contextLimit)
         val byDepth = atDepthInjections.groupBy { it.injectDepth to it.preservesRole() }
         byDepth.keys
             .sortedWith(compareByDescending<Pair<Int, Boolean>> { it.first }.thenBy { it.second })

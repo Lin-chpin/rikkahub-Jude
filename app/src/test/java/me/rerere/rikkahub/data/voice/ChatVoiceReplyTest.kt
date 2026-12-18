@@ -89,7 +89,19 @@ class ChatVoiceReplyTest {
         val text = "第一句。第二句！第三句？"
         assertEquals(listOf(text), elevenLabsV4ChatVoiceReplyChunks(text).map { it.text })
         assertTrue(TTSProviderSetting.ElevenLabs(model = "eleven_v4_turbo").isElevenLabsV4Family())
-        assertTrue(runCatching { elevenLabsV4ChatVoiceReplyChunks("字".repeat(10_001)) }.isFailure)
+        val atLimit = text.padEnd(10_000, '字')
+        assertEquals(atLimit, elevenLabsV4ChatVoiceReplyChunks(atLimit).single().text)
+    }
+
+    @Test
+    fun splitsElevenLabsV4VoiceOnlyWhenTheSingleRequestLimitIsExceeded() {
+        val sentence = "字".repeat(8_999) + "。"
+        val text = sentence + "词".repeat(9_999) + "😀"
+        val chunks = elevenLabsV4ChatVoiceReplyChunks(text)
+
+        assertEquals(listOf(sentence, "词".repeat(9_999), "😀"), chunks.map { it.text })
+        assertTrue(chunks.all { it.text.length <= 10_000 })
+        assertEquals(text, chunks.joinToString("") { it.text })
     }
 
     @Test

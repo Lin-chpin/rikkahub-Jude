@@ -317,7 +317,7 @@ internal class GeminiOAuthProvider(
                     stage = "wire_envelope"
                     val error = payload["error"]?.jsonObject
                     if (error != null) {
-                        val parsed = payload.parseErrorDetail()
+                        val parsed = payload.parseErrorDetail(googleResponse = true)
                         val failure = HttpException(
                             "Google Cloud Code Assist rejected the request",
                             statusCode = parsed.statusCode,
@@ -380,7 +380,7 @@ internal class GeminiOAuthProvider(
                 val status = response?.code
                 if (status == 401) flowScope.launch { tokenProvider.markUnauthorized(accessToken) }
                 val diagnosticFailure = response?.takeIf { !it.isSuccessful }
-                    ?.toHttpException(t, readFromPeekBody = true)
+                    ?.toHttpException(t, readFromPeekBody = true, googleResponse = true)
                 val failure = if (params.suppressContentLogs && response != null) {
                     privateRequestFailure(t, response.code, response)
                 } else {
@@ -441,7 +441,7 @@ internal class GeminiOAuthProvider(
         if (response.code == 401) {
             return HttpException("Google subscription login has expired", statusCode = response.code)
         }
-        val parsed = response.toHttpException(readFromPeekBody = true)
+        val parsed = response.toHttpException(readFromPeekBody = true, googleResponse = true)
         return HttpException(
             message = "Google Cloud Code Assist request failed",
             statusCode = parsed.statusCode ?: response.code,

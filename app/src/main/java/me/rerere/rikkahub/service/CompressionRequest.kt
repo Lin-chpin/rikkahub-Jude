@@ -91,11 +91,12 @@ internal fun compressionFactBlocks(
     budget: Int,
     additional: String,
     estimate: (CompressionRequest) -> Int,
+    legacyFold: Boolean,
 ): List<String> {
     val blocks = mutableListOf<String>()
     var current = ""
     for (message in messages) {
-        val folded = foldGiantCompressionMessage(message, budget / 2)
+        val folded = if (legacyFold) foldGiantCompressionMessage(message, budget / 2) else message
         val combined = if (current.isEmpty()) folded else "$current\n\n$folded"
         if (estimate(factExtractionRequest(combined, budget, additional)) <= budget) {
             current = combined
@@ -132,7 +133,7 @@ internal fun splitCompressionInput(
                 low = mid + 1
             } else high = mid - 1
         }
-        if (end < text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end--
+        if (end > start && end < text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end--
         check(end > start) { "Compression input budget too small for a Unicode character" }
         result += text.substring(start, end)
         start = end

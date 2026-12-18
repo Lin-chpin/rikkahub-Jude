@@ -225,6 +225,15 @@ class DiagnosticLogStoreTest {
     }
 
     @Test
+    fun googleTurnFailureRetainsOnlySafeStructure() {
+        val fields = sanitizeFields(DiagnosticEventKind.PROVIDER_FAILURE, mapOf(
+            DiagnosticField.GOOGLE_ERROR_REASON to DiagnosticValue.EnumValue("INVALID_FUNCTION_CALL"),
+            DiagnosticField.PROTOCOL_PATH to DiagnosticValue.ProtocolPathValue("contents.parts.function_call"),
+        ))
+        assertEquals("INVALID_FUNCTION_CALL", fields[DiagnosticField.GOOGLE_ERROR_REASON]?.content)
+        assertEquals("contents.parts.function_call", fields[DiagnosticField.PROTOCOL_PATH]?.content)
+    }
+    @Test
     fun googleErrorInfoOnlyKeepsAllowlistedValuesOnProviderFailures() {
         val safe = mapOf(
             DiagnosticField.GOOGLE_ERROR_REASON to DiagnosticValue.EnumValue("SERVICE_DISABLED"),

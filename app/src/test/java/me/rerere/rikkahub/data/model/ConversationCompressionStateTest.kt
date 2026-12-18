@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.model
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.service.rollbackSummarySave
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -12,6 +13,34 @@ import kotlin.uuid.Uuid
 
 class ConversationCompressionStateTest {
     private val assistantId = Uuid.random()
+
+    @Test
+    fun compressionRejectsAChangedEpochAndRollsBackStateAndCoverageWithoutDroppingStreamFrames() {
+        val first = messageNode("old")
+        val second = messageNode("new")
+        val previous = conversationOf(first, second, messageNode("current")).copy(
+            compressedSummary = "same",
+            compressedSummaryStateJson = "epoch1",
+            compressedMessageNodeIds = setOf(first.id),
+        )
+        fun applyResult(expected: String) = previous.withCompressionResultIfBaseUnchanged(
+            expectedSummary = "same",
+            expectedCompressedNodeIds = setOf(first.id),
+            newSummary = "same",
+            nodeIdsToCompress = setOf(second.id),
+            newAutoCompressConfig = AutoCompressConfig(keepRecentMessages = 10),
+            expectedSummaryStateJson = expected,
+            newSummaryStateJson = "epoch2",
+        )
+        assertNull(applyResult("stale"))
+        val attempt = checkNotNull(applyResult("epoch1"))
+        assertEquals("epoch2", attempt.compressedSummaryStateJson)
+        assertEquals(setOf(first.id, second.id), attempt.compressedMessageNodeIds)
+        val streaming = attempt.copy(messageNodes = attempt.messageNodes + messageNode("later"))
+        assertEquals(previous.copy(messageNodes = streaming.messageNodes), streaming.rollbackSummarySave(attempt, previous))
+        val newer = streaming.copy(compressedSummaryStateJson = "epoch3")
+        assertSame(newer, newer.rollbackSummarySave(attempt, previous))
+    }
 
     @Test
     fun visibleIndexUsesTheUncompressedTailOfALongConversation() {
@@ -327,6 +356,7 @@ class ConversationCompressionStateTest {
         val reply = MessageNode.of(UIMessage.assistant("B"))
         val conversation = conversationOf(before, target, reply).copy(
             compressedSummary = "before, A and B",
+            compressedSummaryStateJson = "state",
             compressedMessageNodeIds = setOf(before.id, target.id),
         )
 
@@ -336,6 +366,7 @@ class ConversationCompressionStateTest {
         updated!!
         assertEquals(listOf(before.id, reply.id), updated.messageNodes.map { it.id })
         assertNull(updated.compressedSummary)
+        assertNull(updated.compressedSummaryStateJson)
         assertEquals(emptySet<Uuid>(), updated.compressedMessageNodeIds)
     }
 
@@ -387,6 +418,7 @@ class ConversationCompressionStateTest {
         val target = messageNode("C")
         val conversation = conversationOf(first, second, target).copy(
             compressedSummary = "A and B summary",
+            compressedSummaryStateJson = "state",
             compressedMessageNodeIds = setOf(first.id, second.id),
         )
         val copiedFirstId = Uuid.random()
@@ -402,6 +434,7 @@ class ConversationCompressionStateTest {
         )
 
         assertEquals("A and B summary", result.summary)
+        assertEquals("state", result.summaryStateJson)
         assertEquals(setOf(copiedFirstId, copiedSecondId), result.compressedNodeIds)
     }
 
@@ -412,6 +445,7 @@ class ConversationCompressionStateTest {
         val visible = messageNode("C")
         val conversation = conversationOf(first, target, visible).copy(
             compressedSummary = "A and B summary",
+            compressedSummaryStateJson = "state",
             compressedMessageNodeIds = setOf(first.id, target.id),
         )
 
@@ -424,6 +458,7 @@ class ConversationCompressionStateTest {
         )
 
         assertNull(result.summary)
+        assertNull(result.summaryStateJson)
         assertEquals(emptySet<Uuid>(), result.compressedNodeIds)
     }
 

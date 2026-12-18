@@ -107,9 +107,9 @@ class ToolProtocolRoundTripTest {
             val api = GoogleProvider(client)
             val original = api.generateText(ProviderSetting.Google(apiKey = "test"), listOf(UIMessage.user("test")), params)
             val message = UIMessage(role = MessageRole.ASSISTANT, parts = emptyList()) + original
-            val contents = api.buildCompletionRequestBody(listOf(completed(message)), params)["contents"]!!.jsonArray
-            assertEquals(Json.parseToJsonElement(parts), contents[0].jsonObject["parts"])
-            val results = contents[1].jsonObject["parts"]!!.jsonArray
+            val contents = api.buildCompletionRequestBody(listOf(UIMessage.user("test"), completed(message)), params)["contents"]!!.jsonArray
+            assertEquals(Json.parseToJsonElement(parts), contents[1].jsonObject["parts"])
+            val results = contents[2].jsonObject["parts"]!!.jsonArray
             assertEquals(listOf("native_A", "native_B"), results.map {
                 it.jsonObject["functionResponse"]!!.jsonObject["id"]!!.jsonPrimitive.content
             })
@@ -166,17 +166,17 @@ class ToolProtocolRoundTripTest {
         val signedTool = completedGoogleTool("get_time_info", "native_sig", "sig_A", "15:32")
 
         val contents = api.buildCompletionRequestBody(
-            messages = listOf(unsignedSentinel, UIMessage.user("hello"), signedTool),
+            messages = listOf(UIMessage.user("begin"), unsignedSentinel, UIMessage.user("hello"), signedTool),
             params = gemini3Params,
         ).getValue("contents").jsonArray
 
-        assertEquals(listOf("model", "user", "model", "user"), contents.map {
+        assertEquals(listOf("user", "model", "user", "model", "user"), contents.map {
             it.jsonObject.getValue("role").jsonPrimitive.content
         })
-        val firstParts = contents[0].jsonObject.getValue("parts").jsonArray
+        val firstParts = contents[1].jsonObject.getValue("parts").jsonArray
         assertFalse(firstParts.any { it.jsonObject.containsKey("functionCall") })
         assertTrue(firstParts.any { it.jsonObject["text"]?.jsonPrimitive?.content?.contains("sentinel_observe") == true })
-        val signedParts = contents[2].jsonObject.getValue("parts").jsonArray
+        val signedParts = contents[3].jsonObject.getValue("parts").jsonArray
         assertTrue(signedParts.single().jsonObject.containsKey("functionCall"))
         assertEquals("sig_A", signedParts.single().jsonObject["thoughtSignature"]!!.jsonPrimitive.content)
     }

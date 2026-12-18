@@ -203,14 +203,14 @@ class HistoricalImageOcrTest {
 
         assertEquals(
             listOf(
-                HistoricalImageCandidate(generatedImage.url, useOcr = false, needsThumbnail = true),
                 HistoricalImageCandidate(currentImage.url, useOcr = true, needsThumbnail = false),
             ),
             historicalImageCandidates(messages),
         )
         val projection = messages.projectHistoricalImages(emptyMap())
         assertSame(messages.last(), projection.messages.last())
-        assertEquals(1, projection.omittedImages)
+        assertSame(generatedTool, projection.messages.first().parts.single())
+        assertEquals(0, projection.omittedImages)
 
         val repeatedImage = UIMessagePart.Image("file:///same.png")
         assertEquals(
@@ -408,29 +408,31 @@ class HistoricalImageOcrTest {
     }
 
     @Test
-    fun `images nested in tool outputs are budgeted and projected`() {
-        val generated = UIMessagePart.Image("file:///generated.png")
+    fun `images nested in tool outputs do not consume budget or mutate function responses`() {
+        val generated = List(3) { UIMessagePart.Image("file:///generated-$it.png") }
         val tool = UIMessagePart.Tool(
             toolCallId = "image-call",
             toolName = "generate_image",
             input = "{}",
-            output = listOf(generated),
+            output = listOf(UIMessagePart.Text("done")) + generated,
         )
+        val userImage = UIMessagePart.Image("file:///user.png")
         val messages = listOf(
             UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool)),
-            UIMessage.user("下一张图风格像这样吗？"),
+            UIMessage(role = MessageRole.USER, parts = listOf(userImage)),
+            UIMessage.user("继续"),
         )
+        val previews = generated.associate {
+            it.url to HistoricalImagePreview(thumbnailBase64 = "A".repeat(400_000))
+        } + (userImage.url to HistoricalImagePreview(thumbnailBase64 = "YWJj"))
 
-        assertEquals(
-            listOf(HistoricalImageCandidate(generated.url, useOcr = false, needsThumbnail = true)),
-            historicalImageCandidates(messages),
-        )
-        val projection = messages.projectHistoricalImages(
-            mapOf(generated.url to HistoricalImagePreview(thumbnailBase64 = "YWJj")),
-        )
-        val projectedTool = projection.messages.first().parts.single() as UIMessagePart.Tool
-        assertEquals(generated.copy(geminiThumbnailBase64 = "YWJj"), projectedTool.output.single())
+        assertEquals(listOf(userImage.url), historicalImageCandidates(messages).map { it.url })
+        val projection = messages.projectHistoricalImages(previews)
+        assertSame(tool, projection.messages.first().parts.single())
+        val projectedImage = projection.messages[1].parts.single() as UIMessagePart.Image
+        assertEquals("YWJj", projectedImage.geminiThumbnailBase64)
         assertEquals(4, projection.thumbnailBytes)
+        assertEquals(0, projection.omittedImages)
     }
 
     @Test

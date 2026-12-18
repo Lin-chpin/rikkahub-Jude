@@ -71,7 +71,7 @@ internal class HistoricalImageWarmQueue {
     )
 }
 
-private data class HistoricalImagePosition(val message: Int, val part: Int, val toolOutputPart: Int? = null)
+private data class HistoricalImagePosition(val message: Int, val part: Int)
 private data class HistoricalImageSlot(
     val position: HistoricalImagePosition,
     val image: UIMessagePart.Image,
@@ -135,15 +135,7 @@ internal fun List<UIMessage>.projectHistoricalImages(
         if (messageReplacements.isEmpty()) return@mapIndexed message
         message.copy(
             parts = message.parts.mapIndexed { partIndex, part ->
-                messageReplacements[HistoricalImagePosition(messageIndex, partIndex)]
-                    ?: if (part is UIMessagePart.Tool) {
-                        val output = part.output.mapIndexed { outputIndex, outputPart ->
-                            messageReplacements[HistoricalImagePosition(messageIndex, partIndex, outputIndex)] ?: outputPart
-                        }
-                        if (output == part.output) part else part.copy(output = output)
-                    } else {
-                        part
-                    }
+                messageReplacements[HistoricalImagePosition(messageIndex, partIndex)] ?: part
             },
         )
     }.toMutableList()
@@ -181,26 +173,12 @@ private fun List<UIMessage>.historicalImageSlots(
     return buildList {
         for (messageIndex in messageIndices) {
             val message = this@historicalImageSlots[messageIndex]
-            if (messageIndex == boundary && message.role == MessageRole.USER) {
-                if (includeBoundaryUserImages) {
-                    // Warm current attachments for the next turn without projecting over this request.
-                    message.parts.forEachIndexed { partIndex, part ->
-                        if (part is UIMessagePart.Image) {
-                            addHistoricalImageSlot(messageIndex, partIndex, null, part, message.role)
-                        }
-                    }
-                }
-                continue
-            }
-            for (partIndex in message.parts.indices) {
-                when (val part = message.parts[partIndex]) {
-                    is UIMessagePart.Image -> addHistoricalImageSlot(messageIndex, partIndex, null, part, message.role)
-                    is UIMessagePart.Tool -> part.output.forEachIndexed { outputIndex, outputPart ->
-                        if (outputPart is UIMessagePart.Image) {
-                            addHistoricalImageSlot(messageIndex, partIndex, outputIndex, outputPart, message.role)
-                        }
-                    }
-                    else -> Unit
+            // Warm current attachments for the next turn without projecting over this request.
+            if (messageIndex == boundary && message.role == MessageRole.USER && !includeBoundaryUserImages) continue
+            // Gemini function responses serialize only text. A placeholder would change the tool result.
+            message.parts.forEachIndexed { partIndex, part ->
+                if (part is UIMessagePart.Image) {
+                    addHistoricalImageSlot(messageIndex, partIndex, part, message.role)
                 }
             }
         }
@@ -210,14 +188,13 @@ private fun List<UIMessage>.historicalImageSlots(
 private fun MutableList<HistoricalImageSlot>.addHistoricalImageSlot(
     messageIndex: Int,
     partIndex: Int,
-    outputIndex: Int?,
     image: UIMessagePart.Image,
     role: MessageRole,
 ) {
     if (role != MessageRole.USER && role != MessageRole.ASSISTANT) return
     add(
         HistoricalImageSlot(
-            HistoricalImagePosition(messageIndex, partIndex, outputIndex),
+            HistoricalImagePosition(messageIndex, partIndex),
             image,
             useOcr = role == MessageRole.USER && image.metadata.isNullOrEmpty() && image.url.startsWith("file://"),
         ),

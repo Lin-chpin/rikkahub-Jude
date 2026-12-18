@@ -1,9 +1,12 @@
 package me.rerere.rikkahub.service
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.merge
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.withResponseUsage
 import me.rerere.rikkahub.data.ai.compressionUsageContextVersion
 import me.rerere.rikkahub.data.model.AutoCompressConfig
@@ -113,7 +116,14 @@ class AutoCompressionPolicyTest {
         assertNotNull(plan(generated, config))
         assertEquals("short stable facts", next.compressedSummary)
         assertEquals(base.messageNodes.last().currentMessage.usage, next.messageNodes.first { it.id == base.messageNodes.last().id }.currentMessage.usage)
-        assertNull(plan(generated.copy(compressedSummary = "edited facts"), config))
+        // Recompressing/editing the summary without changing compressed node coverage keeps the real API usage.
+        val cleaned = requireNotNull(generated.withCleanedSummary(generated, "edited facts"))
+        assertEquals(1000L, currentCompressionContextTokens(cleaned))
+        assertNotNull(plan(cleaned, config))
+        // Clearing the summary invalidates retained usage and only requests recovery (not new node compression).
+        val cleared = generated.copy(compressedSummary = null)
+        assertTrue(currentCompressionContextTokens(cleared) < 1000L)
+        assertEquals(false, plan(cleared, config)?.compressVisibleNodes)
         val sameSummary = generated.withCompressionResultIfBaseUnchanged(
             expectedSummary = generated.compressedSummary,
             expectedCompressedNodeIds = generated.activeCompressedMessageNodeIds,
@@ -159,5 +169,35 @@ class AutoCompressionPolicyTest {
         assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), config, largeBudget, chatTrigger)?.compressVisibleNodes)
         assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), config, largeBudget))
         assertEquals(108_800, effectiveAutoCompressionTriggerTokens(largeBudget, 200_000))
+    }
+
+    @Test
+    fun `fallback estimation excludes historical reasoning and part metadata bloat`() {
+        val signatureMetadata = buildJsonObject {
+            put("thoughtSignature", "sig".repeat(10_000))
+        }
+        val assistantWithReasoningAndMetadata = UIMessage.assistant("").copy(
+            parts = listOf(
+                UIMessagePart.Reasoning("思考".repeat(15_000), metadata = signatureMetadata),
+                UIMessagePart.Text("简短回复", metadata = signatureMetadata),
+                UIMessagePart.Tool(
+                    toolCallId = "call_1",
+                    toolName = "search",
+                    input = """{"q":"test"}""",
+                    output = listOf(UIMessagePart.Text("结果", metadata = signatureMetadata)),
+                    metadata = signatureMetadata,
+                ),
+            ),
+        )
+        val conv = Conversation(
+            assistantId = Uuid.random(),
+            messageNodes = listOf(
+                MessageNode.of(UIMessage.user("你好")),
+                MessageNode.of(assistantWithReasoningAndMetadata),
+            ),
+            compressedSummary = "摘要",
+        )
+        val estimated = currentCompressionContextTokens(conv)
+        assertTrue("Expected compact estimate without reasoning/metadata bloat, got $estimated", estimated < 100L)
     }
 }

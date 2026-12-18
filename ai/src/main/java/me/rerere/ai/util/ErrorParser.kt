@@ -72,7 +72,7 @@ private fun Throwable?.findHttpException(): HttpException? {
     return null
 }
 
-fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null): HttpException {
+fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null, googleResponse: Boolean = false): HttpException {
     val errorObject = (this as? JsonObject)?.get("error") as? JsonObject ?: this as? JsonObject
     val code = errorObject?.get("code")?.textOrNull()?.safeProviderIdentifier()
     val hasGoogleErrorShape = errorObject?.get("status")?.textOrNull()?.uppercase() in GOOGLE_RPC_STATUSES ||
@@ -80,9 +80,12 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null): HttpException {
             (detail as? JsonObject)?.get("@type")?.textOrNull()?.startsWith("type.googleapis.com/google.rpc.") == true
         } == true
     val googleHttpStatus = errorObject?.get("code")?.textOrNull()?.toIntOrNull()
-        ?.takeIf { hasGoogleErrorShape && it in 100..599 }
+        ?.takeIf { (googleResponse || hasGoogleErrorShape) && it in 100..599 }
     val statusCode = httpStatusCode?.takeIf { it in 100..599 } ?: googleHttpStatus
     val badRequest = if (statusCode == 400) errorObject?.googleBadRequestDetails() else null
+    val structure = if (statusCode == 400 && (googleResponse || hasGoogleErrorShape)) {
+        errorObject?.get("message").textOrNull()?.let(::googleStructureError)
+    } else null
     val errorInfo = (errorObject?.get("details") as? JsonArray)
         ?.filterIsInstance<JsonObject>()
         ?.firstOrNull { it["@type"]?.textOrNull() == "type.googleapis.com/google.rpc.ErrorInfo" }
@@ -95,16 +98,20 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null): HttpException {
         providerStatus = errorObject?.get("status")?.textOrNull()
             ?.safeProviderIdentifier()?.uppercase(),
         violationCount = badRequest?.violationCount,
-        protocolPath = badRequest?.protocolPath,
+        protocolPath = badRequest?.protocolPath ?: structure?.path,
         unknownSchemaKey = badRequest?.unknownSchemaKey,
-        googleErrorReason = errorInfo?.get("reason")?.textOrNull(),
+        googleErrorReason = structure?.reason ?: errorInfo?.get("reason")?.textOrNull(),
         googleErrorDomain = errorInfo?.get("domain")?.textOrNull(),
         retryAfterSeconds = timing.retryAfterSeconds,
         quotaResetAt = timing.quotaResetAt,
     )
 }
 
-fun Response.toHttpException(cause: Throwable? = null, readFromPeekBody: Boolean = false): HttpException {
+fun Response.toHttpException(
+    cause: Throwable? = null,
+    readFromPeekBody: Boolean = false,
+    googleResponse: Boolean = false,
+): HttpException {
     val parsed = runCatching {
         if (readFromPeekBody) peekBody(MAX_PROVIDER_ERROR_BODY_BYTES).string() else body?.string().orEmpty()
     }
@@ -112,7 +119,7 @@ fun Response.toHttpException(cause: Throwable? = null, readFromPeekBody: Boolean
             if (body.isBlank()) {
                 HttpException("HTTP $code ${message.ifBlank { "request failed" }}")
             } else {
-                Json.parseToJsonElement(body).parseErrorDetail(code)
+                Json.parseToJsonElement(body).parseErrorDetail(code, googleResponse)
             }
         }
         .getOrElse { error ->
@@ -276,6 +283,25 @@ internal fun Throwable.providerFailureDiagnosticFields(
 fun Throwable.recordProviderFailure(provider: String, params: TextGenerationParams) =
     recordProviderFailure(provider, params.model.id.toString(), params.diagnosticContext)
 
+private data class GoogleStructureError(val path: String, val reason: String)
+
+// Google can echo arguments, user text and tool names in error.message. Emit constants only.
+private fun googleStructureError(message: String): GoogleStructureError? {
+    val text = message.lowercase().replace("_", "").replace(" ", "")
+    return when {
+        "thoughtsignature" in text -> GoogleStructureError("contents.parts.thought_signature", "INVALID_THOUGHT_SIGNATURE")
+        "functionresponse" in text -> GoogleStructureError("contents.parts.function_response", "INVALID_FUNCTION_RESPONSE")
+        "functioncall" in text -> GoogleStructureError("contents.parts.function_call", "INVALID_FUNCTION_CALL")
+        "role" in text || "userturn" in text || "modelturn" in text ->
+            GoogleStructureError("contents.role", "INVALID_TURN_ROLE")
+        "parts" in text -> GoogleStructureError("contents.parts", "INVALID_PARTS")
+        "contents" in text -> GoogleStructureError("contents", "INVALID_CONTENTS")
+        "functiondeclarations" in text -> GoogleStructureError("tools.function_declarations", "INVALID_FUNCTION_DECLARATION")
+        "systeminstruction" in text -> GoogleStructureError("system_instruction", "INVALID_SYSTEM_INSTRUCTION")
+        "generationconfig" in text -> GoogleStructureError("generation_config", "INVALID_GENERATION_CONFIG")
+        else -> null
+    }
+}
 private fun JsonObject.googleBadRequestDetails(): GoogleBadRequestDiagnostics? {
     val details = get("details") as? JsonArray ?: return null
     val badRequest = details.filterIsInstance<JsonObject>().firstOrNull { detail ->
@@ -309,6 +335,12 @@ internal fun normalizeGoogleProtocolPath(value: String): String? {
         }
         val compact = segment.filter(Char::isLetterOrDigit).lowercase()
         val protocolSegment = when (compact) {
+            "functionresponse" -> "function_response"
+            "functioncall" -> "function_call"
+            "thoughtsignature" -> "thought_signature"
+            "systeminstruction" -> "system_instruction"
+            "generationconfig" -> "generation_config"
+            "contents", "parts", "role" -> compact
             "functiondeclarations" -> "function_declarations"
             "anyof" -> "any_of"
             "oneof" -> "one_of"

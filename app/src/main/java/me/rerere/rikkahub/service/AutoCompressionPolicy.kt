@@ -124,7 +124,10 @@ internal fun currentCompressionContextTokens(conversation: Conversation): Long {
 }
 
 internal fun estimateToolOutputsTokens(executedTools: List<UIMessagePart.Tool>): Long =
-    executedTools.sumOf { estimateCompressionTokens("${it.toolName}: ${it.output}").toLong() }
+    executedTools.sumOf { tool ->
+        val nameTokens = if (tool.toolName.isBlank()) 0 else estimateCompressionTokens(tool.toolName)
+        nameTokens.toLong() + tool.output.sumOf(::estimateContextPartTokens)
+    }
 
 internal fun midTurnCompressionPlan(
     conversation: Conversation,
@@ -154,6 +157,32 @@ internal fun midTurnCompressionPlan(
 }
 
 private fun estimateContextMessageTokens(message: UIMessage): Int =
-    estimateCompressionTokens("${message.role}: ${message.parts}")
+    message.parts.sumOf(::estimateContextPartTokens)
+
+private fun estimateContextPartTokens(part: UIMessagePart): Int = when (part) {
+    is UIMessagePart.Text -> if (part.text.isEmpty()) 0 else estimateCompressionTokens(part.text)
+    is UIMessagePart.Tool -> {
+        val nameTokens = if (part.toolName.isEmpty()) 0 else estimateCompressionTokens(part.toolName)
+        val inputTokens = if (part.input.isEmpty()) 0 else estimateCompressionTokens(part.input)
+        nameTokens + inputTokens + part.output.sumOf(::estimateContextPartTokens)
+    }
+    is UIMessagePart.ToolCall -> {
+        val nameTokens = if (part.toolName.isEmpty()) 0 else estimateCompressionTokens(part.toolName)
+        val argTokens = if (part.arguments.isEmpty()) 0 else estimateCompressionTokens(part.arguments)
+        nameTokens + argTokens
+    }
+    is UIMessagePart.ToolResult -> {
+        val nameTokens = if (part.toolName.isEmpty()) 0 else estimateCompressionTokens(part.toolName)
+        nameTokens + estimateCompressionTokens(part.content.toString())
+    }
+    is UIMessagePart.Document -> if (part.fileName.isEmpty()) 0 else estimateCompressionTokens(part.fileName)
+    // Historical reasoning chains, internal metadata/signatures, and binary media URIs are not sent as plain text.
+    is UIMessagePart.Reasoning,
+    is UIMessagePart.Image,
+    is UIMessagePart.Video,
+    is UIMessagePart.Audio,
+    UIMessagePart.Search,
+    -> 0
+}
 
 private fun Int?.orZero(): Int = this ?: 0

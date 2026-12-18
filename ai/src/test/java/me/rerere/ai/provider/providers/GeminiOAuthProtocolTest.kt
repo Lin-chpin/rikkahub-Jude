@@ -33,8 +33,9 @@ class GeminiOAuthProtocolTest {
             TextGenerationParams(Model(modelId = "gemini-test")),
         )
 
-        val part = request.getValue("contents").jsonArray.single().jsonObject
-            .getValue("parts").jsonArray.single().jsonObject
+        val contents = request.getValue("contents").jsonArray
+        assertEquals(listOf("user", "model"), contents.map { it.jsonObject.getValue("role").jsonPrimitive.content })
+        val part = contents.last().jsonObject.getValue("parts").jsonArray.single().jsonObject
         assertEquals("YWJj", part.getValue("inlineData").jsonObject.getValue("data").jsonPrimitive.content)
         assertEquals("image/jpeg", part.getValue("inlineData").jsonObject.getValue("mimeType").jsonPrimitive.content)
         assertEquals("signed", part.getValue("thoughtSignature").jsonPrimitive.content)

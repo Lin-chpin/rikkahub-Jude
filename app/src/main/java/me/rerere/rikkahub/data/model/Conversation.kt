@@ -36,7 +36,8 @@ data class Conversation(
     val compressedMessageNodeIds: Set<Uuid> = emptySet(),
     val autoCompressConfig: AutoCompressConfig? = null,
     @Transient
-    val newConversation: Boolean = false
+    val newConversation: Boolean = false,
+    val compressedSummaryStateJson: String? = null,
 ) {
     val files: List<Uri>
         get() {
@@ -161,12 +162,15 @@ data class Conversation(
         nodeIdsToCompress: Set<Uuid>,
         newAutoCompressConfig: AutoCompressConfig?,
         expectedMessages: Map<Uuid, UIMessage> = emptyMap(),
+        expectedSummaryStateJson: String? = null,
+        newSummaryStateJson: String? = null,
     ): Conversation? {
         if (newSummary.isNullOrBlank()) return null
 
         val normalized = normalizeCompressionState()
         if (
             normalized.compressedSummary != expectedSummary ||
+            normalized.compressedSummaryStateJson != expectedSummaryStateJson ||
             normalized.activeCompressedMessageNodeIds != expectedCompressedNodeIds
         ) {
             return null
@@ -191,6 +195,7 @@ data class Conversation(
 
         return normalized.copy(
             compressedSummary = newSummary,
+            compressedSummaryStateJson = newSummaryStateJson,
             compressedMessageNodeIds = normalized.activeCompressedMessageNodeIds + applicableNodeIds,
             autoCompressConfig = newAutoCompressConfig ?: normalized.autoCompressConfig,
         ).normalizeCompressionState()
@@ -218,6 +223,7 @@ data class Conversation(
 
         return ConversationForkCompressionState(
             summary = compressedSummary,
+            summaryStateJson = compressedSummaryStateJson,
             compressedNodeIds = remappedCompressedNodeIds,
         )
     }
@@ -253,6 +259,7 @@ data class Conversation(
         return copy(
             messageNodes = updatedNodes,
             compressedSummary = if (removesCompressedContext) null else compressedSummary,
+            compressedSummaryStateJson = if (removesCompressedContext) null else compressedSummaryStateJson,
             compressedMessageNodeIds = if (removesCompressedContext) emptySet() else compressedMessageNodeIds,
         )
     }
@@ -386,6 +393,7 @@ data class AutoCompressConfig(
 data class ConversationForkCompressionState(
     val summary: String? = null,
     val compressedNodeIds: Set<Uuid> = emptySet(),
+    val summaryStateJson: String? = null,
 )
 
 fun Conversation.messagesForGeneration(messageRange: ClosedRange<Int>? = null): List<UIMessage> {

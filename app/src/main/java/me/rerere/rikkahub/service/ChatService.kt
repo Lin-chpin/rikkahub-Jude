@@ -1871,11 +1871,11 @@ class ChatService(
         settings: Settings,
         assistant: Assistant,
         speakers: CompressionSpeakers,
-    ): ConversationCompressionWorkflow {
+    ): StructuredSummaryWorkflow {
         val generator = CompressionTextGenerator(
             providerManager, settings, speakers, settings.findModelById(assistant.chatModelId ?: settings.chatModelId),
         )
-        return ConversationCompressionWorkflow(
+        val legacy = ConversationCompressionWorkflow(
             estimateInput = { request ->
                 estimateCompressionTokens(renderCompressionPrompt(settings, request.content, request.targetTokens,
                     request.additionalContext, requiredInstructions = request.requiredInstructions, speakers = speakers))
@@ -1883,9 +1883,10 @@ class ChatService(
             generate = { request -> generator.generate(request.content, request.targetTokens,
                 request.additionalContext, request.requiredInstructions) },
         )
+        return StructuredSummaryWorkflow(legacy, speakers, generator::generateRawPrompt)
     }
 
-    suspend fun cleanCompressedSummary(conversationId: Uuid): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun deduplicateCompressedSummary(conversationId: Uuid): Result<String> = withContext(Dispatchers.IO) {
         val session = getOrCreateSession(conversationId)
         session.withRefSuspend {
             var details = ""
@@ -1896,13 +1897,13 @@ class ChatService(
                 val assistant = checkNotNull(settings.getAssistantById(base.assistantId))
                 val speakers = CompressionSpeakers.from(settings.displaySetting.userNickname, assistant.name)
                 val known = compressionReferences(settings, assistant, base)
-                val result = compressionWorkflow(settings, assistant, speakers).cleanExistingSummary(
-                    summary, known.promptSection, known.dedupeTargets,
+                val result = compressionWorkflow(settings, assistant, speakers).deduplicate(
+                    summary, base.compressedSummaryStateJson, known,
                 )
                 details = result.diagnosticDetails()
                 currentCoroutineContext().ensureActive()
                 mutateConversation(conversationId) { latest ->
-                    checkNotNull(latest.withCleanedSummary(base, result.summary)) {
+                    checkNotNull(latest.withCleanedSummary(base, result.summary, result.stateJson)) {
                         "Conversation summary changed during cleanup"
                     }
                 }
@@ -1964,17 +1965,18 @@ class ChatService(
         val compressionResult = compressionWorkflow(settings, compressionAssistant, speakers).compress(
             messageTexts = renderConversationCompressionMessages(messagesToCompress, compressionToday, speakers),
             previousSummary = expectedSummary,
+            previousStateJson = compressionBase.compressedSummaryStateJson,
             previousSummaryRange = summaryRange,
             targetTokens = targetTokens,
             additionalInstructions = "",
-            knownContext = knownContext.promptSection,
-            dedupeTargets = knownContext.dedupeTargets,
+            known = knownContext,
         )
         val summaryForPrompt = compressionResult.summary
         compressionDiagnostics.record(
             conversationId, "compress.generated", compressionBase,
             details = compressionResult.diagnosticDetails(),
         )
+        currentCoroutineContext().ensureActive()
         val nodeIdsToCompress = nodesToCompress.mapTo(mutableSetOf()) { it.id }
         var accepted = false
         mutateConversation(conversationId) { latest ->
@@ -1982,6 +1984,8 @@ class ChatService(
                 expectedSummary = expectedSummary,
                 expectedCompressedNodeIds = expectedCompressedNodeIds,
                 newSummary = summaryForPrompt,
+                expectedSummaryStateJson = compressionBase.compressedSummaryStateJson,
+                newSummaryStateJson = compressionResult.stateJson,
                 nodeIdsToCompress = nodeIdsToCompress,
                 newAutoCompressConfig = autoCompressConfig?.copy(keepRecentMessages = effectiveKeepRecentMessages),
                 expectedMessages = nodesToCompress.associate { it.id to it.currentMessage },
@@ -2560,6 +2564,7 @@ class ChatService(
             modeInjectionIds = currentConversation.modeInjectionIds,
             lorebookIds = currentConversation.lorebookIds,
             compressedSummary = forkCompressionState.summary,
+            compressedSummaryStateJson = forkCompressionState.summaryStateJson,
             compressedMessageNodeIds = forkCompressionState.compressedNodeIds,
             autoCompressConfig = currentConversation.autoCompressConfig,
         )
