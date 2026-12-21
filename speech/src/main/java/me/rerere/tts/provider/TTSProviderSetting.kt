@@ -8,10 +8,12 @@ import kotlin.uuid.Uuid
 sealed class TTSProviderSetting {
     abstract val id: Uuid
     abstract val name: String
+    abstract val voiceWorldbook: String
 
     abstract fun copyProvider(
         id: Uuid = this.id,
         name: String = this.name,
+        voiceWorldbook: String = if (id == this.id) this.voiceWorldbook else "",
     ): TTSProviderSetting
 
     @Serializable
@@ -23,15 +25,18 @@ sealed class TTSProviderSetting {
         val baseUrl: String = "https://api.openai.com/v1",
         val speechPath: String = "/audio/speech",
         val model: String = "gpt-4o-mini-tts",
-        val voice: String = "alloy"
+        val voice: String = "alloy",
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -44,15 +49,18 @@ sealed class TTSProviderSetting {
         val apiKey: String = "",
         val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta",
         val model: String = "gemini-2.5-flash-preview-tts",
-        val voiceName: String = "Kore"
+        val voiceName: String = "Kore",
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -64,14 +72,17 @@ sealed class TTSProviderSetting {
         override var name: String = "System TTS",
         val speechRate: Float = 1.0f,
         val pitch: Float = 1.0f,
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -88,6 +99,7 @@ sealed class TTSProviderSetting {
         val speed: Float = 1.0f,
         val emotion: String? = null,
         val languageBoost: String? = null,
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         companion object {
             const val DEFAULT_MODEL = "speech-2.8-turbo"
@@ -119,10 +131,12 @@ sealed class TTSProviderSetting {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -136,15 +150,18 @@ sealed class TTSProviderSetting {
         val baseUrl: String = "https://dashscope.aliyuncs.com/api/v1",
         val model: String = "qwen3-tts-flash",
         val voice: String = "Cherry",
-        val languageType: String = "Auto"
+        val languageType: String = "Auto",
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -157,15 +174,18 @@ sealed class TTSProviderSetting {
         val apiKey: String = "",
         val baseUrl: String = "https://api.groq.com/openai/v1",
         val model: String = "canopylabs/orpheus-v1-english",
-        val voice: String = "austin"
+        val voice: String = "austin",
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -178,15 +198,18 @@ sealed class TTSProviderSetting {
         val apiKey: String = "",
         val baseUrl: String = "https://api.x.ai/v1",
         val voiceId: String = "eve",
-        val language: String = "auto"
+        val language: String = "auto",
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -207,6 +230,10 @@ sealed class TTSProviderSetting {
         val useSpeakerBoost: Boolean = true,
         val style: Float = 0.0f,
         val speed: Float = 1.0f,
+        // An explicit empty value distinguishes a cleared worldbook from a pre-migration backup.
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         companion object {
             const val MIN_STABILITY = 0.0f
@@ -222,10 +249,12 @@ sealed class TTSProviderSetting {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -239,15 +268,18 @@ sealed class TTSProviderSetting {
         val apiKey: String = "",
         val baseUrl: String = "https://api.xiaomimimo.com/v1",
         val model: String = "mimo-v2-tts",
-        val voice: String = "mimo_default"
+        val voice: String = "mimo_default",
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         override fun copyProvider(
             id: Uuid,
             name: String,
+            voiceWorldbook: String,
         ): TTSProviderSetting {
             return this.copy(
                 id = id,
                 name = name,
+                voiceWorldbook = voiceWorldbook,
             )
         }
     }
@@ -261,6 +293,7 @@ sealed class TTSProviderSetting {
         val model: String = DEFAULT_MODEL,
         val voiceId: String = "",
         val speed: Float = 1.0f,
+        override val voiceWorldbook: String = "",
     ) : TTSProviderSetting() {
         companion object {
             const val DEFAULT_MODEL = "s2.1-pro"
@@ -269,7 +302,8 @@ sealed class TTSProviderSetting {
             val MODEL_OPTIONS = listOf("s2.1-pro", "s2.1-pro-free")
         }
 
-        override fun copyProvider(id: Uuid, name: String): TTSProviderSetting = copy(id = id, name = name)
+        override fun copyProvider(id: Uuid, name: String, voiceWorldbook: String): TTSProviderSetting =
+            copy(id = id, name = name, voiceWorldbook = voiceWorldbook)
     }
 
     companion object {
@@ -318,3 +352,6 @@ fun TTSProviderSetting.supportsElevenLabsAudioTags(): Boolean =
 /** Only live calls opt into Turbo; saved provider settings and ordinary TTS stay unchanged. */
 fun TTSProviderSetting.ElevenLabs.forRealtimeCall(): TTSProviderSetting.ElevenLabs =
     if (fullDuplex && isElevenLabsV4Family()) copy(model = "eleven_v4_turbo") else this
+
+fun TTSProviderSetting.withVoiceWorldbook(value: String): TTSProviderSetting =
+    copyProvider(voiceWorldbook = value)

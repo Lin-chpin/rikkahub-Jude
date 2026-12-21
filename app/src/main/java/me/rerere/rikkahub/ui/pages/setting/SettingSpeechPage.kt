@@ -107,6 +107,7 @@ private fun TTSProviderSetting.normalizeKnownTtsProvider(): TTSProviderSetting {
                 TTSProviderSetting.MiMo(
                     id = id,
                     name = name.ifBlank { "MiMo TTS" },
+                    voiceWorldbook = voiceWorldbook,
                     apiKey = apiKey,
                     baseUrl = baseUrl,
                     model = model,

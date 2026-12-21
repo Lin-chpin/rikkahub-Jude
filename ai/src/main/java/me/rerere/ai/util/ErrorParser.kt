@@ -16,6 +16,7 @@ import me.rerere.common.http.RateLimitTiming
 import me.rerere.common.http.parseRateLimitTimingFromHeaders
 import me.rerere.common.http.parseRateLimitTimingFromJson
 import me.rerere.common.http.privateFailureDiagnosticDetail
+import me.rerere.common.http.safeUpstreamCode
 import okhttp3.Response
 
 class HttpException(
@@ -32,6 +33,7 @@ class HttpException(
     val googleErrorDomain: String? = null,
     val retryAfterSeconds: Long? = null,
     val quotaResetAt: String? = null,
+    val miniMaxError: Boolean = false,
 ) : RuntimeException(message, cause)
 
 class ProviderResponseParseException(
@@ -59,6 +61,7 @@ internal fun Throwable?.withHttpStatus(response: Response?): Throwable? =
             googleErrorDomain = parsed?.googleErrorDomain,
             retryAfterSeconds = timing.retryAfterSeconds,
             quotaResetAt = timing.quotaResetAt,
+            miniMaxError = parsed?.miniMaxError == true,
         )
     } else this
 
@@ -73,8 +76,15 @@ private fun Throwable?.findHttpException(): HttpException? {
 }
 
 fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null, googleResponse: Boolean = false): HttpException {
-    val errorObject = (this as? JsonObject)?.get("error") as? JsonObject ?: this as? JsonObject
-    val code = errorObject?.get("code")?.textOrNull()?.safeProviderIdentifier()
+    val root = this as? JsonObject
+    val base = root?.get("base_resp") as? JsonObject
+    val miniMaxCode = base?.get("status_code").textOrNull()?.takeIf { it.toIntOrNull()?.let { n -> n > 0 } == true }
+    val errorObject = root?.get("error") as? JsonObject ?: root?.get("detail") as? JsonObject ?: root
+    val code = miniMaxCode ?: errorObject?.get("code").textOrNull()?.safeProviderIdentifier()
+        ?: errorObject?.get("error_code").textOrNull()?.safeProviderIdentifier()
+        ?: root?.get("code").textOrNull()?.safeProviderIdentifier()
+        ?: safeUpstreamCode(root?.get("error_code").textOrNull())
+        ?: safeUpstreamCode(root?.get("error").textOrNull())
     val hasGoogleErrorShape = errorObject?.get("status")?.textOrNull()?.uppercase() in GOOGLE_RPC_STATUSES ||
         (errorObject?.get("details") as? JsonArray)?.any { detail ->
             (detail as? JsonObject)?.get("@type")?.textOrNull()?.startsWith("type.googleapis.com/google.rpc.") == true
@@ -94,7 +104,9 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null, googleResponse: Bo
         message = "Provider reported an error",
         statusCode = statusCode,
         providerCode = code,
-        providerType = errorObject?.get("type")?.textOrNull()?.safeProviderIdentifier(),
+        miniMaxError = miniMaxCode != null,
+        providerType = errorObject?.get("type").textOrNull()?.safeProviderIdentifier()
+            ?: errorObject?.get("error_type").textOrNull()?.safeProviderIdentifier(),
         providerStatus = errorObject?.get("status")?.textOrNull()
             ?.safeProviderIdentifier()?.uppercase(),
         violationCount = badRequest?.violationCount,
@@ -105,6 +117,34 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null, googleResponse: Bo
         retryAfterSeconds = timing.retryAfterSeconds,
         quotaResetAt = timing.quotaResetAt,
     )
+}
+
+// Some compatible endpoints return a structured rejection with HTTP 200, including
+// during an SSE handshake. Leave ordinary response payloads and null error fields alone.
+internal fun JsonObject.reportedProviderError(): HttpException? {
+    val status = (get("base_resp") as? JsonObject)?.get("status_code").textOrNull()?.toIntOrNull()
+    val error = get("error")
+    val explicit = error is JsonObject || error.textOrNull()?.let { it.isNotBlank() && it != "false" && it != "0" } == true
+    val code = safeUpstreamCode(get("code").textOrNull() ?: get("error_code").textOrNull())
+    val detail = get("detail") as? JsonObject
+    val detailError = detail != null && !containsKey("choices") && !containsKey("candidates") &&
+        !containsKey("output") && !containsKey("content") &&
+        listOf("status", "code", "type", "error_code", "error_type").any { key ->
+            val id = safeUpstreamCode(detail[key].textOrNull())
+            id != null && id != "200" && (key != "status" || id.toLongOrNull() == null)
+        }
+    return if (explicit || detailError || (status != null && status != 0) || get("type").textOrNull() == "error" ||
+        (code != null && code != "200" && ("message" in this || "error_code" in this))
+    ) parseErrorDetail() else null
+}
+
+internal fun Response.streamProviderError(cause: Throwable?): HttpException? {
+    if (!isSuccessful) return toHttpException(cause)
+    if (cause !is IllegalStateException || !cause.message.orEmpty().startsWith("Invalid content-type:")) return null
+    return runCatching {
+        val body = Json.parseToJsonElement(peekBody(MAX_PROVIDER_ERROR_BODY_BYTES).string()) as? JsonObject
+        body?.reportedProviderError()
+    }.getOrNull()
 }
 
 fun Response.toHttpException(
@@ -147,6 +187,7 @@ fun Response.toHttpException(
         googleErrorDomain = parsed.googleErrorDomain,
         retryAfterSeconds = timing.retryAfterSeconds,
         quotaResetAt = timing.quotaResetAt,
+        miniMaxError = parsed.miniMaxError,
     ).also { wrapped ->
         if (parsed.cause != null && cause != null && parsed.cause !== cause) {
             wrapped.addSuppressed(cause)
@@ -181,7 +222,7 @@ internal fun String.safeProviderIdentifier(): String? {
     val normalized = lowercase()
     return normalized.takeIf {
         providerIdentifierPattern.matches(this) &&
-            (it in knownSafeProviderIdentifiers || it.matches(Regex("[0-9]{1,10}")))
+            (it in knownSafeProviderIdentifiers || safeUpstreamCode(it) != null || it.matches(Regex("[0-9]{1,10}")))
     }
 }
 

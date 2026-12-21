@@ -12,6 +12,13 @@ class ModeInjectionReorderTest {
     }
 
     @Test
+    fun canReorderFromIndexZeroWithoutPinnedWorldbook() {
+        val moved = reorderModeInjections(prompts, item(0, 0), item(7, 7))
+        assertEquals(prompts.drop(1) + prompts.first(), moved)
+        assertEquals(prompts, reorderModeInjections(requireNotNull(moved), item(7, 0), item(0, 1)))
+    }
+
+    @Test
     fun movesFirstPromptToLastPastPinnedCard() {
         val original = prompts.toList()
         val result = reorderModeInjections(prompts, item(1, 0), item(8, 7))

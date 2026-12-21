@@ -10,6 +10,7 @@ import me.rerere.tts.model.AudioChunk
 import me.rerere.tts.model.AudioFormat
 import me.rerere.tts.model.TTSRequest
 import me.rerere.tts.provider.TTSProvider
+import me.rerere.common.http.extractUpstreamCode
 import me.rerere.tts.provider.TTSProviderKind
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.tts.provider.TTSResponseParsingException
@@ -40,6 +41,9 @@ internal fun decodeGeminiTtsAudio(responseJson: String): ByteArray {
         throw error
     } catch (error: Exception) {
         if (error is TTSResponseParsingException) throw error
+        extractUpstreamCode(responseJson)?.takeUnless { it in setOf("0", "1", "2", "200") }?.let {
+            throw speechProviderFailure(TTSProviderKind.GEMINI, it)
+        }
         throw TTSResponseParsingException(TTSProviderKind.GEMINI, error)
     }
 }

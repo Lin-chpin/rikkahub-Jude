@@ -14,6 +14,8 @@ import me.rerere.tts.model.AudioChunk
 import me.rerere.tts.model.AudioFormat
 import me.rerere.tts.model.TTSRequest
 import me.rerere.tts.provider.TTSProvider
+import me.rerere.common.http.extractUpstreamCode
+import me.rerere.tts.provider.TTSProviderException
 import me.rerere.tts.provider.TTSProviderKind
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.tts.provider.TTSResponseParsingException
@@ -58,6 +60,11 @@ internal fun decodeMiMoAudioData(data: String): ByteArray? {
         if (payload == "[DONE]") return null
         // 非 [DONE] 的 data 视为 JSON 片段 解析失败直接上抛
         val chunk = mimoJson.decodeFromString<MiMoChunk>(payload)
+        if (chunk.choices.isEmpty()) {
+            extractUpstreamCode(payload)?.takeUnless { it in setOf("0", "1", "2", "200") }?.let {
+                throw speechProviderFailure(TTSProviderKind.MIMO, it)
+            }
+        }
         val encoded = chunk.choices.firstOrNull()?.delta?.audio?.data ?: return null
         // 空字符串视为无音频片段
         if (encoded.isBlank()) return null
@@ -65,7 +72,7 @@ internal fun decodeMiMoAudioData(data: String): ByteArray? {
     } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
     } catch (error: Exception) {
-        if (error is TTSResponseParsingException) throw error
+        if (error is TTSResponseParsingException || error is TTSProviderException) throw error
         throw TTSResponseParsingException(TTSProviderKind.MIMO, error)
     }
 }
@@ -113,7 +120,9 @@ internal class MiMoSseProcessor(
             }
 
             is SseEvent.Failure -> {
-                if (event.responseFormatInvalid) throw TTSResponseParsingException(TTSProviderKind.MIMO, event.throwable)
+                if (event.responseFormatInvalid && event.safeErrorCode == null && event.safeErrorType == null) {
+                    throw TTSResponseParsingException(TTSProviderKind.MIMO, event.throwable)
+                }
                 throw createTTSProviderSseFailure(
                     TTSProviderKind.MIMO,
                     event.response?.takeIf { !it.isSuccessful }?.code,

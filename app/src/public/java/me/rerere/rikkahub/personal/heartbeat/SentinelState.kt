@@ -69,7 +69,8 @@ data class SentinelState(
         ordinaryNotBeforeMillis = 0, pauseReason = reason,
     )
     fun invalidate() = copy(revision = revision + 1)
-    fun canObserve(now: Long) = pauseReason == null && (active || now >= ordinaryNotBeforeMillis)
+    fun canObserve(now: Long, bypassCooldown: Boolean = false) =
+        pauseReason == null && (bypassCooldown || active || now >= ordinaryNotBeforeMillis)
 }
 
 fun HeartbeatConfig.forCurrentCycle(state: SentinelState): HeartbeatConfig =

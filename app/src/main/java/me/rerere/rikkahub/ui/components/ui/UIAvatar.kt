@@ -289,6 +289,8 @@ fun UIAvatar(
             onDismissRequest = {
                 showUrlInput = false
             },
+            modifier = Modifier.inputDialogInsets(),
+            properties = InputDialogProperties,
             title = {
                 Text(text = stringResource(id = R.string.avatar_url_dialog_title))
             },

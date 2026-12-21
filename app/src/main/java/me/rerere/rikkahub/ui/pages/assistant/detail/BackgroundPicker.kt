@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
 import android.net.Uri
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -261,6 +263,8 @@ fun BackgroundPicker(
             onDismissRequest = {
                 showUrlInput = false
             },
+            modifier = Modifier.inputDialogInsets(),
+            properties = InputDialogProperties,
             title = {
                 Text(stringResource(R.string.assistant_page_enter_image_url))
             },

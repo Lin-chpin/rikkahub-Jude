@@ -1,7 +1,7 @@
 package me.rerere.rikkahub.data.ai.prompts
 
-/** Shared editable performance guidance for ElevenLabs v3/v4 call and chat speech. */
-internal val ELEVENLABS_AUDIO_TAG_LANGUAGE_RULE: String = """
+// Preserve the old built-in text only when upgrading configurations that predate per-provider worldbooks.
+private val ELEVENLABS_AUDIO_TAG_LANGUAGE_RULE: String = """
     Every ElevenLabs audio tag must be written in English, even when the spoken dialogue is Chinese.
     Keep spoken dialogue in its natural language. Tags may be concise free-form English directions,
     not only items from a fixed catalog; never put Chinese characters or other non-English words
@@ -48,16 +48,3 @@ internal val DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT: String = """
     sentences for steady explanations. Let the previous line's emotion linger into the next one instead
     of resetting to a neutral narrator voice.
 """.trimIndent() + "\n\n" + ELEVENLABS_AUDIO_TAG_LANGUAGE_RULE
-
-internal fun buildElevenLabsVoiceDirectorGuidance(
-    prompt: String = DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT,
-): String {
-    val guidance = prompt.trim()
-    return if (guidance.endsWith(ELEVENLABS_AUDIO_TAG_LANGUAGE_RULE)) {
-        guidance
-    } else {
-        listOf(guidance, ELEVENLABS_AUDIO_TAG_LANGUAGE_RULE)
-            .filter(String::isNotBlank)
-            .joinToString("\n\n")
-    }
-}

@@ -170,9 +170,9 @@ fun ErrorCard(
     DiagnosticBundleExportConfirmationDialog(
         visible = showExportConfirmation,
         onDismiss = { showExportConfirmation = false },
-        onConfirm = {
+        onConfirm = { format ->
             showExportConfirmation = false
-            scope.launchDiagnosticBundleExport(context)
+            scope.launchDiagnosticBundleExport(context, format)
         },
     )
 

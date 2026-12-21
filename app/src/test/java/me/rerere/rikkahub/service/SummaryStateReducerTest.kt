@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import me.rerere.rikkahub.data.model.CompressedSummaryState
@@ -14,6 +15,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SummaryStateReducerTest {
+    private val today = LocalDate(2027, 1, 2)
     private val state = CompressedSummaryState(
         compressionEpoch = 3,
         stableFacts = listOf(
@@ -21,7 +23,7 @@ class SummaryStateReducerTest {
             SummaryEntry("F2", "生图", "旧规则", 1, 2),
         ),
         recentEvents = listOf(
-            SummaryEntry("E1", "纠错", "纠正风格", 0, 1, "12-16"),
+            SummaryEntry("E1", "纠错", "纠正风格", 0, 1, "2026-12-16"),
             SummaryEntry("E7", "构图", "确认构图", 2, 2),
         ),
         openTodos = listOf(SummaryEntry("T1", "投递", "准备简历", 1, 1)),
@@ -42,8 +44,8 @@ class SummaryStateReducerTest {
 
         val restored = Json.decodeFromString<CompressedSummaryState>(Json.encodeToString(next))
         val add = EntryAdd(Section.RECENT_EVENTS, "面试", "已约好", "12-17")
-        val event = SummaryStateReducer.apply(restored, SummaryPatch(adds = listOf(add))).state.recentEvents.single()
-        assertEquals(SummaryEntry("E8", "面试", "已约好", 5, 5, "12-17"), event)
+        val event = SummaryStateReducer.apply(restored, SummaryPatch(adds = listOf(add)), today = today).state.recentEvents.single()
+        assertEquals(SummaryEntry("E8", "面试", "已约好", 5, 5, "2026-12-17"), event)
     }
 
     @Test fun unknownIdsAndWrongSectionTargetsCannotRemoveValidSources() {
@@ -98,9 +100,9 @@ class SummaryStateReducerTest {
         assertTrue(patchView.contains("\"age\":2"))
         val aged = SummaryStateReducer.apply(state, SummaryPatch()).state
         assertEquals(state.recentEvents, aged.recentEvents)
-        assertTrue(aged.recentEvents.all(aged::isStale))
+        assertTrue(aged.recentEvents.all { aged.isStale(it) })
         assertThrows(IllegalArgumentException::class.java) {
-            SummaryStateReducer.apply(state, SummaryPatch(), allowAdds = false)
+            SummaryStateReducer.apply(state, SummaryPatch(), allowAdds = false, today = LocalDate(2026, 12, 23))
         }
         assertThrows(IllegalArgumentException::class.java) {
             SummaryStateReducer.apply(
@@ -118,7 +120,7 @@ class SummaryStateReducerTest {
     @Test fun promptProjectionOmitsInternalMetadataAndInvalidStateIsRejected() {
         assertEquals(
             "[前情摘要]\n\n### 稳定事实\n- 语言：中文\n- 生图：旧规则" +
-                "\n\n### 近期发展\n- 12-16 纠错：纠正风格\n- 构图：确认构图\n\n### 当前待办\n- 投递：准备简历",
+                "\n\n### 近期发展\n- 2026-12-16 纠错：纠正风格\n- 构图：确认构图\n\n### 当前待办\n- 投递：准备简历",
             state.renderForPrompt(),
         )
         assertFalse(state.copy(schemaVersion = 2).isValid())
@@ -136,7 +138,7 @@ class SummaryStateReducerTest {
                 ),
             ),
         ).state
-        assertEquals(SummaryEntry("E8", "绘图进展", "已纠错并确认构图", 4, 4, "12-16"), merged.recentEvents.single())
+        assertEquals(SummaryEntry("E8", "绘图进展", "已纠错并确认构图", 4, 4, "2026-12-16"), merged.recentEvents.single())
     }
 
     @Test fun mergingRecentEventsWithTargetIdUsesLatestDateAcrossNewYear() {
@@ -171,8 +173,89 @@ class SummaryStateReducerTest {
                     EntryMerge(listOf("E1", "E2"), Section.RECENT_EVENTS, "E1", "进展", "年末提交并元旦跟进"),
                 ),
             ),
+            today = today,
         ).state
-        assertEquals(SummaryEntry("E1", "进展", "年末提交并元旦跟进", 0, 3, "01-02"), legacyMerged.recentEvents.single())
+        assertEquals(SummaryEntry("E1", "进展", "年末提交并元旦跟进", 0, 3, "2027-01-02"), legacyMerged.recentEvents.single())
+    }
+
+    @Test fun mixedEventDatesUseCalendarOrderEvenWhenOldEventWasUpdatedLater() {
+        val mixed = state.copy(recentEvents = listOf(
+            SummaryEntry("E1", "初稿", "年末完成", 0, 3, "12-31"),
+            SummaryEntry("E2", "修改", "元旦确认", 0, 1, "2027-01-01"),
+        ))
+        val merged = SummaryStateReducer.apply(mixed, SummaryPatch(merges = listOf(
+            EntryMerge(listOf("E1", "E2"), Section.RECENT_EVENTS, "E1", "进展", "进展：元旦确认"),
+        )), today = today).state.recentEvents.single()
+        assertEquals("2027-01-01", merged.eventDate)
+        assertEquals("元旦确认", merged.content)
+    }
+
+    @Test fun bootstrapAndSubsequentWritesCleanOnlyExactTopicPrefixesInAllSections() {
+        val initial = SummaryStateReducer.bootstrap(listOf(
+            EntryAdd(Section.STABLE_FACTS, "偏好", "偏好：偏好: 中文"),
+            EntryAdd(Section.RECENT_EVENTS, "12-31出行", "12-31出行：返程", "12-31"),
+            EntryAdd(Section.OPEN_TODOS, "预约", "预约: 明早挂号"),
+            EntryAdd(Section.OPEN_TODOS, "清单", "清单内容：买菜"),
+        ), today)
+        assertEquals("中文", initial.stableFacts.single().content)
+        assertEquals("2026-12-31", initial.recentEvents.single().eventDate)
+        assertEquals("返程", initial.recentEvents.single().content)
+        assertEquals(listOf("明早挂号", "清单内容：买菜"), initial.openTodos.map { it.content })
+        val next = SummaryStateReducer.apply(initial, SummaryPatch(
+            updates = listOf(EntryUpdate("F1", content = "偏好：英文")),
+            adds = listOf(EntryAdd(Section.RECENT_EVENTS, "出行", "出行：出发", "12-30")),
+        ), today = today).state
+        assertEquals("英文", next.stableFacts.single().content)
+        assertEquals("返程\n出发", next.recentEvents.single().content)
+        assertEquals("2026-12-31", next.recentEvents.single().eventDate)
+    }
+
+    @Test fun oldChinesePrefixesAreCleanedWithoutChangingAgeOrCollidingTopics() {
+        val old = state.copy(recentEvents = listOf(
+            SummaryEntry("E1", "12-19榴莲日", "2026-12-19琳琳买了榴莲", 0, 1, "2026-12-19"),
+            SummaryEntry("E2", "12-15购物", "12-15买鞋", 0, 2, "12-15"),
+            SummaryEntry("E3", "购物", "买菜", 0, 2, "12-16"),
+        ))
+        val next = SummaryStateReducer.apply(old, SummaryPatch(), today = today).state
+        assertEquals(old.recentEvents[0].copy(topic = "榴莲日", content = "琳琳买了榴莲"), next.recentEvents[0])
+        assertEquals(old.recentEvents[1].copy(content = "买鞋", eventDate = "2026-12-15"), next.recentEvents[1])
+        assertEquals(old.recentEvents[2].copy(eventDate = "2026-12-16"), next.recentEvents[2])
+        assertFalse(next.renderForPatch().contains("12-19榴莲日"))
+        val added = SummaryStateReducer.apply(old, SummaryPatch(
+            updates = listOf(EntryUpdate("E1", content = "12-19买了榴莲")),
+            adds = listOf(EntryAdd(Section.RECENT_EVENTS, "榴莲日", "分给朋友", "2026-12-19")),
+        ), today = today)
+        assertEquals(1, added.mergedCount)
+        assertEquals("买了榴莲\n分给朋友", added.state.recentEvents.first().content)
+        val protected = listOf("12-16点", "12-16至12-18 行程", "12-160", "12-16～18")
+        val events = SummaryStateReducer.bootstrap(protected.map { EntryAdd(Section.RECENT_EVENTS, it, it, "12-16") }, today)
+        assertEquals(protected, events.recentEvents.map { it.topic })
+        assertEquals(protected, events.recentEvents.map { it.content })
+    }
+
+    @Test fun calendarAgeWinsAcrossNewYearAndFallsBackOnlyForUnknownDates() {
+        val today = LocalDate(2027, 1, 2)
+        val events = listOf(
+            SummaryEntry("E1", "旧", "上周", 0, 3, "12-26"),
+            SummaryEntry("E2", "近", "六天前", 0, 0, "2026-12-27"),
+            SummaryEntry("E3", "新", "今天", 0, 0, "01-02"),
+            SummaryEntry("E4", "缺", "无日期", 0, 1),
+            SummaryEntry("E5", "错", "非法日期", 0, 1, "02-30"),
+            SummaryEntry("E6", "将来", "明天", 0, 0, "2027-01-03"),
+        )
+        val snapshot = state.copy(recentEvents = events)
+        assertEquals(listOf("E1", "E4", "E5"), events.filter { snapshot.isStale(it, today) }.map { it.id })
+        assertFalse(snapshot.isStale(state.stableFacts.first(), today))
+        val view = snapshot.renderForPatch(today)
+        assertTrue(view.contains("\"daysAgo\":7,\"status\":\"[stale_candidate]\""))
+        assertEquals(4, view.split("\"daysAgo\"").size - 1)
+        val dated = snapshot.copy(recentEvents = events.take(3))
+        assertThrows(IllegalArgumentException::class.java) {
+            SummaryStateReducer.apply(dated, SummaryPatch(), allowAdds = false, today = today)
+        }
+        val patch = SummaryPatch(updates = listOf(EntryUpdate("E1", content = "仍在跟进")))
+        val result = SummaryStateReducer.apply(dated, patch, allowAdds = false, today = today)
+        assertEquals("仍在跟进", result.state.recentEvents.first().content)
     }
 
     @Test fun duplicateLeadingEventDateIsStrippedInReducerAndRender() {
@@ -182,6 +265,7 @@ class SummaryStateReducerTest {
                 EntryAdd(Section.RECENT_EVENTS, "12-16 架构复盘", "2026-12-16 对齐方案", "2026-12-16"),
                 EntryAdd(Section.RECENT_EVENTS, "12-16至12-18 行程", "12-17 出发", "12-16"),
             ),
+            today = today,
         )
         assertEquals("面试准备", bootstrapped.recentEvents[0].topic)
         assertEquals("完成简历修改", bootstrapped.recentEvents[0].content)

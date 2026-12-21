@@ -196,21 +196,21 @@ class VoiceCallAudioTaggingTest {
 
     @Test
     fun enablesOptionalOnePassTagsForElevenLabsV4() {
-        val provider = TTSProviderSetting.ElevenLabs(model = "eleven_v4")
+        val provider = TTSProviderSetting.ElevenLabs(model = "eleven_v4", voiceWorldbook = "Use [laughs]")
         assertEquals(VoiceCallAudioTagFormat.ELEVEN_LABS_V4, provider.voiceCallAudioTagFormatOrNull())
         assertEquals(VoiceCallAudioTagMode.REALTIME_MODEL, VoiceCallAudioTagMode.DISABLED.forVoiceCallProvider(provider))
     }
 
     @Test
     fun usesPrimaryModelTagsForElevenLabsV3() {
-        val provider = TTSProviderSetting.ElevenLabs(model = "eleven_v3")
+        val provider = TTSProviderSetting.ElevenLabs(model = "eleven_v3", voiceWorldbook = "Use [laughs]")
         assertEquals(VoiceCallAudioTagFormat.ELEVEN_LABS_V3, provider.voiceCallAudioTagFormatOrNull())
         assertEquals(VoiceCallAudioTagMode.REALTIME_MODEL, VoiceCallAudioTagMode.DISABLED.forVoiceCallProvider(provider))
     }
 
     @Test
     fun enablesRealtimeCallTagsForElevenLabsV4Turbo() {
-        val provider = TTSProviderSetting.ElevenLabs(model = "eleven_v4_turbo")
+        val provider = TTSProviderSetting.ElevenLabs(model = "eleven_v4_turbo", voiceWorldbook = "Use [laughs]")
         assertEquals(VoiceCallAudioTagFormat.ELEVEN_LABS_V3, provider.voiceCallAudioTagFormatOrNull())
         assertEquals(VoiceCallAudioTagMode.REALTIME_MODEL, VoiceCallAudioTagMode.DISABLED.forVoiceCallProvider(provider))
     }

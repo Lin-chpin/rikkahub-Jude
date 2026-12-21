@@ -83,6 +83,11 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 source = intent.getStringExtra(EXTRA_TRIGGER_SOURCE).orEmpty(),
                 readOnlyTest = readOnlyTest,
                 targetAssistantId = intent.getStringExtra(EXTRA_ASSISTANT_ID),
+                draft = if (readOnlyTest) intent.getStringExtra(EXTRA_TEST_DRAFT)?.let { raw ->
+                    runCatching {
+                        kotlinx.serialization.json.Json.decodeFromString(HeartbeatConfig.serializer(), raw)
+                    }.getOrNull()
+                } else null,
                 expectedTriggerAt = intent.getLongExtra(EXTRA_EXPECTED_TRIGGER_AT, 0L).takeIf { it > 0L },
             )
         } else if (recoverQueuedRun) {
@@ -104,9 +109,11 @@ class HeartbeatForegroundService : Service(), KoinComponent {
         readOnlyTest: Boolean,
         targetAssistantId: String? = null,
         expectedTriggerAt: Long? = null,
+        draft: HeartbeatConfig? = null,
     ) {
         val triggerStore = HeartbeatConfigStore(this, targetAssistantId)
         val triggerConfig = triggerStore.read()
+        val regularAt = triggerStore.readRegularTriggerAt()
         triggerStore.close()
         val runAssistantId = targetAssistantId ?: triggerConfig.assistantId
         val executionBusy = executionJob?.isActive == true
@@ -122,12 +129,10 @@ class HeartbeatForegroundService : Service(), KoinComponent {
             clearQueuedRequest(runAssistantId, source)
             return
         }
-        val autonomousTrigger = !readOnlyTest && !forceTrigger && (
-            HeartbeatScheduleStore(this)
-                .nextWakeAtMillis(triggerConfig.assistantId)
-                ?.let { it <= System.currentTimeMillis() }
-                == true
-            )
+        val selectedPlan = if (readOnlyTest || forceTrigger) null else dueAutonomousPlan(
+            HeartbeatScheduleStore(this).readForAssistant(runAssistantId), regularAt, System.currentTimeMillis(),
+        )
+        val autonomousTrigger = selectedPlan != null
         if (VoiceCallSessionRegistry.isActive()) {
             HeartbeatScheduler.skipForVoiceCall(this, triggerConfig, source, readOnlyTest)
             return
@@ -223,9 +228,11 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 when (
                     HeartbeatExecutionGate.tryAcquire(
                         store = activeStore,
-                        config = executionConfig,
+                        claimAt = runStartedAtMillis,
+                        minimumMinutes = config.nightIntervalMinutes(initialSentinelState, activeStore.isGoodNightActive())
+                            ?: executionConfig.minIntervalMinutes,
                         bypassMinimumInterval = forceTrigger || autonomousTrigger || retryTrigger,
-                        recordClaim = !readOnlyTest,
+                        recordClaim = !readOnlyTest && !autonomousTrigger,
                     )
                 ) {
                     HeartbeatGateResult.ALREADY_RUNNING -> {
@@ -298,12 +305,14 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 HeartbeatNotifications.updateServiceStatus(this@HeartbeatForegroundService, generating = true)
 
                 if (privateRun) Logging.log(TAG, "run=$runStartedAtMillis event=start")
-                val runTimeoutMillis = executionConfig.generationTimeoutSeconds * 1_000L
+                val runTimeoutMillis = (draft?.generationTimeoutSeconds ?: executionConfig.generationTimeoutSeconds) * 1_000L
                 val runDeadline = TimeSource.Monotonic.markNow() + runTimeoutMillis.milliseconds
                 val result = withTimeout(runTimeoutMillis) {
                     HeartbeatGenerationWorkflow(this@HeartbeatForegroundService).run(
                         config = config,
                         runDeadline = runDeadline,
+                        testDraft = draft,
+                        selectedPlan = selectedPlan,
                         mode = if (readOnlyTest) {
                             HeartbeatExecutionMode.READ_ONLY_TEST
                         } else {
@@ -428,6 +437,9 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                                     this@HeartbeatForegroundService,
                                     latest,
                                     intervalAnchorAtMillis = runStartedAtMillis,
+                                    autonomousRun = autonomousTrigger,
+                                    deferOverdueAutonomousWake = autonomousTrigger &&
+                                        activeStore.runStatus.value.phase !in setOf(HeartbeatRunPhase.PASS, HeartbeatRunPhase.SENT),
                                     preserveRegularPlan = !sentinelCycleEnded && (
                                         autonomousTrigger || retryTrigger || activeStore.lastUserMessageAt() > runStartedAtMillis
                                     ),
@@ -476,6 +488,7 @@ class HeartbeatForegroundService : Service(), KoinComponent {
         const val EXTRA_TRIGGER = "trigger"
         const val EXTRA_FORCE_TRIGGER = "force_trigger"
         const val EXTRA_TRIGGER_SOURCE = "trigger_source"
+        const val EXTRA_TEST_DRAFT = "test_draft"
         const val EXTRA_READ_ONLY_TEST = "read_only_test"
         const val EXTRA_ASSISTANT_ID = "assistant_id"
         const val EXTRA_EXPECTED_TRIGGER_AT = "expected_trigger_at"
@@ -525,18 +538,17 @@ private object HeartbeatExecutionGate {
 
     fun tryAcquire(
         store: HeartbeatConfigStore,
-        config: HeartbeatConfig,
+        claimAt: Long,
+        minimumMinutes: Int,
         bypassMinimumInterval: Boolean,
         recordClaim: Boolean,
     ): HeartbeatGateResult {
         if (!running.compareAndSet(false, true)) return HeartbeatGateResult.ALREADY_RUNNING
         val claimed = synchronized(claimLock) {
-            val now = System.currentTimeMillis()
-            val minimumInterval = config.minIntervalMinutes * 60_000L
-            if (!bypassMinimumInterval && now - store.lastClaimAt() < minimumInterval) {
+            if (!bypassMinimumInterval && !minimumIntervalReached(store.lastClaimAt(), claimAt, minimumMinutes)) {
                 false
             } else {
-                if (recordClaim) store.recordLastClaimAt(now)
+                if (recordClaim) store.recordLastClaimAt(claimAt)
                 true
             }
         }

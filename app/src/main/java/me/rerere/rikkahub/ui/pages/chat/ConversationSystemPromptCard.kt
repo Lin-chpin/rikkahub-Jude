@@ -1,12 +1,13 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.compose.foundation.layout.Arrangement
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -79,7 +80,8 @@ fun ConversationSystemPromptButton(
     if (editorVisible) {
         AlertDialog(
             onDismissRequest = { editorVisible = false },
-            modifier = Modifier.imePadding(),
+            modifier = Modifier.inputDialogInsets(),
+            properties = InputDialogProperties,
             title = {
                 Text(stringResource(R.string.chat_page_conversation_system_prompt))
             },

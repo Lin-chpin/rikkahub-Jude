@@ -17,13 +17,12 @@ import me.rerere.tts.model.AudioChunk
 import me.rerere.tts.model.AudioFormat
 import me.rerere.tts.model.TTSRequest
 import me.rerere.tts.provider.TTSProvider
-import me.rerere.tts.provider.TTSProviderException
-import me.rerere.tts.provider.TTSProviderErrorCode
+import me.rerere.common.http.safeUpstreamCode
 import me.rerere.tts.provider.TTSProviderKind
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.tts.provider.TTSResponseParsingException
 import me.rerere.tts.provider.createTTSProviderHttpException
-import me.rerere.tts.provider.parseTTSProviderErrorDetails
+import me.rerere.common.http.extractUpstreamCode
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -111,6 +110,7 @@ private fun httpSpeech(
                         response.body.string(),
                     )
                 }
+                response.checkSpeechResponse(TTSProviderKind.FISH_AUDIO)
                 val responseBody = response.body
                 val metadata = mapOf(
                     "provider" to "fish_audio",
@@ -205,33 +205,19 @@ internal object FishAudioRealtimeTTS {
 
                     "finish" -> {
                         if ((event["reason"] as? String)?.equals("error", ignoreCase = true) == true) {
-                            output.close(TTSProviderException(provider = TTSProviderKind.FISH_AUDIO))
+                            output.close(fishAudioFailure(event))
                         } else {
                             finished = true
                             output.close()
                         }
                     }
 
-                    "error" -> {
-                        val error = event["error"]
-                        val details = error as? Map<*, *>
-                        output.close(TTSProviderException(
-                            provider = TTSProviderKind.FISH_AUDIO,
-                            providerCode = TTSProviderErrorCode.fromUntrusted(
-                                details?.get("code") as? String ?: error as? String,
-                            ),
-                        ))
-                    }
+                    "error" -> output.close(fishAudioFailure(event))
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val details = parseTTSProviderErrorDetails(text)
-                output.close(TTSProviderException(
-                    provider = TTSProviderKind.FISH_AUDIO,
-                    providerCode = details.code,
-                    providerType = details.type,
-                ))
+                output.close(speechProviderFailure(TTSProviderKind.FISH_AUDIO, extractUpstreamCode(text)))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -332,6 +318,20 @@ internal fun encodeFishAudioEvent(value: Map<String, Any>): ByteArray {
     return output.toByteArray()
 }
 
+internal fun fishAudioFailure(event: Map<String, Any?>): Throwable {
+    val error = event["error"]
+    val details = error as? Map<*, *>
+    val code = sequenceOf(details?.get("code"), details?.get("status"), details?.get("type"),
+        event["code"], event["error_code"], event["error_type"], error)
+        .mapNotNull { value ->
+            when (value) {
+                is String, is Long, is Int -> safeUpstreamCode(value.toString())
+                else -> null
+            }
+        }.firstOrNull()
+    return speechProviderFailure(TTSProviderKind.FISH_AUDIO, code)
+}
+
 internal fun decodeFishAudioEvent(bytes: ByteArray): Map<String, Any?> {
     var offset = 0
     fun byte(): Int = bytes.getOrNull(offset++)?.toInt()?.and(0xff) ?: throw IOException("Truncated Fish Audio message")
@@ -349,6 +349,13 @@ internal fun decodeFishAudioEvent(bytes: ByteArray): Map<String, Any?> {
         val marker = byte()
         return when {
             marker in 0xa0..0xbf -> readString((marker and 0x1f).toLong())
+            marker <= 0x7f -> marker.toLong()
+            marker in 0xcc..0xcf -> unsigned(1 shl (marker - 0xcc))
+            marker in 0xd0..0xd3 -> {
+                val size = 1 shl (marker - 0xd0)
+                val shift = (8 - size) * 8
+                (unsigned(size) shl shift) shr shift
+            }
             marker == 0xc4 -> chunk(unsigned(1))
             marker == 0xc5 -> chunk(unsigned(2))
             marker == 0xc6 -> chunk(unsigned(4))

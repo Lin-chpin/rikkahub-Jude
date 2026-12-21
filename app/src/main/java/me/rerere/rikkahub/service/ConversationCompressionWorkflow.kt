@@ -38,11 +38,12 @@ internal data class ConversationCompressionResult(
     val removedCount: Int = 0,
     val mergedCount: Int = 0,
     val charsReduced: Int = 0,
+    val shortenOutcome: String = "not_needed",
 ) {
     fun diagnosticDetails(): String = "path=$path calls=$calls inputTokens=$inputTokens " +
         "firstSummaryTokens=$firstSummaryTokens refined=$refined finalSummaryTokens=${estimateCompressionTokens(summary)} " +
         "overlapHitsBefore=$overlapHitsBefore overlapHitsAfter=$overlapHitsAfter " +
-        "removedCount=$removedCount mergedCount=$mergedCount charsReduced=$charsReduced"
+        "removedCount=$removedCount mergedCount=$mergedCount charsReduced=$charsReduced shortenOutcome=$shortenOutcome"
 }
 
 internal class ConversationCompressionWorkflow(
@@ -179,11 +180,12 @@ internal suspend fun extractCompressionFacts(
     estimate: (CompressionRequest) -> Int,
     request: suspend (CompressionRequest) -> String?,
     legacyFold: Boolean = false,
+    maxInputTokens: Int = COMPRESSION_FACT_INPUT_TOKENS,
 ): List<String> {
-    val blocks = compressionFactBlocks(messageTexts, COMPRESSION_FACT_INPUT_TOKENS,
-        additionalInstructions, estimate, legacyFold)
-    return extractFactBlocks(blocks, additionalInstructions, request, { it }) { text, budget ->
-        splitCompressionInput(text, budget) { estimate(factExtractionRequest(it, budget, additionalInstructions)) }
+    val budget = maxInputTokens.coerceAtLeast(MIN_COMPRESSION_FACT_INPUT_TOKENS)
+    val blocks = compressionFactBlocks(messageTexts, budget, additionalInstructions, estimate, legacyFold)
+    return extractFactBlocks(blocks, additionalInstructions, request, { it }, maxInputTokens = budget) { text, blockBudget ->
+        splitCompressionInput(text, blockBudget) { estimate(factExtractionRequest(it, blockBudget, additionalInstructions)) }
     }
 }
 
@@ -193,9 +195,11 @@ internal suspend fun <T> extractFactBlocks(
     additionalInstructions: String,
     request: suspend (CompressionRequest) -> String?,
     render: (T) -> String,
+    maxInputTokens: Int = COMPRESSION_FACT_INPUT_TOKENS,
     split: (T, Int) -> List<T>,
 ): List<String> {
-    val safeBudget = AtomicInteger(COMPRESSION_FACT_INPUT_TOKENS)
+    val initialBudget = maxInputTokens.coerceAtLeast(MIN_COMPRESSION_FACT_INPUT_TOKENS)
+    val safeBudget = AtomicInteger(initialBudget)
     suspend fun extract(text: T, budget: Int): List<String> {
         val blockBudget = minOf(budget, safeBudget.get())
         val chunks = split(text, blockBudget)
@@ -213,7 +217,7 @@ internal suspend fun <T> extractFactBlocks(
     }
     // Only failed blocks are retried.
     return coroutineScope {
-        blocks.map { block -> async { extract(block, COMPRESSION_FACT_INPUT_TOKENS) } }.awaitAll().flatten()
+        blocks.map { block -> async { extract(block, initialBudget) } }.awaitAll().flatten()
     }
 }
 

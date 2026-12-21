@@ -181,15 +181,15 @@ fun ChatInput(
     val compressionBudget = remember(settings, compressionChatModel) {
         resolveCompressionContextBudget(settings, compressionChatModel)
     }
+    val autoCompressConfig = if (assistant.allowConversationSystemPrompt) conversation.autoCompressConfig else assistant.autoCompressConfig
     val compressionTrigger = effectiveAutoCompressionTriggerTokens(
-        compressionBudget, chatModelSafetyTriggerTokens(compressionChatModel),
+        compressionBudget, chatModelSafetyTriggerTokens(compressionChatModel), autoCompressConfig,
     )
-    val compressionUsedTokens by produceState(0L, conversation, assistant.contextMessageLimitEnabled, showCompressDialog) {
-        value = if (assistant.contextMessageLimitEnabled && !showCompressDialog) 0L else withContext(Dispatchers.Default) {
+    val compressionUsedTokens by produceState(0L, conversation) {
+        value = withContext(Dispatchers.Default) {
             currentCompressionContextTokens(conversation)
         }
     }
-    val autoCompressConfig = if (assistant.allowConversationSystemPrompt) conversation.autoCompressConfig else assistant.autoCompressConfig
     val independentCompressionApi = settings.compressOpenAIConfig.takeIf { it.enabled && it.modelId.isNotBlank() }
     val selectedCompressionModel = settings.compressModelId?.let(settings::findModelById) ?: compressionChatModel
     val manualCompressionContextLength = if (independentCompressionApi != null) {
@@ -557,15 +557,13 @@ fun ChatInput(
                                 }
 
                                 SubscriptionQuotaButton(model = compressionChatModel, compact = true)
-                                if (!assistant.contextMessageLimitEnabled) {
-                                    CompressionProgressButton(
-                                        isSettingsReady = !settings.init,
-                                        budget = compressionBudget,
-                                        usedTokens = compressionUsedTokens,
-                                        triggerTokens = compressionTrigger,
-                                        onClick = { dismissExpand(); onOpenCompressDialog() },
-                                    )
-                                }
+                                CompressionProgressButton(
+                                    isSettingsReady = !settings.init,
+                                    budget = compressionBudget,
+                                    usedTokens = compressionUsedTokens,
+                                    triggerTokens = compressionTrigger,
+                                    onClick = { dismissExpand(); onOpenCompressDialog() },
+                                )
                             }
                             Spacer(Modifier.width(8.dp))
 
@@ -693,7 +691,9 @@ fun ChatInput(
                 compressionChatModel,
             )
         } else compressionBudget
-        val dialogTrigger = effectiveAutoCompressionTriggerTokens(dialogBudget, chatModelSafetyTriggerTokens(compressionChatModel))
+        val dialogTrigger = effectiveAutoCompressionTriggerTokens(
+            dialogBudget, chatModelSafetyTriggerTokens(compressionChatModel), autoCompressConfig,
+        )
         val dialogManualContextLength = if (forceShowManualContextField) {
             compressionChatModel?.takeUnless { it.contextLengthFromApi }?.contextLength
         } else manualCompressionContextLength

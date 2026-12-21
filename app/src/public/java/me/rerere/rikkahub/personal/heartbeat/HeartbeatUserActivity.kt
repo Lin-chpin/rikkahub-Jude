@@ -37,23 +37,24 @@ object HeartbeatUserActivity {
 
         val messageAt = message.createdAt.toMessageAtMillis()
         val text = message.toText().trim()
+        val config = store.read()
         val wasGoodNightActive = store.isGoodNightActive()
         store.setLastUserMessageAt(messageAt)
         store.recordDesireState(store.readDesireState().afterUserMessage(nowMillis))
         when {
-            text.contains(GOOD_NIGHT_MARKER) -> {
+            config.enabled && isGoodNightGreeting(text) && goodNightWindowActive(messageAt, nowMillis) -> {
+                store.setGoodNightCheckedAt(messageAt)
                 store.setGoodNightActive(true)
                 store.setGoodNightNoUsageRuns(0)
                 Logging.log("Heartbeat", "goodnight=activated:user-message")
             }
 
-            wasGoodNightActive -> {
+            else -> {
                 store.setGoodNightActive(false)
                 store.setGoodNightNoUsageRuns(0)
-                Logging.log("Heartbeat", "goodnight=deactivated:user-message")
+                if (wasGoodNightActive) Logging.log("Heartbeat", "goodnight=deactivated:user-message")
             }
         }
-        val config = store.read()
         store.clearPendingRetry()
         store.close()
 
@@ -91,7 +92,6 @@ object HeartbeatUserActivity {
         }
     }
 
-    private const val GOOD_NIGHT_MARKER = "晚安"
 }
 
 internal fun heartbeatAssistantMessageAt(message: UIMessage): Long? =
@@ -111,6 +111,7 @@ internal interface HeartbeatUserActivityStore {
     fun recordDesireState(state: HeartbeatDesireState)
     fun setGoodNightActive(active: Boolean)
     fun setGoodNightNoUsageRuns(runs: Int)
+    fun setGoodNightCheckedAt(timestampMillis: Long)
     fun read(): HeartbeatConfig
     fun clearPendingRetry()
     fun close()
@@ -125,6 +126,7 @@ private class HeartbeatConfigStoreUserActivityAdapter(
     override fun recordDesireState(state: HeartbeatDesireState) = store.recordDesireState(state)
     override fun setGoodNightActive(active: Boolean) = store.setGoodNightActive(active)
     override fun setGoodNightNoUsageRuns(runs: Int) = store.setGoodNightNoUsageRuns(runs)
+    override fun setGoodNightCheckedAt(timestampMillis: Long) = store.setGoodNightCheckedAt(timestampMillis)
     override fun read() = store.read()
     override fun clearPendingRetry() = store.clearPendingRetry()
     override fun close() = store.close()

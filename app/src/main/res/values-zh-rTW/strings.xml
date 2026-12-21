@@ -1192,6 +1192,9 @@
   <string name="diagnostic_bundle_export_title">匯出診斷包</string>
   <string name="diagnostic_bundle_export_privacy_notice">已自動脫敏，不含聊天記錄、提示詞、圖片與 API Key。</string>
   <string name="diagnostic_bundle_export_confirm">繼續匯出</string>
+  <string name="diagnostic_bundle_export_format_hint">建議在豆包、RikkaHub 等應用程式中開啟新的暫時對話，傳送 .txt 報告讓 AI 自我檢查。完整封存檔 (.zip) 包含多日記錄。</string>
+  <string name="diagnostic_bundle_export_txt">匯出自檢報告 (.txt)</string>
+  <string name="diagnostic_bundle_export_zip">完整封存檔 (.zip)</string>
   <string name="diagnostic_bundle_export_cancel">取消</string>
   <string name="diagnostic_bundle_export_failed">診斷包匯出失敗</string>
   <string name="message_cached_tokens_unreported">快取用量未回報</string>

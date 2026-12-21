@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.daysUntil
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -53,19 +55,32 @@ data class CompressedSummaryState(
         }
     }
 
-    fun isStale(entry: SummaryEntry): Boolean =
-        entry.id.startsWith(Section.RECENT_EVENTS.prefix) && compressionEpoch - entry.updatedEpoch >= 2
+    fun isStale(entry: SummaryEntry, today: LocalDate? = null): Boolean {
+        if (!entry.id.startsWith(Section.RECENT_EVENTS.prefix)) return false
+        val date = today?.let { parseEventLocalDate(entry.eventDate, it) }
+        return if (date != null && today != null) date.daysUntil(today) >= STALE_EVENT_AGE_DAYS
+        else compressionEpoch - entry.updatedEpoch >= 2
+    }
 
-    fun renderForPrompt(): String = buildString {
+    fun renderForPrompt(): String = renderPrompt(legacy = false, recognizeRanges = true)
+
+    // Exact pre-upgrade projection distinguishes an old saved summary from a manual edit.
+    internal fun renderForPromptLegacyRaw(): String = renderPrompt(legacy = true, recognizeRanges = false)
+
+    internal fun renderForPromptBeforeRanges(): String = renderPrompt(legacy = false, recognizeRanges = false)
+
+    private fun renderPrompt(legacy: Boolean, recognizeRanges: Boolean): String = buildString {
         append("[前情摘要]")
         for (section in Section.entries) {
             append("\n\n### ").append(section.heading)
             for (entry in entries(section)) {
                 val date = entry.eventDate?.trim()?.takeIf { it.isNotEmpty() }
-                val topic = stripLeadingEventDate(entry.topic.trim(), date)
-                val content = stripLeadingEventDate(entry.content, date)
+                val topic = stripLeadingEventDate(entry.topic.trim(), date, legacy, recognizeRanges)
+                val content = stripLeadingEventDate(entry.content, date, legacy, recognizeRanges)
                 append("\n- ")
-                if (date != null && !topicMatchesEventDate(topic, date)) {
+                if (date != null && !topicMatchesEventDate(topic, date) &&
+                    !(recognizeRanges && startsWithEventRange(topic, date))
+                ) {
                     append(date).append(' ')
                 }
                 append(topic).append("：").append(content)
@@ -73,7 +88,7 @@ data class CompressedSummaryState(
         }
     }
 
-    fun renderForPatch(): String = buildJsonObject {
+    fun renderForPatch(today: LocalDate? = null): String = buildJsonObject {
         put("compressionEpoch", compressionEpoch)
         for (section in Section.entries) {
             put(section.name, buildJsonArray {
@@ -84,7 +99,10 @@ data class CompressedSummaryState(
                         put("content", entry.content)
                         entry.eventDate?.let { put("eventDate", it) }
                         put("age", compressionEpoch - entry.updatedEpoch)
-                        if (isStale(entry)) put("status", "[stale_candidate]")
+                        if (section == Section.RECENT_EVENTS && today != null) {
+                            parseEventLocalDate(entry.eventDate, today)?.let { put("daysAgo", it.daysUntil(today)) }
+                        }
+                        if (isStale(entry, today)) put("status", "[stale_candidate]")
                     })
                 }
             })
@@ -127,12 +145,68 @@ private val ISO_EVENT_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
 private val SHORT_EVENT_DATE_REGEX = Regex("""^\d{2}-\d{2}$""")
 private val EVENT_DATE_PREFIX_SEPARATORS = setOf(':', '：', '-', '–', '—', '·', '、', ',', '，')
 
-internal fun stripLeadingEventDate(text: String, eventDate: String?): String {
+internal const val STALE_EVENT_AGE_DAYS = 7
+private val EVENT_DATE_SUFFIXES = setOf('点', '时', '分', '秒', '日', '号', '年', '月', '至', '到', '~', '～')
+
+internal fun parseEventLocalDate(eventDate: String?, today: LocalDate): LocalDate? {
+    val date = eventDate?.trim() ?: return null
+    return try {
+        when {
+            ISO_EVENT_DATE_REGEX.matches(date) -> LocalDate.parse(date)
+            SHORT_EVENT_DATE_REGEX.matches(date) -> {
+                val month = date.take(2).toInt()
+                val day = date.takeLast(2).toInt()
+                val currentMonth = today.month.ordinal + 1
+                val future = month > currentMonth || (month == currentMonth && day > today.day)
+                LocalDate(if (future) today.year - 1 else today.year, month, day)
+            }
+            else -> null
+        }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+private val EVENT_RANGE = Regex("""^((?:\d{4}-)?\d{2}-\d{2})\s*[至到~～–—-]\s*((?:\d{4}-)?(?:\d{2}-)?\d{1,2})(?!\d)""")
+
+private fun startsWithEventRange(topic: String, eventDate: String): Boolean {
+    val (start, end) = EVENT_RANGE.find(topic)?.destructured ?: return false
+    if (!ISO_EVENT_DATE_REGEX.matches(eventDate) && !SHORT_EVENT_DATE_REGEX.matches(eventDate)) return false
+    val from = start.takeLast(5)
+    val to = if (end.length <= 2) from.take(3) + end.padStart(2, '0') else end.takeLast(5)
+    val day = eventDate.takeLast(5)
+    // An undated December–January span may start in the year before the event.
+    val wraps = from > to
+    val startYear = start.takeIf { it.length == 10 }?.take(4)?.toInt()
+    val endYear = end.takeIf { it.length == 10 }?.take(4)?.toInt()
+    val eventYear = eventDate.takeIf { it.length == 10 }?.take(4)?.toInt()
+    val firstYear = startYear ?: endYear?.minus(if (wraps) 1 else 0)
+        ?: ((eventYear ?: 2000) - if (wraps && day <= to) 1 else 0)
+    val lastYear = endYear ?: firstYear + if (wraps) 1 else 0
+    val year = eventYear ?: firstYear + if (day < from) 1 else 0
+    fun atYear(value: String, y: Int): LocalDate? = try {
+        LocalDate(y, value.take(2).toInt(), value.takeLast(2).toInt())
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+    val date = atYear(day, year) ?: return false
+    val lower = atYear(from, firstYear) ?: return false
+    val upper = atYear(to, lastYear) ?: return false
+    return date in lower..upper
+}
+
+internal fun stripLeadingEventDate(
+    text: String,
+    eventDate: String?,
+    legacy: Boolean = false,
+    recognizeRanges: Boolean = true,
+): String {
     val date = eventDate?.trim()?.takeIf { it.isNotEmpty() } ?: return text
     val candidates = eventDatePrefixCandidates(date)
     var current = text
     while (true) {
-        val next = stripOneLeadingEventDate(current.trimStart(), candidates)
+        if (recognizeRanges && startsWithEventRange(current.trimStart(), date)) return current
+        val next = stripOneLeadingEventDate(current.trimStart(), candidates, legacy)
         if (next == null || next.isBlank()) return current
         current = next
     }
@@ -159,7 +233,7 @@ private fun eventDatePrefixCandidates(eventDate: String): List<String> = buildLi
     }
 }
 
-private fun stripOneLeadingEventDate(text: String, candidates: List<String>): String? {
+private fun stripOneLeadingEventDate(text: String, candidates: List<String>, legacy: Boolean): String? {
     val expanded = buildList {
         addAll(candidates)
         for (candidate in candidates) {
@@ -185,7 +259,11 @@ private fun stripOneLeadingEventDate(text: String, candidates: List<String>): St
         }
         if (text.startsWith(candidate)) {
             val remainder = text.substring(candidate.length)
-            if (remainder.isNotEmpty() && (remainder[0].isWhitespace() || remainder[0] in EVENT_DATE_PREFIX_SEPARATORS)) {
+            val next = remainder.firstOrNull() ?: continue
+            val datePrefix = ISO_EVENT_DATE_REGEX.matches(candidate) || SHORT_EVENT_DATE_REGEX.matches(candidate)
+            if (next.isWhitespace() || next in EVENT_DATE_PREFIX_SEPARATORS ||
+                (!legacy && datePrefix && !next.isDigit() && next !in EVENT_DATE_SUFFIXES)
+            ) {
                 return remainder.trimStart { it.isWhitespace() || it in EVENT_DATE_PREFIX_SEPARATORS }
             }
         }

@@ -8,7 +8,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.MidTurnCompressionRefresh
 import me.rerere.rikkahub.data.ai.compressionUsageContextVersion
-import me.rerere.rikkahub.data.ai.contextMessagesForGeneration
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Assistant
@@ -43,7 +42,7 @@ internal class MidTurnAutoCompression(
         messages: List<UIMessage>,
         executedTools: List<UIMessagePart.Tool>,
     ): MidTurnCompressionRefresh? {
-        if (assistant.contextMessageLimitEnabled || compressionUseless || userId == null) return null
+        if (compressionUseless || userId == null) return null
         val activeReplyId = messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id ?: return null
         if (activeReplyId == failedReplyId) return null
         currentCoroutineContext().ensureActive()
@@ -85,7 +84,7 @@ internal class MidTurnAutoCompression(
                 val prefix = updated.messagesForGeneration(null).filter { it.id in prefixIds }
                     .map(UIMessage::withoutVoiceCallAudioTagsForNormalContext)
                 MidTurnCompressionRefresh(
-                    contextMessagesForGeneration(assistant, prefix), updated.compressedSummary, version,
+                    prefix, updated.compressedSummary, version,
                     updated.voiceCallSummaryPrompt(),
                 )
             }

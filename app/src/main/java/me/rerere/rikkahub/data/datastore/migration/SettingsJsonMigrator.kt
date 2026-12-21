@@ -67,6 +67,11 @@ object SettingsJsonMigrator {
                 }
             }
 
+            val legacyPrompt = root.remove("elevenLabsVoiceDirectorPrompt") as? JsonPrimitive
+            (root["ttsProviders"] as? JsonArray)?.let { providers ->
+                root["ttsProviders"] = migrateVoiceWorldbooks(providers, legacyPrompt?.takeIf { it.isString }?.content)
+            }
+
             root.keys.filter { root[it] is JsonNull }.forEach { key ->
                 root.remove(key)
             }

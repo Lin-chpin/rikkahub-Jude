@@ -8,7 +8,7 @@ internal fun reorderModeInjections(
     from: LazyListItemInfo,
     to: LazyListItemInfo,
 ): List<PromptInjection.ModeInjection>? {
-    // 固定置顶卡片也计入 LazyColumn 下标；按稳定 key 在当前数据中定位。
+    // 文件夹标题也计入 LazyColumn 下标；按稳定 key 在当前数据中定位。
     val fromIndex = injections.indexOfFirst { it.id.toString() == from.key.toString() }
     val toIndex = injections.indexOfFirst { it.id.toString() == to.key.toString() }
     if (fromIndex < 0 || toIndex < 0 || fromIndex == toIndex) return null

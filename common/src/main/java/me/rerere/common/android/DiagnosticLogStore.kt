@@ -22,6 +22,7 @@ enum class DiagnosticEventKind {
     PROVIDER_FAILURE,
     COMPRESSION_STAGE,
     VOICE_CALL_FLOW,
+    MINIMAX_SPEECH,
     HEARTBEAT,
     SENTINEL,
     SENTINEL_ACCESSIBILITY,
@@ -94,6 +95,11 @@ enum class DiagnosticField {
     STREAM_END,
     FAILURE_STAGE,
     VOICE_ERROR,
+    TRACE_ID,
+    SPEECH_OUTCOME,
+    RESPONSE_FORMAT,
+    PROVIDER_CODE,
+    PACKET_STATUS,
     INPUT_TOKENS,
     CACHED_TOKENS,
     CONVERSATION_TAG,
@@ -199,6 +205,33 @@ object DiagnosticLogStore {
     fun readEventsJsonl(): String = runCatching { writer?.readEventsJsonl().orEmpty() }.getOrDefault("")
 }
 
+fun recordMiniMaxSpeech(
+    trace: Long,
+    outcome: String,
+    format: String,
+    httpStatus: Int?,
+    providerCode: Int?,
+    packetStatus: Int?,
+    chunks: Int,
+    bytes: Long,
+    durationMs: Long,
+) {
+    DiagnosticLogStore.record(
+        DiagnosticEventKind.MINIMAX_SPEECH,
+        buildMap {
+            put(DiagnosticField.TRACE_ID, DiagnosticValue.NumberValue(trace))
+            put(DiagnosticField.SPEECH_OUTCOME, DiagnosticValue.EnumValue(outcome))
+            put(DiagnosticField.RESPONSE_FORMAT, DiagnosticValue.EnumValue(format))
+            httpStatus?.let { put(DiagnosticField.STATUS_CODE, DiagnosticValue.NumberValue(it.toLong())) }
+            providerCode?.let { put(DiagnosticField.PROVIDER_CODE, DiagnosticValue.NumberValue(it.toLong())) }
+            packetStatus?.let { put(DiagnosticField.PACKET_STATUS, DiagnosticValue.NumberValue(it.toLong())) }
+            put(DiagnosticField.PARSED_CHUNKS, DiagnosticValue.NumberValue(chunks.toLong()))
+            put(DiagnosticField.SIZE_BYTES, DiagnosticValue.NumberValue(bytes))
+            put(DiagnosticField.DURATION_MS, DiagnosticValue.NumberValue(durationMs))
+        },
+    )
+}
+
 internal data class DiagnosticRecord(
     val sequence: Long,
     val timestampMillis: Long,
@@ -250,6 +283,17 @@ internal fun sanitizeFields(
 }
 
 private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = when (kind) {
+    DiagnosticEventKind.MINIMAX_SPEECH -> setOf(
+        DiagnosticField.TRACE_ID,
+        DiagnosticField.SPEECH_OUTCOME,
+        DiagnosticField.RESPONSE_FORMAT,
+        DiagnosticField.STATUS_CODE,
+        DiagnosticField.PROVIDER_CODE,
+        DiagnosticField.PACKET_STATUS,
+        DiagnosticField.PARSED_CHUNKS,
+        DiagnosticField.SIZE_BYTES,
+        DiagnosticField.DURATION_MS,
+    )
     DiagnosticEventKind.TEXT_LOG -> setOf(
         DiagnosticField.TAG,
         DiagnosticField.STAGE,
@@ -420,6 +464,15 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
 private val CONVERSATION_TAG_PATTERN = Regex("[0-9a-f]{24}")
 
 private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonPrimitive? = when (field) {
+    DiagnosticField.TRACE_ID -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it > 0 }?.let(::JsonPrimitive)
+    DiagnosticField.PROVIDER_CODE -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it in 0L..99999L }?.let(::JsonPrimitive)
+    DiagnosticField.PACKET_STATUS -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it in 0L..255L }?.let(::JsonPrimitive)
+
+    DiagnosticField.SPEECH_OUTCOME,
+    DiagnosticField.RESPONSE_FORMAT,
     DiagnosticField.TAG,
     DiagnosticField.STAGE,
     DiagnosticField.STATE,
@@ -645,6 +698,8 @@ private fun isSafeEnum(field: DiagnosticField, value: String): Boolean {
     if (value.length !in 1..MAX_ENUM_LENGTH || !SAFE_ENUM_PATTERN.matches(value)) return false
     return when (field) {
         DiagnosticField.STREAM_END -> value == "closed" || value == "failed"
+        DiagnosticField.SPEECH_OUTCOME -> value in SAFE_SPEECH_OUTCOMES
+        DiagnosticField.RESPONSE_FORMAT -> value in SAFE_SPEECH_FORMATS
         DiagnosticField.FAILURE_STAGE -> value in SAFE_FAILURE_STAGES
         DiagnosticField.VOICE_ERROR -> value in SAFE_VOICE_ERRORS
         DiagnosticField.TAG -> value in SAFE_TEXT_LOG_TAGS
@@ -895,6 +950,11 @@ private val SAFE_GOOGLE_ERROR_DOMAINS = setOf(
 private val SAFE_ENUM_PROVIDERS = setOf(
     "google", "gemini_oauth", "claude", "openai_chat_completions", "openai_responses",
 )
+private val SAFE_SPEECH_OUTCOMES = setOf(
+    "success", "empty_terminal", "aggregate_skipped", "provider_error", "invalid_response",
+    "transport_error", "cancelled", "empty_audio", "invalid_hex", "invalid_status",
+)
+private val SAFE_SPEECH_FORMATS = setOf("sse", "json", "other", "unknown")
 private val SAFE_FINISH_REASONS = setOf(
     "CONTENT_FILTER", "REFUSAL", "LENGTH", "MAX_OUTPUT_TOKENS", "INSUFFICIENT_SYSTEM_RESOURCE",
     "MODEL_CONTEXT_WINDOW_EXCEEDED", "PAUSE_TURN", "ERROR",

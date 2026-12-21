@@ -42,7 +42,7 @@ class VoiceCallSummaryCompressorTest {
     @Test
     fun onlyWindowOverflowTriggersLargeBlocksAndOneOrderedMerge() = runBlocking {
         val prompts = Collections.synchronizedList(mutableListOf<String>())
-        val messages = List(9) { UIMessage.user("事件$it" + "中".repeat(10000)) }
+        val messages = List(9) { UIMessage.user("事件$it" + "中".repeat(16000)) }
         val result = compressVoiceCall(messages, speakers, known) { prompt ->
             prompts += prompt
             when {
@@ -102,6 +102,23 @@ class VoiceCallSummaryCompressorTest {
             assertTrue((target?.title ?: "pointer:") in cleanup)
             assertTrue("$draft，周五出发。" in cleanup && "一个紧凑自然段" in cleanup)
         }
+    }
+
+    @Test
+    fun residentPromptOverlapDoesNotTriggerVoiceMemoryCleanup() = runBlocking {
+        val setting = "周末固定乘地铁去图书馆"
+        val context = known.copy(
+            promptSection = "Resident mode: 出行\n$setting",
+            residentPromptTargets = listOf(ResidentPromptTarget("resident_mode", "出行", setting)),
+        )
+        var calls = 0
+        val result = compressVoiceCall(call, speakers, context) { prompt ->
+            calls++
+            assertTrue(setting in prompt)
+            "$setting，周五出发。"
+        }
+        assertEquals(1, calls)
+        assertEquals("$setting，周五出发。", result)
     }
 
     @Test

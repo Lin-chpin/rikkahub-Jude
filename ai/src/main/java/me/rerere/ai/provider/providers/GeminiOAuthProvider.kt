@@ -43,6 +43,7 @@ import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.safeProviderIdentifier
 import me.rerere.ai.util.toHttpException
+import me.rerere.ai.util.streamProviderError
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.android.DiagnosticField
 import me.rerere.common.http.await
@@ -315,8 +316,7 @@ internal class GeminiOAuthProvider(
                 try {
                     val payload = json.parseToJsonElement(data).jsonObject
                     stage = "wire_envelope"
-                    val error = payload["error"]?.jsonObject
-                    if (error != null) {
+                    if (payload["error"] != null && payload["error"] !is kotlinx.serialization.json.JsonNull) {
                         val parsed = payload.parseErrorDetail(googleResponse = true)
                         val failure = HttpException(
                             "Google Cloud Code Assist rejected the request",
@@ -381,6 +381,7 @@ internal class GeminiOAuthProvider(
                 if (status == 401) flowScope.launch { tokenProvider.markUnauthorized(accessToken) }
                 val diagnosticFailure = response?.takeIf { !it.isSuccessful }
                     ?.toHttpException(t, readFromPeekBody = true, googleResponse = true)
+                    ?: response?.takeIf { it.isSuccessful && !params.suppressContentLogs }?.streamProviderError(t)
                 val failure = if (params.suppressContentLogs && response != null) {
                     privateRequestFailure(t, response.code, response)
                 } else {

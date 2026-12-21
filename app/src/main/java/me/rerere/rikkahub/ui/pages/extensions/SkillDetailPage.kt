@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.extensions
 
 import androidx.compose.animation.AnimatedVisibility
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -299,6 +301,8 @@ private fun EditFileDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(skillFile.relativePath, fontFamily = FontFamily.Monospace) },
         text = {
             OutlinedTextField(
@@ -331,6 +335,8 @@ private fun AddFileDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.skill_detail_page_new_file)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

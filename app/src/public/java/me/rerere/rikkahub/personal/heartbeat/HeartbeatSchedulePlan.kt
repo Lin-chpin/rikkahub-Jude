@@ -12,3 +12,8 @@ data class HeartbeatSchedulePlan(
     val recurrenceTimeMinutes: Int? = null,
     val createdAtMillis: Long = 0L,
 )
+
+internal fun HeartbeatSchedulePlan.inCurrentTimeZone(now: Long): HeartbeatSchedulePlan {
+    if (recurrence == null || recurrenceTimeMinutes == null) return this
+    return copy(wakeAtMillis = listOf(HeartbeatSchedulePlanner.nextCalendarWakeAt(recurrence, recurrenceTimeMinutes, now)))
+}

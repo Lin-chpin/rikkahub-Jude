@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.components.message
 
 import me.rerere.rikkahub.service.isHeartbeatVoiceCall
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -980,6 +982,8 @@ private fun ToolDenyReasonDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = {
             Text(stringResource(R.string.chat_message_tool_deny_dialog_title))
         },

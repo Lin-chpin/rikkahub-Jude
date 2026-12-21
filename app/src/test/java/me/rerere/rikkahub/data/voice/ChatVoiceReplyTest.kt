@@ -27,6 +27,24 @@ import org.junit.Test
 
 class ChatVoiceReplyTest {
     @Test
+    fun missingMiniMaxVoiceKeepsChineseMessageAndCodeAfterToolRoundTrip() {
+        val failure = TTSProviderException(TTSProviderKind.MINIMAX,
+            providerCode = TTSProviderErrorCode.VOICE_NOT_FOUND, upstreamCode = "2054")
+        val error = classifyChatVoiceReplyError(IOException("wrapped", failure))
+        assertEquals(ChatVoiceReplyErrorCode.MISSING_VOICE, error.code)
+        val tool = UIMessagePart.Tool(
+            toolCallId = "missing-voice", toolName = CHAT_VOICE_REPLY_TOOL_NAME, input = "{}",
+            output = listOf(UIMessagePart.Text(encodeChatVoiceReplyError(error))),
+        )
+        val message = requireNotNull(tool.chatVoiceReplyError()).userMessage()
+        assertTrue("2054" in message && "音色不存在" in message)
+        val other = classifyChatVoiceReplyError(TTSProviderException(TTSProviderKind.QWEN, upstreamCode = "9988"))
+        assertEquals(ChatVoiceReplyErrorCode.PROVIDER_ERROR, other.code)
+        assertTrue("9988" in other.userMessage())
+    }
+
+
+    @Test
     fun parsesMixedVoiceAndTextToolArgumentsInOrder() {
         val parsed = requireNotNull(
             parseChatVoiceReplyArguments(Json.parseToJsonElement("""

@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.extensions
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -319,6 +321,8 @@ private fun AddSkillDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.skills_page_add_title)) },
         text = {
             OutlinedTextField(
@@ -376,6 +380,8 @@ private fun ImportSkillDialog(
 
     AlertDialog(
         onDismissRequest = { if (!loading) onDismiss() },
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.skills_page_import_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

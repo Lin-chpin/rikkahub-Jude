@@ -386,87 +386,6 @@ internal fun AssistantBasicContent(
                 }
             }
             HorizontalDivider()
-            val contextSliderState = rememberDeferredSliderState(
-                key = assistant.id,
-                persistedValue = clampContextMessageSize(assistant.contextMessageSize),
-                normalizeFloat = ::normalizeContextMessageSliderValue,
-                toFloat = Int::toFloat,
-                clampFloat = { value ->
-                    if (value.isNaN()) {
-                        DEFAULT_CONTEXT_MESSAGE_SIZE.toFloat()
-                    } else {
-                        value.coerceIn(CONTEXT_MESSAGE_MIN.toFloat(), CONTEXT_MESSAGE_MAX.toFloat())
-                    }
-                },
-                onPendingFlush = { size ->
-                    onUpdate(assistant.copy(contextMessageSize = size))
-                },
-            )
-            FormItem(
-                modifier = Modifier.padding(8.dp),
-                label = {
-                    Text(stringResource(R.string.assistant_page_context_message_size))
-                },
-                description = {
-                    Text(
-                        text = stringResource(R.string.assistant_page_context_message_desc),
-                    )
-                },
-                tail = {
-                    Switch(
-                        checked = assistant.contextMessageLimitEnabled,
-                        onCheckedChange = { enabled ->
-                            val nextSize = resolveContextMessageLimitToggle(
-                                enabled = enabled,
-                                persistedSize = assistant.contextMessageSize,
-                                transientSliderValue = if (contextSliderState.isDragging) {
-                                    contextSliderState.displayValue
-                                } else {
-                                    null
-                                },
-                                pendingCommittedSize = contextSliderState.pendingCommit,
-                            )
-                            contextSliderState.cancelDrag(
-                                pendingValue = if (nextSize > 0) clampContextMessageSize(nextSize) else null
-                            )
-                            onUpdate(
-                                assistant.copy(
-                                    contextMessageLimitEnabled = enabled,
-                                    contextMessageSize = nextSize,
-                                )
-                            )
-                        },
-                    )
-                },
-            ) {
-                if (assistant.contextMessageLimitEnabled) {
-                    Slider(
-                        value = contextSliderState.sliderValue,
-                        onValueChange = contextSliderState::onValueChange,
-                        onValueChangeFinished = {
-                            contextSliderState.onValueChangeFinished { size ->
-                                onUpdate(
-                                    assistant.copy(
-                                        contextMessageSize = size
-                                    )
-                                )
-                            }
-                        },
-                        valueRange = CONTEXT_MESSAGE_MIN.toFloat()..CONTEXT_MESSAGE_MAX.toFloat(),
-                        steps = 0,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    ContextMessageCountLabel(sliderState = contextSliderState)
-                } else {
-                    Text(
-                        text = stringResource(R.string.assistant_page_context_message_unlimited),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f),
-                    )
-                }
-            }
-            HorizontalDivider()
             FormItem(
                 modifier = Modifier.padding(8.dp),
                 label = {
@@ -645,58 +564,12 @@ internal fun AssistantBasicContent(
     }
 }
 
-internal const val CONTEXT_MESSAGE_MIN = 1
-internal const val CONTEXT_MESSAGE_MAX = 512
-internal const val DEFAULT_CONTEXT_MESSAGE_SIZE = 80
-
-internal fun clampContextMessageSize(size: Int): Int =
-    size.coerceIn(CONTEXT_MESSAGE_MIN, CONTEXT_MESSAGE_MAX)
-
-internal fun normalizeContextMessageSliderValue(value: Float): Int =
-    if (value.isNaN()) {
-        DEFAULT_CONTEXT_MESSAGE_SIZE
-    } else {
-        value.roundToInt().coerceIn(CONTEXT_MESSAGE_MIN, CONTEXT_MESSAGE_MAX)
-    }
-
 internal fun normalizeOpacity(value: Float): Float =
     if (value.isNaN()) {
         1.0f
     } else {
         (value.coerceIn(0f, 1f) * 100f).roundToInt() / 100f
     }
-
-internal fun resolveContextMessageLimitToggle(
-    enabled: Boolean,
-    persistedSize: Int,
-    transientSliderValue: Int?,
-    pendingCommittedSize: Int?,
-): Int {
-    val currentSize = transientSliderValue ?: pendingCommittedSize ?: persistedSize
-    return if (enabled) {
-        if (currentSize <= 0) {
-            DEFAULT_CONTEXT_MESSAGE_SIZE
-        } else {
-            clampContextMessageSize(currentSize)
-        }
-    } else {
-        currentSize
-    }
-}
-
-@Composable
-private fun ContextMessageCountLabel(
-    sliderState: DeferredSliderState<Int>,
-) {
-    Text(
-        text = stringResource(
-            R.string.assistant_page_context_message_count,
-            sliderState.displayValue
-        ),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f),
-    )
-}
 
 @Composable
 private fun BackgroundOpacityFormItem(

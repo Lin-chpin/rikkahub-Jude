@@ -12,7 +12,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.model.Assistant
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.get
@@ -144,50 +143,50 @@ object PlaceholderTransformer : InputMessageTransformer, KoinComponent {
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
-        val settingsStore = get<SettingsStore>()
+        val placeholderCtx = PlaceholderCtx(
+            context = ctx.context,
+            settingsStore = get<SettingsStore>(),
+            model = ctx.model,
+            assistant = ctx.assistant,
+            systemPrompt = ctx.systemPrompt,
+        )
+        return expandMessages(messages, ctx.systemPrompt) { _, info -> info.resolver(placeholderCtx) }
+    }
+
+    internal fun expandMessages(
+        messages: List<UIMessage>,
+        systemPrompt: String,
+        resolve: (String, PlaceholderInfo) -> String,
+    ): List<UIMessage> {
         val lastUserMessage = messages.lastOrNull { it.role == MessageRole.USER }?.toText().orEmpty()
-        return messages.map {
-            it.copy(
-                parts = it.parts.map { part ->
-                    if (part is UIMessagePart.Text) {
-                        part.copy(
-                            text = replacePlaceholders(
-                                text = part.text,
-                                ctx = ctx,
-                                settingsStore = settingsStore,
-                                lastUserMessage = lastUserMessage,
-                            )
-                        )
-                    } else {
-                        part
-                    }
-                }
-            )
+        return messages.map { message ->
+            message.copy(parts = message.parts.map { part ->
+                if (part is UIMessagePart.Text) {
+                    part.copy(text = replacePlaceholders(part.text, systemPrompt, lastUserMessage, resolve))
+                } else part
+            })
         }
     }
 
     private fun replacePlaceholders(
         text: String,
-        ctx: TransformerContext,
-        settingsStore: SettingsStore,
+        systemPrompt: String,
         lastUserMessage: String,
+        resolve: (String, PlaceholderInfo) -> String,
     ): String {
+        if ('{' !in text) return text
         var result = COMMENT_MACRO.replace(text, "")
         result = TRIM_MACRO.replace(result, "")
-        result = result.replace("{{assistant_system_prompt}}", ctx.systemPrompt, ignoreCase = true)
+        result = result.replace("{{assistant_system_prompt}}", systemPrompt, ignoreCase = true)
         result = RANDOM_MACRO.replace(result) { match ->
             match.groupValues[1].split("::").randomOrNull(Random) ?: ""
         }
 
-        val ctx = PlaceholderCtx(
-            context = ctx.context,
-            settingsStore = settingsStore,
-            model = ctx.model,
-            assistant = ctx.assistant,
-            systemPrompt = ctx.systemPrompt,
-        )
+        // Earlier replacements can introduce later keys. Match the current text, including
+        // the inner {key} of {{key}}, before querying dynamic values such as battery level.
         defaultProvider.placeholders.forEach { (key, placeholderInfo) ->
-            val value = placeholderInfo.resolver(ctx)
+            if (!result.contains("{$key}", ignoreCase = true)) return@forEach
+            val value = resolve(key, placeholderInfo)
             result = result
                 .replace(oldValue = "{{$key}}", newValue = value, ignoreCase = true)
                 .replace(oldValue = "{$key}", newValue = value, ignoreCase = true)

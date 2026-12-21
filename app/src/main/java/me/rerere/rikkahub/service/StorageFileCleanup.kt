@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.favorite.NodeFavoriteAdapter
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.repository.SENTINEL_CAPTURE_DIRECTORY
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
 import java.net.URLDecoder
@@ -24,7 +25,7 @@ internal data class StorageFileResult(val paths: Set<String>, val fileBytes: Lon
 }
 
 private const val REFERENCES = "image_references"
-private val attachmentFolders = setOf(FileFolders.UPLOAD, FileFolders.IMAGES, REFERENCES)
+private val attachmentFolders = setOf(FileFolders.UPLOAD, FileFolders.IMAGES, REFERENCES, SENTINEL_CAPTURE_DIRECTORY)
 private const val FILE_GRACE_MS = 10 * 60 * 1000L
 
 // Compare app-relative names across file: URIs, backup paths and /data/data aliases.
@@ -84,7 +85,12 @@ internal fun eligibleAttachment(
     now: Long,
     retained: Set<String>,
     candidates: Set<String>?,
+    removingAssistant: Boolean = false,
 ): Boolean {
+    // Delivered captures use unique filenames. Only explicit ownership allows immediate removal.
+    if (removingAssistant && candidates != null && path.startsWith("$SENTINEL_CAPTURE_DIRECTORY/")) {
+        return path in candidates && path !in retained
+    }
     val cutoff = now - FILE_GRACE_MS
     return modified > 0 && modified <= cutoff && (created == null || created <= cutoff) &&
         path !in retained && (candidates == null || path in candidates)
@@ -94,6 +100,7 @@ internal class StorageFileCleanup(context: Context, private val db: AppDatabase)
     private val roots = mapOf(
         FileFolders.UPLOAD to context.filesDir,
         FileFolders.IMAGES to context.filesDir,
+        SENTINEL_CAPTURE_DIRECTORY to context.filesDir,
         REFERENCES to context.noBackupFilesDir,
     )
 
@@ -223,7 +230,8 @@ internal class StorageFileCleanup(context: Context, private val db: AppDatabase)
                 val path = "$folder/" + file.name
                 val created = managed.remove(path)
                 if (!file.isFile || file.canonicalFile != file) continue
-                if (!eligibleAttachment(path, file.lastModified(), created, now, retained, candidates)) continue
+                if (!eligibleAttachment(path, file.lastModified(), created, now, retained, candidates,
+                        removingAssistant = !manual && candidates != null)) continue
                 val size = file.length()
                 if (candidates != null) {
                     if (!file.delete()) continue

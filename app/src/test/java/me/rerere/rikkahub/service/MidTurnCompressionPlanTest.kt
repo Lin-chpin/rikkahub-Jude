@@ -57,4 +57,14 @@ class MidTurnCompressionPlanTest {
         val (conversation, tool) = history(800)
         assertEquals(2, midTurnCompressionPlan(conversation, config.copy(keepRecentMessages = 1), budget, executedToolsInStep = listOf(tool))?.keepRecentMessages)
     }
+
+    @Test fun largeModelMidTurnUsesDefault128kOrCustomTrigger() {
+        val million = budget.copy(modelContextTokens = 1_000_000, autoCompressTriggerTokens = 850_000)
+        // tool name "search" adds 2 estimated tokens when prompt usage snapshot is present.
+        val (below128k, tool1) = history(0, usage = TokenUsage(promptTokens = 127_997))
+        assertNull(midTurnCompressionPlan(below128k, config, million, executedToolsInStep = listOf(tool1)))
+        val (at128k, tool2) = history(0, usage = TokenUsage(promptTokens = 127_998))
+        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(at128k, config, million, executedToolsInStep = listOf(tool2)))
+        assertNull(midTurnCompressionPlan(at128k, config.copy(triggerTokens = 200_000), million, executedToolsInStep = listOf(tool2)))
+    }
 }

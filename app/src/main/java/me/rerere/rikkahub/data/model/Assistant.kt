@@ -25,8 +25,9 @@ data class Assistant(
     val systemPrompt: String = "",
     val temperature: Float? = null,
     val topP: Float? = null,
+    // Retained for older serialized assistants; runtime no longer truncates history by message count.
     val contextMessageSize: Int = 0,
-    val contextMessageLimitEnabled: Boolean = contextMessageSize > 0,
+    val contextMessageLimitEnabled: Boolean = false,
     val streamOutput: Boolean = true,
     val enableMemory: Boolean = false,
     val enableEmergentMemory: Boolean = false,

@@ -23,7 +23,7 @@ class HeartbeatToolPolicyTest {
     )
 
     @Test
-    fun liveHeartbeatOffersEnabledWeatherWithLegacySavedToolLists() {
+    fun legacyToolListsCannotOverrideApproval() {
         val savedConfig = Json.decodeFromString<HeartbeatConfig>(
             """
             {
@@ -36,22 +36,14 @@ class HeartbeatToolPolicyTest {
             """.trimIndent(),
         ).normalized()
 
-        val heartbeatWeather = HeartbeatToolPolicy(savedConfig).filter(listOf(weather)).single()
-
-        assertSame(weather, heartbeatWeather)
-        assertTrue(weather.needsApproval)
-        assertEquals(weather.description, heartbeatWeather.description)
-        assertSame(weather.execute, heartbeatWeather.execute)
-    }
-
-    @Test
-    fun readOnlyDiagnosticsOfferWeatherOnlyWhenTheAssistantRegistersIt() {
-        val policy = HeartbeatToolPolicy(HeartbeatConfig(readOnlyToolNames = emptySet()))
-        val tools = policy.filter(listOf(weather), HeartbeatExecutionMode.READ_ONLY_TEST)
-
-        assertEquals(LOCAL_WEATHER_TOOL_NAME, tools.single().name)
-        assertFalse(tools.single().needsApproval)
-        assertTrue(policy.filter(emptyList(), HeartbeatExecutionMode.READ_ONLY_TEST).isEmpty())
+        val policy = HeartbeatToolPolicy(savedConfig)
+        val invitation = weather.copy(name = "request_voice_call")
+        val tools = listOf(weather, invitation, weather.copy(name = "ask_user"), weather.copy(name = "mcp__server"))
+        assertEquals(listOf(invitation), policy.filter(tools))
+        assertTrue(policy.filter(tools, HeartbeatExecutionMode.READ_ONLY_TEST).isEmpty())
+        assertTrue(invitation.needsApproval)
+        val allowed = weather.copy(needsApproval = false)
+        assertSame(allowed, policy.filter(listOf(allowed), HeartbeatExecutionMode.READ_ONLY_TEST).single())
     }
 
     @Test
@@ -105,7 +97,7 @@ class HeartbeatToolPolicyTest {
         val tools = listOf(memory, emergent, unknown)
         for (enabled in listOf(false, true)) {
             val policy = HeartbeatToolPolicy(HeartbeatConfig(enabled = enabled, readOnlyToolNames = tools.map { it.name }.toSet()))
-            assertSame(tools, policy.filter(tools))
+            assertEquals(listOf(memory, emergent), policy.filter(tools))
             assertTrue(policy.filter(listOf(memory, emergent), HeartbeatExecutionMode.READ_ONLY_TEST).isEmpty())
         }
     }

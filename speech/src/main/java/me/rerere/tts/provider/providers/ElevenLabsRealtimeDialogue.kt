@@ -15,12 +15,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import me.rerere.tts.model.AudioChunk
 import me.rerere.tts.model.AudioFormat
-import me.rerere.tts.provider.TTSProviderException
+import me.rerere.common.http.extractUpstreamCode
 import me.rerere.tts.provider.TTSProviderKind
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.tts.provider.TTSResponseParsingException
 import me.rerere.tts.provider.isElevenLabsV4Family
-import me.rerere.tts.provider.parseTTSProviderErrorDetails
+import me.rerere.tts.provider.createTTSProviderHttpException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -108,15 +108,11 @@ internal fun generateElevenLabsRealtimeDialogue(
                 output.close(TTSResponseParsingException(TTSProviderKind.ELEVENLABS, it))
                 return
             }
-            if (message.has("error") && !message.isNull("error")) {
-                val details = parseTTSProviderErrorDetails(text)
-                output.close(
-                    TTSProviderException(
-                        provider = TTSProviderKind.ELEVENLABS,
-                        providerCode = details.code,
-                        providerType = details.type,
-                    ),
-                )
+            val hasError = message.opt("error")?.takeUnless { it == JSONObject.NULL || it == false || it == "" || it == 0 } != null
+            if (hasError || message.optString("type") == "error" ||
+                message.optString("message_type") == "error" || message.optBoolean("is_error")
+            ) {
+                output.close(speechProviderFailure(TTSProviderKind.ELEVENLABS, extractUpstreamCode(text)))
                 return
             }
             message.optString("audio")
@@ -161,15 +157,11 @@ internal fun generateElevenLabsRealtimeDialogue(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             val error = response?.let {
                 val errorBody = runCatching { it.body?.string() }.getOrNull()
-                val details = parseTTSProviderErrorDetails(errorBody)
+                val code = extractUpstreamCode(errorBody)
                 if (it.code in 400..599) {
-                    TTSProviderException(
-                        provider = TTSProviderKind.ELEVENLABS,
-                        statusCode = it.code,
-                        providerCode = details.code,
-                        providerType = details.type,
-                        cause = t,
-                    )
+                    createTTSProviderHttpException(TTSProviderKind.ELEVENLABS, it.code, errorBody)
+                } else if (code != null) {
+                    speechProviderFailure(TTSProviderKind.ELEVENLABS, code)
                 } else {
                     TTSResponseParsingException(TTSProviderKind.ELEVENLABS, t)
                 }
@@ -180,7 +172,7 @@ internal fun generateElevenLabsRealtimeDialogue(
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (finalReceived.get()) output.close()
-            else output.close(IOException("ElevenLabs dialogue WebSocket closed before final audio: $code $reason"))
+            else output.close(IOException("ElevenLabs dialogue WebSocket closed before final audio: $code"))
         }
     })
 

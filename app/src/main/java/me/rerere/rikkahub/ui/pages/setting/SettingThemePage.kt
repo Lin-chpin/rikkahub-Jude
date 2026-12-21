@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.setting
 
 import android.content.ClipData
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -501,6 +503,8 @@ private fun ImportThemeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.setting_theme_page_import_theme)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

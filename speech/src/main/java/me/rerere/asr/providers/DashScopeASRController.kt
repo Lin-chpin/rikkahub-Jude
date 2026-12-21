@@ -29,6 +29,8 @@ import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.isExpectedAsrWebSocketClosure
 import me.rerere.asr.realtimeAsrErrorMessage
+import me.rerere.common.http.extractUpstreamCode
+import me.rerere.asr.asrHandshakeErrorCode
 import me.rerere.asr.realtimeAsrWebSocketClosedMessage
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.calculateRmsAmplitude
@@ -73,7 +75,7 @@ class DashScopeASRController(
                 Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            setError("Microphone permission is required")
+            setError("请先授予麦克风权限。")
             return
         }
 
@@ -120,7 +122,7 @@ class DashScopeASRController(
                         .joinToString(">") { it::class.simpleName ?: "Throwable" }
                     Log.e(TAG, "DashScope ASR websocket failed http_status=${response?.code ?: "none"} cause_types=$causeTypes")
                     releaseRecorder()
-                    setError(realtimeAsrErrorMessage("DashScope", response?.code, transportError = t))
+                    setError(realtimeAsrErrorMessage("DashScope", response?.code, providerCode = response.asrHandshakeErrorCode(), transportError = t))
                 }
             }
 
@@ -244,6 +246,10 @@ class DashScopeASRController(
 
         val type = event.optString("type").takeIf(String::isNotBlank) ?: run {
             Log.w(TAG, "Realtime event missing type")
+            extractUpstreamCode(text)?.let { code ->
+                setError(realtimeAsrErrorMessage("DashScope", providerCode = code, providerReportedFailure = true))
+                return
+            }
             setError(realtimeAsrErrorMessage("DashScope", responseParsingFailed = true))
             return
         }
@@ -297,20 +303,20 @@ class DashScopeASRController(
                 publishTranscript()
             }
 
-            "error" -> {
+            "error", "conversation.item.input_audio_transcription.failed" -> {
                 val error = event.optJSONObject("error")
                 Log.w(TAG, "Realtime ASR server reported error code_present=${!error?.optString("code").isNullOrBlank()}")
                 setError(
                     realtimeAsrErrorMessage(
                         "DashScope",
-                        providerCode = error?.optString("code"),
+                        providerCode = extractUpstreamCode(text) ?: error?.optString("code"),
                         providerReportedFailure = true,
                     ),
                 )
             }
 
             else -> {
-                Log.v(TAG, "Ignored realtime event: $type")
+                Log.v(TAG, "Ignored unsupported realtime event")
             }
         }
     }

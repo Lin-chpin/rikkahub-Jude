@@ -1,5 +1,8 @@
 package me.rerere.asr
 
+import me.rerere.common.http.extractUpstreamCode
+import me.rerere.common.http.upstreamErrorMessage
+import okhttp3.Response
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -14,6 +17,11 @@ internal fun realtimeAsrWebSocketClosedMessage(provider: String, code: Int): Str
 internal fun isExpectedAsrWebSocketClosure(userStopped: Boolean, code: Int): Boolean =
     userStopped && code == 1000
 
+internal fun Response?.asrHandshakeErrorCode(): String? {
+    if (this == null || code == 101) return null
+    return runCatching { extractUpstreamCode(peekBody(64 * 1024L).string()) }.getOrNull()
+}
+
 internal fun realtimeAsrErrorMessage(
     provider: String,
     httpStatus: Int? = null,
@@ -23,19 +31,7 @@ internal fun realtimeAsrErrorMessage(
     providerReportedFailure: Boolean = false,
 ): String {
     val causes = transportError?.causeChain()?.toList().orEmpty()
-    val code = providerCode?.trim()?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9_.-]{1,64}")) }
-    when (code) {
-        "invalid_api_key", "authentication_error", "auth_error", "unauthorized" ->
-            return "$provider 身份验证失败，请检查 API Key 或账号登录状态。"
-        "payment_issue", "payment_required", "insufficient_quota", "quota_exceeded" ->
-            return "$provider 要求检查账户付款状态或可用额度。"
-        "rate_limit_exceeded", "rate_limited", "too_many_requests" ->
-            return "$provider 限制了请求频率，请稍后重试。"
-        "permission_denied", "forbidden" -> return "$provider 拒绝访问，请检查账号权限。"
-        "model_not_found", "resource_not_found", "not_found" -> return "$provider 未找到请求的资源。"
-        "invalid_request", "invalid_request_error", "invalid_parameter", "bad_request" ->
-            return "$provider 拒绝了请求，请检查语音识别配置。"
-    }
+    upstreamErrorMessage(providerCode, httpStatus = httpStatus)?.let { return "$provider $it" }
     when (httpStatus) {
         400 -> return "$provider 拒绝了请求（HTTP 400），请检查语音识别配置。"
         401 -> return "$provider 身份验证失败（HTTP 401），请检查 API Key 或账号登录状态。"

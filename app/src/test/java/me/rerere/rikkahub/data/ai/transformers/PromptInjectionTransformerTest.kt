@@ -3,7 +3,6 @@ package me.rerere.rikkahub.data.ai.transformers
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.limitContextBySteps
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
@@ -16,7 +15,6 @@ class PromptInjectionTransformerTest {
 
     private fun project(
         messages: List<UIMessage>,
-        limit: Int? = null,
         depths: List<Int> = listOf(2, 4),
         continuationTailCount: Int = 0,
     ): List<String> {
@@ -26,10 +24,7 @@ class PromptInjectionTransformerTest {
                 content = "d$depth", preserveRole = true, role = MessageRole.SYSTEM,
             )
         })
-        val assistant = Assistant(
-            contextMessageSize = limit ?: 20, contextMessageLimitEnabled = limit != null,
-            lorebookIds = setOf(book.id),
-        )
+        val assistant = Assistant(lorebookIds = setOf(book.id))
         return transformMessages(
             listOf(UIMessage.system("base"), UIMessage.system("summary")) + messages,
             assistant, emptyList(), listOf(book),
@@ -53,15 +48,10 @@ class PromptInjectionTransformerTest {
 
     @Test
     fun beforeFirstStepUsesActualHistoryLength() {
-        for (limit in listOf(null, 20)) {
-            assertEquals(
-                listOf("base", "summary", "d4", "m0", "d2", "m1", "d1", "m2"),
-                project(history.take(3), limit, listOf(1, 2, 4)),
-            )
-        }
-        val nine = project(history.take(9), limit = 20)
-        assertEquals("m5", nine[nine.indexOf("d4") + 1])
-        assertEquals("m7", nine[nine.indexOf("d2") + 1])
+        assertEquals(
+            listOf("base", "summary", "d4", "m0", "d2", "m1", "d1", "m2"),
+            project(history.take(3), listOf(1, 2, 4)),
+        )
     }
 
     @Test
@@ -75,22 +65,6 @@ class PromptInjectionTransformerTest {
         assertEquals("m5", first[first.indexOf("d2") + 1])
         val continued = project(prefix + tail, depths = depths, continuationTailCount = 2)
         assertEquals(first.dropLast(1) + tail.map { it.toText() } + "d0", continued)
-    }
-
-    @Test
-    fun limitedWindowsResetTogetherWithoutAnExtraMoveAtTheLimit() {
-        for ((limit, ends) in listOf(20 to listOf(10), 40 to listOf(20, 30), 100 to listOf(50, 60, 70, 80, 90))) {
-            val stride = limit / 2
-            for (n in stride..limit + 2 * stride + 1) {
-                val window = history.take(n).limitContextBySteps(limit)
-                val expectedSize = if (n <= limit) n else stride + n % stride
-                assertEquals("window limit=$limit n=$n", expectedSize, window.size)
-                val end = ends.last { it <= expectedSize }
-                val result = project(window, limit)
-                assertEquals("limit=$limit n=$n", end - 4 + 2, result.indexOf("d4"))
-                assertEquals(end - 2 + 3, result.indexOf("d2"))
-            }
-        }
     }
 
     @Test

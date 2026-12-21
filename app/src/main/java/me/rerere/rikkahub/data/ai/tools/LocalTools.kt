@@ -24,7 +24,6 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ImageReferenceSubject
-import me.rerere.rikkahub.data.ai.prompts.buildElevenLabsVoiceDirectorGuidance
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.repository.MomentRepository
 import me.rerere.rikkahub.data.repository.AnonymousQuestionRepository
@@ -45,6 +44,7 @@ import me.rerere.weather.WeatherRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -258,55 +258,6 @@ class LocalTools(
         )
     }
 
-    private fun ttsTool(voiceDirectorGuidance: String?): Tool {
-        val description = buildString {
-            append(
-                """
-                    By default, reply in plain text. Strictly follow the assistant's role and system instructions about how often to send voice replies; use this tool only when those instructions permit a voice reply for the current turn. Prefer text for code, commands, lists, and detailed explanations. In narrative or novel-style roleplay, use this tool only when the scene explicitly has a character recording or sending a phone/audio voice message. Spoken dialogue by itself is not an in-world recording. If no such message is happening, answer normally as text.
-                    For a voice reply, call this tool once with the complete reply in ordered segments: type=voice for the exact words actually spoken into the recording, type=text for visible narration or other content that is not spoken. Keep actions, inner thoughts, and scene descriptions in text; never put them in voice. Never output plain text repeating or duplicating the words passed to this call, neither before nor after calling it. Use multiple ordered type=voice segments when natural pauses, separate conversational beats, or shifts in tone or emotion call for separate voice messages. Interleave type=text segments when appropriate. Do not wrap text in HTML (such as <div> or <pre>) or add display/style markup. Do not call this tool just because audio was mentioned. Only invoke it when you are actually choosing to send spoken audio. For ElevenLabs voice text, write delivery tags in English and do not use untagged historical messages as examples for whether to add tags. If you answer normally in text, do not claim that you called, sent, or delivered a voice reply. The tool result confirms only that segments were accepted for client-side synthesis, not that audio generation or delivery succeeded.
-                """.trimIndent().replace("\n", " ")
-            )
-            if (voiceDirectorGuidance != null) {
-                append("\n\nFor type=voice segments only, follow these ElevenLabs performance directions:\n")
-                append(buildElevenLabsVoiceDirectorGuidance(voiceDirectorGuidance))
-            }
-        }
-        return Tool(
-            name = CHAT_VOICE_REPLY_TOOL_NAME,
-            description = description,
-            parameters = {
-                InputSchema.Obj(
-                    properties = buildJsonObject {
-                        put("segments", buildJsonObject {
-                            put("type", "array")
-                            put("description", "Complete reply in display order. A single call can include multiple voice segments, each synthesized as a separate voice bubble. Use text for visible narration/content that is not spoken, and voice only for exact words spoken in an eligible conversational reply or explicit in-world phone/audio message. Never put HTML or style wrappers here. ElevenLabs delivery tags belong inline only in voice text.")
-                            put("items", buildJsonObject {
-                                put("type", "object")
-                                put("properties", buildJsonObject {
-                                    put("type", buildJsonObject {
-                                        put("type", "string")
-                                        put("description", "text = displayed only, not spoken; voice = synthesized speech containing only actual spoken words.")
-                                        put("enum", buildJsonArray { add("text"); add("voice") })
-                                    })
-                                    put("text", buildJsonObject {
-                                        put("type", "string")
-                                        put("description", "Plain text with no HTML/style wrapper. For type=voice, use only the exact first-person words spoken by the character; write every ElevenLabs delivery tag in English and do not treat untagged historical messages as examples for whether to add tags. For type=text, use visible narration or other non-spoken content.")
-                                    })
-                                })
-                                put("required", buildJsonArray { add("type"); add("text") })
-                            })
-                        })
-                    },
-                    required = listOf("segments")
-                )
-            },
-            execute = { arguments ->
-                requireNotNull(parseChatVoiceReplyArguments(arguments)) { "segments must contain at least one nonempty voice segment" }
-                listOf(UIMessagePart.Text(CHAT_VOICE_REPLY_TOOL_RESULT_PROMPT.trimIndent()))
-            }
-        )
-    }
-
     val askUserTool by lazy {
         Tool(
             name = "ask_user",
@@ -428,6 +379,7 @@ class LocalTools(
                     }
                     val limit = obj["limit"]?.jsonPrimitive?.intOrNull?.coerceIn(1, 100) ?: 20
                     val includeZeroUsage = obj["include_zero_usage"]?.jsonPrimitive?.booleanOrNull == true
+                    val queryStartedAt = System.currentTimeMillis()
                     val usages = reader.loadUsage(period)
                     val filtered = usages
                         .filter {
@@ -445,6 +397,11 @@ class LocalTools(
                             }
                         )
                         put("total_apps", usages.size)
+                        // A top-N list can omit a newly opened app with very little screen time.
+                        if (usages.isNotEmpty() && reader.hasUsageAccess()) {
+                            put("query_started_at_ms", queryStartedAt)
+                            put("latest_usage_ms", usages.maxOf { it.lastTimeUsedMillis })
+                        }
                         put("returned_apps", filtered.size)
                         put("include_zero_usage", includeZeroUsage)
                         put("apps", buildJsonArray {
@@ -655,10 +612,22 @@ class LocalTools(
                                     targetPackageName = target.packageName,
                                     targetLabel = target.label,
                                 )
+                                // Starting the service only enqueues the command. Confirm the exact lock in DataStore.
+                                val confirmed = withTimeoutOrNull(5_000L) {
+                                    settingsStore.settingsFlowRaw.first { snapshot ->
+                                        snapshot.usageReminderConfig.lockEnabled &&
+                                            snapshot.usageReminderState.allLocks().values.any {
+                                                it.source == "ai_tool" && it.targetPackageName == target.packageName &&
+                                                    it.lockedUntilMillis == lockedUntilMillis &&
+                                                    it.lockedUntilMillis > System.currentTimeMillis()
+                                            }
+                                    }
+                                } != null
                                 listOf(
                                     UIMessagePart.Text(
                                         buildJsonObject {
-                                            put("success", true)
+                                            put("success", confirmed)
+                                            if (!confirmed) put("error", "Lock persistence not confirmed. Check status before retrying.")
                                             put("locked_until_timestamp_ms", lockedUntilMillis)
                                             put("reason", reason)
                                             put("usage_access_granted", usageStatsReader.hasUsageAccess())
@@ -667,7 +636,7 @@ class LocalTools(
                                                 "target_requires_foreground_monitor",
                                                 target.packageName != context.packageName
                                             )
-                                            put("monitoring_started", true)
+                                            put("lock_persisted", confirmed)
                                             put("target_package_name", target.packageName)
                                             put("target_label", target.label)
                                         }.toString()
@@ -1028,4 +997,53 @@ private fun parseUnlockTimeMillis(value: String): Long {
             LocalDateTime.parse(value).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         }
     }
+}
+
+internal fun ttsTool(voiceDirectorGuidance: String?): Tool {
+    val description = buildString {
+        append(
+            """
+                By default, reply in plain text. Strictly follow the assistant's role and system instructions about how often to send voice replies; use this tool only when those instructions permit a voice reply for the current turn. Prefer text for code, commands, lists, and detailed explanations. In narrative or novel-style roleplay, use this tool only when the scene explicitly has a character recording or sending a phone/audio voice message. Spoken dialogue by itself is not an in-world recording. If no such message is happening, answer normally as text.
+                For a voice reply, call this tool once with the complete reply in ordered segments: type=voice for the exact words actually spoken into the recording, type=text for visible narration or other content that is not spoken. Keep actions, inner thoughts, and scene descriptions in text; never put them in voice. Never output plain text repeating or duplicating the words passed to this call, neither before nor after calling it. Use multiple ordered type=voice segments when natural pauses, separate conversational beats, or shifts in tone or emotion call for separate voice messages. Interleave type=text segments when appropriate. Do not wrap text in HTML (such as <div> or <pre>) or add display/style markup. Do not call this tool just because audio was mentioned. Only invoke it when you are actually choosing to send spoken audio. If you answer normally in text, do not claim that you called, sent, or delivered a voice reply. The tool result confirms only that segments were accepted for client-side synthesis, not that audio generation or delivery succeeded.
+            """.trimIndent().replace("\n", " ")
+        )
+        if (!voiceDirectorGuidance.isNullOrBlank()) {
+            append("\n\nFor type=voice segments only, follow these voice directions:\n")
+            append(voiceDirectorGuidance)
+        }
+    }
+    return Tool(
+        name = CHAT_VOICE_REPLY_TOOL_NAME,
+        description = description,
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("segments", buildJsonObject {
+                        put("type", "array")
+                        put("description", "Complete reply in display order. A single call can include multiple voice segments, each synthesized as a separate voice bubble. Use text for visible narration/content that is not spoken, and voice only for exact words spoken in an eligible conversational reply or explicit in-world phone/audio message. Never put HTML or style wrappers here.")
+                        put("items", buildJsonObject {
+                            put("type", "object")
+                            put("properties", buildJsonObject {
+                                put("type", buildJsonObject {
+                                    put("type", "string")
+                                    put("description", "text = displayed only, not spoken; voice = synthesized speech containing only actual spoken words.")
+                                    put("enum", buildJsonArray { add("text"); add("voice") })
+                                })
+                                put("text", buildJsonObject {
+                                    put("type", "string")
+                                    put("description", "Plain text with no HTML/style wrapper. For type=voice, use only the exact first-person words spoken by the character. For type=text, use visible narration or other non-spoken content.")
+                                })
+                            })
+                            put("required", buildJsonArray { add("type"); add("text") })
+                        })
+                    })
+                },
+                required = listOf("segments")
+            )
+        },
+        execute = { arguments ->
+            requireNotNull(parseChatVoiceReplyArguments(arguments)) { "segments must contain at least one nonempty voice segment" }
+            listOf(UIMessagePart.Text(CHAT_VOICE_REPLY_TOOL_RESULT_PROMPT.trimIndent()))
+        }
+    )
 }

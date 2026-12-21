@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import android.content.Context
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -1092,6 +1094,8 @@ private fun TopBar(
             onDismissRequest = {
                 titleState.dismiss()
             },
+            modifier = Modifier.inputDialogInsets(),
+            properties = InputDialogProperties,
             title = {
                 Text(stringResource(R.string.chat_page_edit_title))
             },

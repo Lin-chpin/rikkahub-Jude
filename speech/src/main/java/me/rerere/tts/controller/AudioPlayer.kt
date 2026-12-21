@@ -20,6 +20,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,6 +32,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -39,13 +43,30 @@ import me.rerere.tts.model.PlaybackState
 import me.rerere.tts.model.PlaybackStatus
 import me.rerere.tts.model.TTSResponse
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 enum class TtsTimingStage(val logName: String) {
     FirstAudio("tts_first_audio"),
     OutputAdvancing("audio_output_advancing"),
+}
+
+// A second collection sends a new synthesis request from the beginning, even
+// when the player is trying to resume at a nonzero byte offset.
+internal fun Flow<AudioChunk>.singleUsePlayback(): Flow<AudioChunk> {
+    val started = AtomicBoolean()
+    return flow {
+        if (!started.compareAndSet(false, true)) throw IOException("Cannot reopen a live TTS stream")
+        emitAll(this@singleUsePlayback)
+    }
+}
+
+@OptIn(UnstableApi::class)
+private object LiveTtsLoadPolicy : DefaultLoadErrorHandlingPolicy(0) {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
 }
 
 @OptIn(UnstableApi::class)
@@ -135,8 +156,10 @@ class AudioPlayer(context: Context) {
     @OptIn(UnstableApi::class)
     suspend fun play(stream: Flow<AudioChunk>, onTiming: ((TtsTimingStage) -> Unit)? = null) = coroutineScope {
         val streamTiming = StreamTiming(onTiming)
-        val dataSourceFactory = DataSource.Factory { FlowDataSource(stream, streamTiming, this) }
+        val playback = stream.singleUsePlayback()
+        val dataSourceFactory = DataSource.Factory { FlowDataSource(playback, streamTiming, this) }
         val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(LiveTtsLoadPolicy)
             .createMediaSource(playbackMediaItem(onTiming))
         playMediaSource(mediaSource, null, streamTiming, onTiming)
     }

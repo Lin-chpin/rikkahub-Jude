@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai
 
 import me.rerere.common.http.privateFailureStatusCode
+import me.rerere.common.http.safeUpstreamCode
+import me.rerere.common.http.upstreamErrorMessage
 import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.rikkahub.data.ai.transformers.OcrFailureException
@@ -21,7 +23,7 @@ fun Throwable.chatErrorExplanation(): String {
         quotaResetAt = rateLimitInfo.quotaResetAt,
         explicitUnknownWhenMissing = status == 429,
     )
-    return when {
+    val explanation = when {
         this is EmptyAssistantResponseException -> message.orEmpty()
         causes.filterIsInstance<OcrFailureException>().firstOrNull() != null ->
             causes.filterIsInstance<OcrFailureException>().first().userMessage()
@@ -46,43 +48,27 @@ fun Throwable.chatErrorExplanation(): String {
         causes.any { it is HttpException } -> "接口报告请求失败，具体原因无法确认。"
         else -> "本次操作未能完成，具体原因无法确认。"
     }
+    if (providerFailure != null || status == null) return explanation
+    val numeric = causes.filterIsInstance<HttpException>().firstNotNullOfOrNull { safeUpstreamCode(it.providerCode) }
+    return if (numeric != null && numeric != status.toString()) "$explanation（错误码 $numeric）" else explanation
 }
 
 private fun HttpException.chatProviderErrorExplanation(
     rateLimitInfo: RateLimitFailureInfo,
     httpStatus: Int?,
 ): String? {
-    val code = providerCode.orEmpty().lowercase()
-    val type = providerType.orEmpty().lowercase()
+    val code = safeUpstreamCode(providerCode)
+    val type = safeUpstreamCode(googleErrorReason) ?: safeUpstreamCode(providerStatus) ?: safeUpstreamCode(providerType)
+    if (!miniMaxError && httpStatus != null && type == null && code?.toLongOrNull() != null) return null
+    val message = upstreamErrorMessage(code, type, miniMaxError, httpStatus) ?: return null
     val rateLimitHint = formatRateLimitRetryHint(
         retryAfterSeconds = rateLimitInfo.retryAfterSeconds,
         quotaResetAt = rateLimitInfo.quotaResetAt,
         explicitUnknownWhenMissing = httpStatus == 429,
     )
-    return when {
-        code in setOf("safety", "prohibited_content", "content_policy_violation", "blocklist", "spii", "image_safety", "model_armor") ||
-            type in setOf("safety", "prohibited_content", "content_policy_violation", "blocklist", "spii", "image_safety", "model_armor") ->
-            "上游模型按其内容策略拒绝了请求。"
-        code in setOf("invalid_api_key", "authentication_error", "auth_error", "unauthenticated", "missing_api_key", "invalid_grant", "unauthorized") ||
-            type in setOf("authentication_error", "auth_error", "unauthenticated") -> "接口身份验证失败，请检查 API 密钥或账号登录状态。"
-        code in setOf("rate_limit_exceeded", "rate_limited", "too_many_requests", "rate_limit_error") ||
-            type in setOf("rate_limit_error", "rate_limit_exceeded", "rate_limited") ->
-            appendRateLimitHint("请求受到接口限流，请稍后重试并检查账号用量。", rateLimitHint)
-        code in setOf("insufficient_quota", "quota_exceeded", "payment_issue", "billing_hard_limit_reached") ->
-            appendRateLimitHint("接口报告账户额度或付款状态不可用，请检查账号用量与账单。", rateLimitHint)
-        code in setOf("invalid_request_error", "invalid_request", "bad_request", "invalid_argument", "invalid_parameter", "unsupported_parameter") ||
-            type in setOf("invalid_request_error", "invalid_request", "bad_request") -> "接口拒绝了请求参数，请检查模型参数和自定义请求体。"
-        code in setOf("context_length_exceeded", "payload_too_large", "request_too_large") ||
-            type in setOf("context_length_exceeded", "payload_too_large", "request_too_large") ->
-            "请求内容超过了模型或服务限制，请减少上下文或附件后重试。"
-        code in setOf("model_not_found", "unknown_model", "not_found", "not_found_error") -> "接口未找到所选模型或请求资源，请检查模型配置。"
-        code in setOf("permission_denied", "access_denied", "forbidden") || type in setOf("permission_error", "permission_denied", "access_denied", "forbidden") ->
-            "接口拒绝了访问，请检查账号及模型权限。"
-        code in setOf("server_error", "api_error", "internal_error", "unavailable", "overloaded_error") ||
-            type in setOf("server_error", "api_error", "internal_error", "unavailable", "overloaded_error") ->
-            "接口报告服务端错误，具体内部原因无法确认。"
-        else -> null
-    }
+    return if (httpStatus == 429 || rateLimitInfo.retryAfterSeconds != null || rateLimitInfo.quotaResetAt != null) {
+        appendRateLimitHint(message, rateLimitHint)
+    } else message
 }
 
 private fun Throwable.causeChain(): Sequence<Throwable> = sequence {

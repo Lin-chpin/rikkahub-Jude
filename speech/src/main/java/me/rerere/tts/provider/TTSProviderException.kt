@@ -1,6 +1,9 @@
 package me.rerere.tts.provider
 
 import java.io.IOException
+import me.rerere.common.http.extractUpstreamCode
+import me.rerere.common.http.safeUpstreamCode
+import me.rerere.common.http.upstreamErrorMessage
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,6 +56,7 @@ enum class TTSProviderErrorCode(val safeValue: String) {
 data class TTSProviderErrorDetails(
     val code: TTSProviderErrorCode? = null,
     val type: TTSProviderErrorCode? = null,
+    val upstreamCode: String? = null,
 )
 
 fun parseTTSProviderErrorDetails(body: String?): TTSProviderErrorDetails {
@@ -66,6 +70,7 @@ fun parseTTSProviderErrorDetails(body: String?): TTSProviderErrorDetails {
     fun firstCode(value: JsonObject?, vararg keys: String): TTSProviderErrorCode? =
         keys.firstNotNullOfOrNull { key -> TTSProviderErrorCode.fromUntrusted(stringValue(value, key)) }
     return TTSProviderErrorDetails(
+        upstreamCode = extractUpstreamCode(body),
         code = firstCode(nested, "code", "status", "error_code")
             ?: firstCode(root, "code", "error_code"),
         type = firstCode(nested, "type", "error_type")
@@ -84,6 +89,7 @@ fun createTTSProviderHttpException(
         statusCode = statusCode,
         providerCode = details.code,
         providerType = details.type,
+        upstreamCode = details.upstreamCode,
     )
 }
 
@@ -96,26 +102,31 @@ fun createTTSProviderSseFailure(
 ): Throwable {
     val code = TTSProviderErrorCode.fromUntrusted(providerCode)
     val type = TTSProviderErrorCode.fromUntrusted(providerType)
-    return if (statusCode != null || code != null || type != null) {
+    val upstreamCode = safeUpstreamCode(providerCode) ?: safeUpstreamCode(providerType)
+    return if (statusCode != null || code != null || type != null || upstreamCode != null) {
         TTSProviderException(
             provider = provider,
             statusCode = statusCode,
             providerCode = code,
             providerType = type,
             cause = cause,
+            upstreamCode = upstreamCode,
+            upstreamType = providerType,
         )
     } else {
         cause ?: IOException("${provider.safeName} TTS stream failed; cause unknown")
     }
 }
 
-/** A provider returned a non-success HTTP response. Only safe structured details are retained. */
+/** A provider reported an HTTP or business error. Only safe structured details are retained. */
 class TTSProviderException(
     val provider: TTSProviderKind,
     val statusCode: Int? = null,
     val providerCode: TTSProviderErrorCode? = null,
     val providerType: TTSProviderErrorCode? = null,
     cause: Throwable? = null,
+    upstreamCode: String? = null,
+    upstreamType: String? = null,
 ) : IOException(
     buildString {
         append(provider.safeName).append(" TTS failure")
@@ -124,7 +135,16 @@ class TTSProviderException(
         providerType?.let { append(" type=").append(it.safeValue) }
     },
     cause,
-)
+) {
+    // Only the validated identifier may cross into persisted voice messages.
+    val safeCode = safeUpstreamCode(upstreamCode) ?: providerCode?.safeValue ?: providerType?.safeValue
+
+    private val safeType = safeUpstreamCode(upstreamType) ?: providerType?.safeValue
+
+    fun userMessage(): String? = upstreamErrorMessage(
+        safeCode, safeType, miniMax = provider == TTSProviderKind.MINIMAX, httpStatus = statusCode,
+    )
+}
 
 class TTSResponseParsingException(
     val provider: TTSProviderKind,

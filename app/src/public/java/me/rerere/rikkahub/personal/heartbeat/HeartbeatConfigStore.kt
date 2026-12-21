@@ -149,6 +149,10 @@ class HeartbeatConfigStore(
             return
         }
         val previous = read()
+        if (!normalized.enabled) {
+            setGoodNightActive(false)
+            setGoodNightNoUsageRuns(0)
+        }
         if (previous.enabled != normalized.enabled || previous.sentinel != normalized.sentinel) {
             updateSentinelState {
                 if (!normalized.enabled || !normalized.sentinel.enabled || !previous.sentinel.enabled) {
@@ -177,6 +181,17 @@ class HeartbeatConfigStore(
         HeartbeatConfigStore(appContext, config.assistantId).update(config)
     }
 
+    fun forgetAssistant(id: String) {
+        if (kotlin.uuid.Uuid.parseOrNull(id) == null) return
+        val editor = preferences.edit()
+        preferences.all.keys.filter { it.endsWith("_$id") }.forEach { editor.remove(it) }
+        if (readLegacyConfig()?.assistantId == id) editor.remove(CONFIG_KEY)
+        editor.putStringSet(CONFIG_ASSISTANT_IDS_KEY, knownAssistantIds() - id).commit()
+        HeartbeatScheduleStore(appContext, id).clear()
+        HeartbeatPrivateExperienceStore(appContext, id).clear()
+        HeartbeatScheduler.cancel(appContext, id)
+    }
+
     fun readAllConfigs(): List<HeartbeatConfig> {
         val ids = knownAssistantIds().toMutableSet()
         readLegacyConfig()?.assistantId?.let(ids::add)
@@ -187,7 +202,7 @@ class HeartbeatConfigStore(
         preferences.edit().apply {
             if (timestampMillis == null) remove(scopedKey(NEXT_TRIGGER_KEY))
             else putLong(scopedKey(NEXT_TRIGGER_KEY), timestampMillis)
-        }.apply()
+        }.commit()
         mutableNextTriggerAt.value = timestampMillis
     }
 
@@ -224,9 +239,18 @@ class HeartbeatConfigStore(
     }
 
     fun isGoodNightActive(): Boolean =
-        preferences.getBoolean(scopedKey(GOOD_NIGHT_ACTIVE_KEY), false)
+        preferences.getBoolean(scopedKey(GOOD_NIGHT_ACTIVE_KEY), false) &&
+            goodNightWindowActive(lastUserMessageAt(), System.currentTimeMillis())
+
+    fun goodNightCheckedAt(): Long =
+        preferences.getLong(scopedKey("good_night_checked_at"), lastUserMessageAt())
+
+    fun setGoodNightCheckedAt(timestamp: Long) {
+        preferences.edit().putLong(scopedKey("good_night_checked_at"), timestamp).apply()
+    }
 
     fun setGoodNightActive(active: Boolean) {
+        if (active && !isGoodNightActive()) setGoodNightCheckedAt(lastUserMessageAt())
         preferences.edit().putBoolean(scopedKey(GOOD_NIGHT_ACTIVE_KEY), active).apply()
     }
 
@@ -242,7 +266,7 @@ class HeartbeatConfigStore(
 
     fun setLastUserMessageAt(timestampMillis: Long) = synchronized(sentinelLock) {
         if (timestampMillis > lastUserMessageAt()) {
-            updateSentinelState { it.exit(timestampMillis).invalidate() }
+            updateSentinelState { it.exit(timestampMillis, it.pauseReason).invalidate() }
         }
         val monotonicTimestamp = maxOf(lastUserMessageAt(), timestampMillis)
         preferences.edit()

@@ -8,7 +8,7 @@ class TTSResponseParsingTest {
     @Test
     fun malformedProviderAudioResponsesKeepTheirParsingStage() {
         assertThrows(TTSResponseParsingException::class.java) {
-            decodeMiniMaxAudioChunk("not json")
+            MiniMaxSpeechStream().decode("not json")
         }
         assertThrows(TTSResponseParsingException::class.java) {
             parseQwenSseAudioData("not json")

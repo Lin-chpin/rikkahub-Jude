@@ -638,9 +638,12 @@
   <string name="prompt_page_lorebook_tab">Lorebook</string>
   <string name="prompt_page_mode_injection_empty">No mode injections</string>
   <string name="prompt_page_mode_injection_tab">Mode Injection</string>
-  <string name="prompt_page_voice_worldbook_title">《Elevenlab v4通用语音世界书》</string>
-  <string name="prompt_page_voice_worldbook_pinned">Pinned</string>
-  <string name="prompt_page_voice_worldbook_description">Shared by ElevenLabs voice calls and voice replies. It does not enter ordinary chat prompts.</string>
+  <string name="tts_voice_worldbook_title">Voice worldbook</string>
+  <string name="tts_voice_worldbook_empty">Not set</string>
+  <string name="tts_voice_worldbook_filled">Configured</string>
+  <string name="tts_voice_worldbook_disabled">Inactive</string>
+  <string name="tts_voice_worldbook_unsupported">This model does not support inline tags. The worldbook is inactive for calls and voice messages. Use the global emotion setting instead.</string>
+  <string name="tts_voice_worldbook_description">Describe how to express tone and emotion in calls and voice messages. Leave blank to disable.</string>
   <string name="prompt_page_name">Name</string>
   <string name="prompt_page_new_keyword">New Keyword</string>
   <string name="prompt_page_position_after_system">After System Prompt</string>
@@ -1374,6 +1377,9 @@
   <string name="diagnostic_bundle_export_title">Export diagnostics</string>
   <string name="diagnostic_bundle_export_privacy_notice">Automatically redacted; contains no chat history, prompts, images, or API keys.</string>
   <string name="diagnostic_bundle_export_confirm">Export</string>
+  <string name="diagnostic_bundle_export_format_hint">Share the .txt report with an AI in a new temporary chat in Doubao or RikkaHub. The .zip contains the full multi-day archive.</string>
+  <string name="diagnostic_bundle_export_txt">Export .txt report</string>
+  <string name="diagnostic_bundle_export_zip">Full archive (.zip)</string>
   <string name="diagnostic_bundle_export_cancel">Cancel</string>
   <string name="diagnostic_bundle_export_failed">Could not export diagnostic bundle.</string>
   <string name="chat_photo_stack_all_photos">%1$d Photos</string>

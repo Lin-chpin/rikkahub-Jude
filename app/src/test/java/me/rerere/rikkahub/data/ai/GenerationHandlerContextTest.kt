@@ -13,6 +13,24 @@ import org.junit.Test
 
 class GenerationHandlerContextTest {
     @Test
+    fun localSentinelImagesAreRemovedBeforeOcrAndProviderProjectionOnly() {
+        val capture = UIMessagePart.Image("file:///files/sentinel_captures/sentinel-1.jpg")
+        val legacy = UIMessagePart.Image("file:///files/images/sentinel-2.jpg")
+        val photo = UIMessagePart.Image("file:///files/images/photo.jpg")
+        val remote = UIMessagePart.Image("https://example.org/images/sentinel-3.jpg")
+        val first = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(capture, photo, remote))
+        val tool = UIMessagePart.Tool("id", "example", "{}", output = listOf(legacy))
+        val tail = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool))
+        val projected = generationStepContextMessages(listOf(first), 1, listOf(first, tail))
+        assertEquals(listOf(photo, remote), projected.first().parts.filterIsInstance<UIMessagePart.Image>())
+        val projectedTool = projected.last().parts.single() as UIMessagePart.Tool
+        assertTrue(projectedTool.isExecuted)
+        assertTrue(projectedTool.output.none { it is UIMessagePart.Image })
+        assertSame(capture, first.parts.first())
+        assertSame(legacy, tool.output.single())
+    }
+
+    @Test
     fun `tool continuation appends results after an unchanged context window`() {
         val stablePrefix = listOf(
             UIMessage.user("older request"),

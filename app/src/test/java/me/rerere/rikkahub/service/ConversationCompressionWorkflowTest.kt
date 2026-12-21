@@ -147,10 +147,15 @@ class ConversationCompressionWorkflowTest {
             )
         } + UIMessagePart.Tool("other", "search_web", "{}", output = listOf(UIMessagePart.Text("visible result"))) +
             UIMessagePart.Text("周四看牙")
-        val projected = renderConversationCompressionInput(listOf(UIMessage.assistant("").copy(parts = parts)))
+        val unexecutedTool = UIMessagePart.Tool("pending-id", "fetch_url", "{}")
+        val projected = renderConversationCompressionInput(
+            listOf(UIMessage.assistant("").copy(parts = parts + unexecutedTool)),
+        )
         names.forEach { assertFalse(it in projected) }
         assertFalse("hidden receipt" in projected)
-        assertTrue("[Tool: search_web -> visible result]" in projected)
+        assertFalse("visible result" in projected)
+        assertTrue("[Tool: search_web -> 已调用，结果已折叠]" in projected)
+        assertTrue("[Tool: fetch_url -> 未完成]" in projected)
         assertTrue("周四看牙" in projected)
     }
 
@@ -254,7 +259,7 @@ class ConversationCompressionWorkflowTest {
         val extracts = requests.filter { it.requiredInstructions.startsWith("Extract") }
         val finals = requests.filter { it.requiredInstructions.startsWith("Produce the single final") }
         assertEquals("two_stage", result.path)
-        assertTrue(extracts.size in 4..6)
+        assertTrue(extracts.size in 2..4)
         assertEquals(1, finals.size)
         assertTrue(extracts.all { it.targetTokens == null && !it.content.contains("old facts") })
         assertTrue(finals.single().content.contains("old facts"))
@@ -293,7 +298,7 @@ class ConversationCompressionWorkflowTest {
         assertTrue(extracted.contains("HEAD"))
         assertTrue(extracted.contains("TAIL"))
         assertTrue(extracted.contains("Middle of oversized message omitted"))
-        assertTrue(estimateCompressionTokens(extracted) <= 30_000)
+        assertTrue(estimateCompressionTokens(extracted) <= COMPRESSION_FACT_INPUT_TOKENS / 2)
         assertEquals(250_008, message.length)
     }
 
@@ -358,8 +363,9 @@ class ConversationCompressionWorkflowTest {
         assertTrue(projected.contains("[3天前 2026-12-06]"))
         assertTrue(projected.contains("[昨天 2026-12-08]"))
         assertTrue(projected.contains("[今天 2026-12-09]"))
-        assertTrue(projected.lineSequence().single { it.contains("[Tool:") }.length <= 220)
-        assertFalse(projected.contains("x".repeat(200)))
+        assertTrue(projected.contains("[Tool: search_web -> 已调用，结果已折叠]"))
+        assertFalse(projected.contains("payload"))
+        assertFalse(projected.contains("x".repeat(20)))
         assertEquals(1, Regex("redundant receipt").findAll(projected).count())
         assertEquals(original, messages)
         assertEquals("first", messages.first().toText())

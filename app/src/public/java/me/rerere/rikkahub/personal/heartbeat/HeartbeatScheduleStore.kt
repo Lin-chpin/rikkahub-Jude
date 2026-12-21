@@ -15,6 +15,8 @@ class HeartbeatScheduleStore(
         encodeDefaults = true
     }
 
+    internal fun planOwners(): Set<String> = planOwnerIds(preferences.all.keys, readForAssistant(null)?.assistantId)
+
     fun read(): HeartbeatSchedulePlan? {
         val raw = preferences.getString(planKey(), null)
             ?: if (assistantId != null) {
@@ -32,15 +34,32 @@ class HeartbeatScheduleStore(
         }.getOrNull()
     }
 
-    fun replace(plan: HeartbeatSchedulePlan) {
+    fun replace(plan: HeartbeatSchedulePlan): Unit = synchronized(planLock) {
         val normalized = plan.copy(wakeAtMillis = plan.wakeAtMillis.distinct().sorted())
-        preferences.edit()
-            .putString(planKey(plan.assistantId), json.encodeToString(normalized))
-            .apply()
+        editPlan(plan.assistantId, normalized)
     }
 
-    fun clear() {
-        preferences.edit().remove(planKey()).apply()
+    fun clear(): Unit = synchronized(planLock) {
+        editPlan(assistantId, null)
+    }
+
+    private fun editPlan(id: String?, plan: HeartbeatSchedulePlan?) {
+        val legacy = preferences.getString(PLAN_KEY, null)?.let {
+            runCatching { json.decodeFromString<HeartbeatSchedulePlan>(it) }.getOrNull()
+        }
+        val editor = preferences.edit()
+        if (id != null && legacy?.assistantId == id) editor.remove(PLAN_KEY)
+        if (plan == null) editor.remove(planKey(id))
+        else editor.putString(planKey(id), json.encodeToString(plan))
+        editor.apply()
+    }
+
+    internal fun refreshCalendar(now: Long): Boolean = synchronized(planLock) {
+        val plan = read() ?: return false
+        val updated = plan.inCurrentTimeZone(now)
+        if (updated == plan) return false
+        replace(updated)
+        true
     }
 
     fun readForAssistant(assistantId: String?): HeartbeatSchedulePlan? =
@@ -54,8 +73,10 @@ class HeartbeatScheduleStore(
     fun consumeDue(
         assistantId: String?,
         nowMillis: Long = System.currentTimeMillis(),
-    ): Boolean {
+        expectedPlan: HeartbeatSchedulePlan? = null,
+    ): Boolean = synchronized(planLock) {
         val plan = readForAssistant(assistantId) ?: return false
+        if (expectedPlan != null && expectedPlan != plan) return false
         if (plan.wakeAtMillis.none { it <= nowMillis }) return false
 
         val futureWakeTimes = plan.wakeAtMillis.filter { it > nowMillis }
@@ -64,7 +85,9 @@ class HeartbeatScheduleStore(
         } else {
             when {
                 plan.repeatIntervalMinutes != null && plan.repeatIntervalMinutes > 0L -> {
-                    listOf(nowMillis + plan.repeatIntervalMinutes * 60_000L)
+                    runCatching {
+                        listOf(HeartbeatSchedulePlanner.intervalWake(nowMillis, plan.repeatIntervalMinutes))
+                    }.getOrDefault(emptyList())
                 }
                 plan.recurrence != null && plan.recurrenceTimeMinutes != null -> {
                     listOf(
@@ -88,8 +111,16 @@ class HeartbeatScheduleStore(
     }
 
     companion object {
+        private val planLock = Any()
         private const val PREFERENCES_NAME = "personal_heartbeat_schedule"
         private const val PLAN_KEY = "plan"
+
+        internal fun planOwnerIds(keys: Set<String>, legacyOwner: String?): Set<String> = buildSet {
+            legacyOwner?.let { add(it) }
+            for (key in keys) {
+                if (key.startsWith("${PLAN_KEY}_")) add(key.removePrefix("${PLAN_KEY}_"))
+            }
+        }.filterTo(mutableSetOf()) { kotlin.uuid.Uuid.parseOrNull(it) != null }
     }
 
     private fun planKey(id: String? = assistantId): String =

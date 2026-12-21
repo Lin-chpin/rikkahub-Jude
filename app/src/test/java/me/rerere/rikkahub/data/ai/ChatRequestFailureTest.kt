@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai
 
 import me.rerere.ai.util.HttpException
+import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.ProviderResponseParseException
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -8,6 +9,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatRequestFailureTest {
+    @Test
+    fun upstreamCodesRetainChineseMeaningWithoutExposingFreeText() {
+        fun hint(body: String) = IOException("wrapped", kotlinx.serialization.json.Json.parseToJsonElement(body)
+            .parseErrorDetail()).chatErrorExplanation()
+        val mini = hint("""{"base_resp":{"status_code":2054,"status_msg":"secret"}}""")
+        assertTrue("音色不存在" in mini && "2054" in mini && "secret" !in mini)
+        val other = hint("""{"error":{"code":2054}}""")
+        assertTrue("2054" in other && "音色" !in other && "上游" in other)
+        val google = hint("""{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"secret"}}""")
+        assertTrue("请求参数" in google && "secret" !in google)
+        val unsafe = hint("""{"error":{"code":"sk-private-token","message":"secret"}}""")
+        assertTrue("private" !in unsafe && "secret" !in unsafe)
+        assertTrue("音色不存在" in hint("""{"detail":{"status":"voice_not_found"}}"""))
+    }
+
+
     @Test
     fun `HTTP errors have Chinese explanations while original detail survives`() {
         val error = HttpException("upstream quota limit exceeded", 429)

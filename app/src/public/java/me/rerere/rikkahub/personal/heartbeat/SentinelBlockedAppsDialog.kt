@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import androidx.compose.foundation.layout.Column
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -53,6 +55,8 @@ internal fun SentinelBlockedAppsDialog(
     val duplicateLabels = remember(apps) { apps.orEmpty().values.groupingBy { it }.eachCount().filterValues { it > 1 }.keys }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.sentinel_blocked_apps_title)) },
         text = {
             Column {

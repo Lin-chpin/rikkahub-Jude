@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.activity.ComponentActivity
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -378,6 +380,8 @@ fun ChatDrawerContent(
             onDismissRequest = {
                 nicknameEditState.dismiss()
             },
+            modifier = Modifier.inputDialogInsets(),
+            properties = InputDialogProperties,
             title = {
                 Text(stringResource(R.string.chat_page_edit_nickname))
             },

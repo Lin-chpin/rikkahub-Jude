@@ -84,8 +84,7 @@ internal fun transformMessages(
         .groupBy { it.position }
 
     // 应用注入
-    val limit = assistant.contextMessageSize.coerceIn(1, 512).takeIf { assistant.contextMessageLimitEnabled }
-    return applyInjections(messages, byPosition, limit, continuationTailCount)
+    return applyInjections(messages, byPosition, continuationTailCount)
 }
 
 /**
@@ -175,23 +174,12 @@ private const val AT_DEPTH_DEFAULT_STEP = 8
 private fun initialBucketEnd(count: Int, step: Int): Int =
     if (count < step) count else count / step * step
 
-internal fun atDepthBucketEnd(count: Int, limit: Int?): Int {
-    if (limit == null) return initialBucketEnd(count, AT_DEPTH_DEFAULT_STEP)
-    // 首次填满可达到 limit，后续跳窗从 target 开始。避免首次满窗时单独推进一次。
-    val target = (limit * 0.5f).roundToInt().coerceIn(1, limit)
-    val stride = (limit - target).coerceAtLeast(1)
-    val chunks = if (stride <= 16) 1 else (stride + 11) / 12
-    val step = (stride + chunks - 1) / chunks
-    if (count < target) return initialBucketEnd(count, step)
-    // 工具链对齐可能额外保留一些历史，不让其触发下一窗口的锚点。
-    val offset = (count - target).coerceAtMost(stride - 1)
-    return target + offset / step * step
-}
+internal fun atDepthBucketEnd(count: Int): Int =
+    initialBucketEnd(count, AT_DEPTH_DEFAULT_STEP)
 
 internal fun applyInjections(
     messages: List<UIMessage>,
     byPosition: Map<InjectionPosition, List<PromptInjection>>,
-    contextLimit: Int? = null,
     continuationTailCount: Int = 0,
 ): List<UIMessage> {
     val result = messages.toMutableList()
@@ -289,7 +277,7 @@ internal fun applyInjections(
             true
         }
         val anchorHistoryCount = (positions.size - continuationTailCount.coerceAtLeast(0)).coerceAtLeast(0)
-        val bucketEnd = atDepthBucketEnd(anchorHistoryCount, contextLimit)
+        val bucketEnd = atDepthBucketEnd(anchorHistoryCount)
         val byDepth = atDepthInjections.groupBy { it.injectDepth to it.preservesRole() }
         byDepth.keys
             .sortedWith(compareByDescending<Pair<Int, Boolean>> { it.first }.thenBy { it.second })

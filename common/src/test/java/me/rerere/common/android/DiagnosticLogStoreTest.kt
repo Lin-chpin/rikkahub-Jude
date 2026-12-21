@@ -14,6 +14,61 @@ import java.nio.file.Files
 
 class DiagnosticLogStoreTest {
     @Test
+    fun miniMaxSpeechKeepsTerminalStateAndCountsWithoutResponseText() {
+        val kind = DiagnosticEventKind.MINIMAX_SPEECH
+        val fields = sanitizeFields(kind, mapOf(
+            DiagnosticField.TRACE_ID to DiagnosticValue.NumberValue(42),
+            DiagnosticField.SPEECH_OUTCOME to DiagnosticValue.EnumValue("empty_terminal"),
+            DiagnosticField.RESPONSE_FORMAT to DiagnosticValue.EnumValue("sse"),
+            DiagnosticField.STATUS_CODE to DiagnosticValue.NumberValue(200),
+            DiagnosticField.PROVIDER_CODE to DiagnosticValue.NumberValue(0),
+            DiagnosticField.PACKET_STATUS to DiagnosticValue.NumberValue(2),
+            DiagnosticField.PARSED_CHUNKS to DiagnosticValue.NumberValue(1),
+            DiagnosticField.SIZE_BYTES to DiagnosticValue.NumberValue(4653),
+            DiagnosticField.DURATION_MS to DiagnosticValue.NumberValue(375),
+            DiagnosticField.HOST to DiagnosticValue.HostValue("private.example"),
+        ))
+        val root = Files.createTempDirectory("diagnostic-minimax").toFile()
+        val writer = DiagnosticLogWriter(root)
+        try {
+            writer.append(DiagnosticRecord(sequence = 0, timestampMillis = 1, kind = kind, fields = fields))
+            writer.flushSync()
+            val record = Json.parseToJsonElement(writer.readEventsJsonl().trim()) as JsonObject
+            assertEquals(JsonPrimitive("minimax_speech"), record["event"])
+            assertEquals(Json.parseToJsonElement(
+                """{"trace_id":42,"speech_outcome":"empty_terminal","response_format":"sse","status_code":200,
+                    "provider_code":0,"packet_status":2,"parsed_chunks":1,"size_bytes":4653,"duration_ms":375}"""
+            ), record["fields"])
+        } finally {
+            writer.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun miniMaxSpeechRejectsUntrustedLabelsAndOutOfRangeNumbers() {
+        val fields = mapOf(
+            DiagnosticField.TRACE_ID to DiagnosticValue.NumberValue(0),
+            DiagnosticField.SPEECH_OUTCOME to DiagnosticValue.EnumValue("secret"),
+            DiagnosticField.RESPONSE_FORMAT to DiagnosticValue.EnumValue("secret.api.key"),
+            DiagnosticField.STATUS_CODE to DiagnosticValue.NumberValue(600),
+            DiagnosticField.PROVIDER_CODE to DiagnosticValue.NumberValue(100000),
+            DiagnosticField.PACKET_STATUS to DiagnosticValue.NumberValue(-1),
+            DiagnosticField.PARSED_CHUNKS to DiagnosticValue.NumberValue(-1),
+            DiagnosticField.SIZE_BYTES to DiagnosticValue.NumberValue(-1),
+            DiagnosticField.DURATION_MS to DiagnosticValue.NumberValue(-1),
+        )
+        assertTrue(sanitizeFields(DiagnosticEventKind.MINIMAX_SPEECH, fields).isEmpty())
+        val providerFailure = mapOf(
+            DiagnosticField.SPEECH_OUTCOME to DiagnosticValue.EnumValue("provider_error"),
+            DiagnosticField.RESPONSE_FORMAT to DiagnosticValue.EnumValue("json"),
+            DiagnosticField.PROVIDER_CODE to DiagnosticValue.NumberValue(1008),
+        )
+        assertEquals(providerFailure.keys, sanitizeFields(DiagnosticEventKind.MINIMAX_SPEECH, providerFailure).keys)
+        assertTrue(sanitizeFields(DiagnosticEventKind.TEXT_LOG, providerFailure).isEmpty())
+    }
+
+    @Test
     fun generationSummaryPersistsOnlyTypedRequestStatistics() {
         val fields = mapOf(
             DiagnosticField.SOURCE to DiagnosticValue.EnumValue("Moments"),

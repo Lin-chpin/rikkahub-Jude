@@ -110,9 +110,9 @@ import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.standaloneVoiceCallRecord
 import me.rerere.rikkahub.data.voice.withStandaloneVoiceCallSummary
 import me.rerere.rikkahub.data.voice.voiceCallSummaryPrompt
-import me.rerere.rikkahub.data.voice.VoiceCallAudioTagFormat
+import me.rerere.rikkahub.data.ai.prompts.buildVoiceCallAudioTagPrompt
 import me.rerere.rikkahub.data.voice.consumePendingVoiceCallEndedEvent
-import me.rerere.rikkahub.data.voice.voiceCallAudioTagFormatOrNull
+import me.rerere.rikkahub.data.voice.effectiveVoiceWorldbook
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechInput
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
 import me.rerere.rikkahub.data.voice.VoiceCallAudioTagMode
@@ -1130,14 +1130,10 @@ class ChatService(
                 state = voiceCallRuntimeState,
                 includeConnectionEvent = voiceCallUserEventState != null,
             )
-            val voiceCallAudioTagFormat = settings.getSelectedTTSProvider()
-                ?.voiceCallAudioTagFormatOrNull()
-                ?.takeIf {
-                    allowVoiceCallAudioTags && requestMode == ChatRequestMode.VoiceCall
-                }
-            val voiceCallAudioTagMode = VoiceCallAudioTagMode.DISABLED.forVoiceCallProvider(
-                settings.getSelectedTTSProvider(),
-            )
+            val voiceCallProvider = settings.getSelectedTTSProvider().takeIf {
+                allowVoiceCallAudioTags && requestMode == ChatRequestMode.VoiceCall
+            }
+            val voiceCallAudioTagMode = VoiceCallAudioTagMode.DISABLED.forVoiceCallProvider(voiceCallProvider)
 
             // start generating
             val session = getOrCreateSession(conversationId)
@@ -1187,11 +1183,7 @@ class ChatService(
                 voiceCallRuntimePrompt,
                 if (requestMode == ChatRequestMode.VoiceCall) listOf(
                     VOICE_CALL_SYSTEM_PROMPT_COMMON.trimIndent(),
-                    buildVoiceCallAudioTagPrompt(
-                        voiceCallAudioTagMode,
-                        voiceCallAudioTagFormat,
-                        settings.elevenLabsVoiceDirectorPrompt,
-                    ),
+                    buildVoiceCallAudioTagPrompt(voiceCallProvider.effectiveVoiceWorldbook()),
                 ).joinToString("\n\n") else null,
                 momentContextPrompt,
                 anonymousQuestionContextPrompt,
@@ -1865,6 +1857,7 @@ class ChatService(
         if (assistant.enableMemory) memoryRepository.getMemories(MemoryScope.assistant(assistant.id)) else emptyList(),
         if (assistant.enabledSkills.isNotEmpty()) skillManager.listSkills() else emptyList(),
         settings.findModelById(assistant.chatModelId ?: settings.chatModelId)?.modelId,
+        readSkillBody = skillManager::readSkillBody,
     )
 
     private fun compressionWorkflow(
@@ -1962,6 +1955,14 @@ class ChatService(
         val compressionToday = kotlin.time.Clock.System.now()
             .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()).date
         val knownContext = compressionReferences(settings, compressionAssistant, compressionBase)
+        val compressionBudget = resolveCompressionContextBudget(
+            settings,
+            settings.findModelById(compressionAssistant.chatModelId ?: settings.chatModelId),
+        )
+        val maxInputTokens = minOf(
+            COMPRESSION_FACT_INPUT_TOKENS,
+            compressionBudget.autoCompressTriggerTokens,
+        ).coerceAtLeast(MIN_COMPRESSION_FACT_INPUT_TOKENS)
         val compressionResult = compressionWorkflow(settings, compressionAssistant, speakers).compress(
             messageTexts = renderConversationCompressionMessages(messagesToCompress, compressionToday, speakers),
             previousSummary = expectedSummary,
@@ -1970,6 +1971,8 @@ class ChatService(
             targetTokens = targetTokens,
             additionalInstructions = "",
             known = knownContext,
+            maxInputTokens = maxInputTokens,
+            today = compressionToday,
         )
         val summaryForPrompt = compressionResult.summary
         compressionDiagnostics.record(
@@ -2009,7 +2012,6 @@ class ChatService(
     ) {
         val settings = settingsStore.settingsFlow.first()
         val assistant = settings.getAssistantById(conversation.assistantId) ?: settings.getCurrentAssistant()
-        if (assistant.contextMessageLimitEnabled) return
         val config = if (assistant.allowConversationSystemPrompt) {
             conversation.autoCompressConfig
         } else {

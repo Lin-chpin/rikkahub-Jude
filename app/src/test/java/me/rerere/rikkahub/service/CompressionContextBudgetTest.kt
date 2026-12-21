@@ -70,14 +70,14 @@ class CompressionContextBudgetTest {
     }
 
     @Test
-    fun `registry resolves known model without marking it manually entered`() {
+    fun `known model IDs without API or manual window fall back to 128k and ask for manual entry`() {
         val budget = resolveCompressionContextBudget(settings, Model(modelId = "gemini-2.5-pro"))
-        assertEquals(1_000_000, budget.modelContextTokens)
-        assertEquals(850_000, budget.autoCompressTriggerTokens)
-        assertTrue(budget.isAutoResolved)
+        assertEquals(128_000, budget.modelContextTokens)
+        assertEquals(108_800, budget.autoCompressTriggerTokens)
+        assertFalse(budget.isAutoResolved)
         assertFalse(budget.hasManualContextLength)
-        assertFalse(budget.showUnknownHintBadge)
-        assertFalse(budget.showManualContextField)
+        assertTrue(budget.showUnknownHintBadge)
+        assertTrue(budget.showManualContextField)
     }
 
     @Test
@@ -103,7 +103,8 @@ class CompressionContextBudgetTest {
             assertNull(chatModelSafetyTriggerTokens(unknown))
             val known = resolveCompressionContextBudget(settings, unknown.copy(modelId = "gpt-4o"))
             assertEquals(128_000, known.modelContextTokens)
-            assertTrue(known.isAutoResolved)
+            assertFalse(known.isAutoResolved)
+            assertTrue(known.showUnknownHintBadge)
         }
     }
 
@@ -181,7 +182,7 @@ class CompressionContextBudgetTest {
         assertEquals(8_000, chatModelSafetyTriggerTokens(Model(contextLength = 16_000)))
         assertEquals(16_000, chatModelSafetyTriggerTokens(Model(contextLength = 32_000)))
         assertEquals(48_000, chatModelSafetyTriggerTokens(Model(contextLength = 64_000)))
-        assertEquals(108_800, chatModelSafetyTriggerTokens(Model(modelId = "gpt-4o")))
+        assertNull(chatModelSafetyTriggerTokens(Model(modelId = "gpt-4o")))
         assertNull(chatModelSafetyTriggerTokens(Model(modelId = "custom-relay")))
         assertNull(chatModelSafetyTriggerTokens(null))
     }

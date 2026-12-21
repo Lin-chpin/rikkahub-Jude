@@ -424,11 +424,6 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                         }
 
                         HeartbeatGlassSection {
-                            ToggleRow(
-                                label = stringResource(R.string.heartbeat_allow_low_risk_writes),
-                                checked = draft.allowLowRiskWrites,
-                                onCheckedChange = { draft = draft.copy(allowLowRiskWrites = it) },
-                            )
                             Text(stringResource(R.string.heartbeat_tool_policy_note))
                         }
 
@@ -469,8 +464,8 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                             )
                             TextButton(
                                 onClick = {
-                                    persistManualRunConfig()
                                     HeartbeatScheduler.triggerReadOnlyTest(
+                                        draft = draft,
                                         context = this@HeartbeatSettingsActivity,
                                         assistantId = currentAssistantId,
                                     )

@@ -15,6 +15,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.providers.bailianReferenceLimit
 import me.rerere.ai.ui.ImageGenerationResult
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.ImageReferenceConfig
@@ -358,8 +359,11 @@ class ImageGenerationService(
             provider.editImage(target.providerSetting, params)
         } else {
             val images = reference.paths + params.images
-            require(target.providerSetting !is ProviderSetting.OpenAI || images.size <= 16) {
-                "手动选图与生图参考合计最多 16 张，请减少手动选图或关闭生图参考。"
+            if (target.providerSetting is ProviderSetting.OpenAI) {
+                val limit = target.providerSetting.bailianReferenceLimit(target.model.modelId) ?: 16
+                require(images.size <= limit) {
+                    "手动选图与生图参考合计最多 $limit 张，请减少手动选图或关闭生图参考。"
+                }
             }
             provider.generateImage(target.providerSetting, ImageGenerationParams(
                 model = target.model,
@@ -395,7 +399,11 @@ class ImageGenerationService(
 
 internal fun imageGenerationEndpoint(target: ImageGenerationTarget, hasReferences: Boolean): String =
     when (val provider = target.providerSetting) {
-        is ProviderSetting.OpenAI -> if (hasReferences) "images/edits" else "images/generations"
+        is ProviderSetting.OpenAI -> if (hasReferences && provider.bailianReferenceLimit(target.model.modelId) == null) {
+            "images/edits"
+        } else {
+            "images/generations"
+        }
         is ProviderSetting.Google -> when {
             provider.authType == GoogleAuthType.GEMINI_SUBSCRIPTION -> "v1internal:generateContent"
             target.model.modelId.startsWith("gemini-", ignoreCase = true) -> "generateContent"

@@ -29,6 +29,7 @@ class HeartbeatSchedulePlanner(
         assistantId: String?,
         nowMillis: Long = System.currentTimeMillis(),
     ): HeartbeatSchedulePlan {
+        request.count?.let { require(it in 1..MAX_WAKE_COUNT) { "count must be 1..$MAX_WAKE_COUNT" } }
         val repeating = request.triggerType == TRIGGER_RECURRING || request.repeat
         require(request.triggerType in setOf(TRIGGER_ONCE, TRIGGER_RECURRING)) {
             "trigger_type must be once or recurring"
@@ -82,11 +83,11 @@ class HeartbeatSchedulePlanner(
         repeating: Boolean,
     ): List<Long> {
         val interval = requireInterval(request.intervalMinutes)
-        if (repeating) return listOf(nowMillis + interval * 60_000L)
+        if (repeating) return listOf(intervalWake(nowMillis, interval))
         val count = request.count ?: 1
         require(count > 0) { "count must be greater than zero" }
         return (1..count).map { occurrence ->
-            nowMillis + interval * occurrence * 60_000L
+            intervalWake(nowMillis, interval, occurrence)
         }
     }
 
@@ -144,6 +145,17 @@ class HeartbeatSchedulePlanner(
     }
 
     companion object {
+        // Plans are serialized as one preference and echoed in full by status.
+        const val MAX_WAKE_COUNT = 1024
+
+        internal fun intervalWake(now: Long, minutes: Long, occurrence: Int = 1): Long {
+            val factor = 60_000L * occurrence
+            require(minutes > 0 && minutes <= (Long.MAX_VALUE - now.coerceAtLeast(0L)) / factor) {
+                "interval exceeds supported timestamp range"
+            }
+            return now + minutes * factor
+        }
+
         const val MODE_AT = "at"
         const val MODE_INTERVAL = "interval"
         const val MODE_RANDOM_WINDOW = "random_window"

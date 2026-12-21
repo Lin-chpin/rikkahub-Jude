@@ -1,16 +1,15 @@
-package me.rerere.rikkahub.ui.pages.extensions
+package me.rerere.rikkahub.ui.pages.setting.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import me.rerere.rikkahub.ui.theme.LiquidGlassModalBottomSheet as ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -20,7 +19,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -32,57 +30,54 @@ import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.ui.components.ui.Tag
-import me.rerere.rikkahub.ui.components.ui.TagType
-import me.rerere.rikkahub.ui.theme.CustomColors
+import me.rerere.tts.provider.TTSProviderSetting
+import me.rerere.tts.provider.isSpeech26Model
+import me.rerere.tts.provider.withVoiceWorldbook
 
 @Composable
-internal fun VoiceWorldbookPromptCard(
-    prompt: String,
-    onSave: (String) -> Unit,
+internal fun VoiceWorldbookField(
+    setting: TTSProviderSetting,
+    onValueChange: (TTSProviderSetting) -> Unit,
 ) {
-    var editing by rememberSaveable { mutableStateOf(false) }
+    val enabled = setting !is TTSProviderSetting.MiniMax || !setting.isSpeech26Model()
+    var editing by rememberSaveable(setting.id.toString()) { mutableStateOf(false) }
 
-    Card(colors = CardDefaults.cardColors(containerColor = CustomColors.listItemColors.containerColor)) {
+    Card(
+        onClick = { editing = true },
+        enabled = enabled,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(
+            Text(
+                text = stringResource(R.string.tts_voice_worldbook_title),
+                style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.prompt_page_voice_worldbook_title),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Tag(type = TagType.INFO) {
-                        Text(stringResource(R.string.prompt_page_voice_worldbook_pinned))
-                    }
-                }
-                Text(
-                    text = stringResource(R.string.prompt_page_voice_worldbook_description),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            )
+            val status = when {
+                !enabled -> R.string.tts_voice_worldbook_disabled
+                setting.voiceWorldbook.isBlank() -> R.string.tts_voice_worldbook_empty
+                else -> R.string.tts_voice_worldbook_filled
             }
-            IconButton(onClick = { editing = true }) {
-                Icon(HugeIcons.Tools, stringResource(R.string.prompt_page_edit))
-            }
+            Text(text = stringResource(status), style = MaterialTheme.typography.bodySmall)
+            Icon(HugeIcons.Tools, contentDescription = null)
         }
     }
-
-    if (editing) {
+    if (!enabled) {
+        Text(
+            text = stringResource(R.string.tts_voice_worldbook_unsupported),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else if (editing) {
         VoiceWorldbookPromptEditor(
-            prompt = prompt,
+            prompt = setting.voiceWorldbook,
             onDismiss = { editing = false },
             onSave = {
-                onSave(it)
+                onValueChange(setting.withVoiceWorldbook(it))
                 editing = false
             },
         )
@@ -109,7 +104,7 @@ private fun VoiceWorldbookPromptEditor(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = stringResource(R.string.prompt_page_voice_worldbook_title),
+                text = stringResource(R.string.tts_voice_worldbook_title),
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
@@ -117,7 +112,8 @@ private fun VoiceWorldbookPromptEditor(
                 value = draft,
                 onValueChange = { draft = it },
                 label = { Text(stringResource(R.string.prompt_page_injection_content)) },
-                modifier = Modifier.fillMaxWidth().height(360.dp),
+                placeholder = { Text(stringResource(R.string.tts_voice_worldbook_description)) },
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp),
                 minLines = 8,
             )
             Row(

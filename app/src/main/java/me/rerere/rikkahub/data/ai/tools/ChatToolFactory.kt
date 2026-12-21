@@ -25,8 +25,7 @@ import me.rerere.rikkahub.data.model.momentScopeId
 import me.rerere.rikkahub.data.model.momentPersonaName
 import me.rerere.rikkahub.data.model.personaScopeId
 import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
-import me.rerere.rikkahub.data.voice.VoiceCallAudioTagFormat
-import me.rerere.rikkahub.data.voice.voiceCallAudioTagFormatOrNull
+import me.rerere.rikkahub.data.voice.effectiveVoiceWorldbook
 import me.rerere.rikkahub.service.MomentsPostTarget
 import java.util.Base64
 import kotlin.uuid.Uuid
@@ -50,10 +49,6 @@ class ChatToolFactory(
     ): List<Tool> {
         val tts = settings.getSelectedTTSProvider()
         val options = assistant.localTools.filterNot { it == LocalToolOption.Tts && tts == null }
-        val director = tts?.voiceCallAudioTagFormatOrNull()?.takeIf {
-            LocalToolOption.Tts in options &&
-                it in setOf(VoiceCallAudioTagFormat.ELEVEN_LABS_V3, VoiceCallAudioTagFormat.ELEVEN_LABS_V4)
-        }?.let { settings.elevenLabsVoiceDirectorPrompt }
         return createTools(
             settings, assistant, model, options, settings.usageReminderConfig.lockEnabled, tts != null,
             momentsPostTarget = if (assistant.momentsEnabled) MomentsPostTarget(
@@ -61,7 +56,7 @@ class ChatToolFactory(
             ) else null,
             anonymousQuestionScopeId = conversation.personaScopeId(assistant).takeIf { assistant.anonymousQuestionBoxEnabled },
             includeBuildTools = true, buildToolAssistantId = assistant.id, enabledSkills = assistant.enabledSkills,
-            ttsVoiceDirectorGuidance = director, voiceCallActive = voiceCallActive, legacyToolNames = legacyToolNames,
+            ttsVoiceDirectorGuidance = tts.effectiveVoiceWorldbook(), voiceCallActive = voiceCallActive, legacyToolNames = legacyToolNames,
             emergentMemoryTarget = conversation.emergentMemoryTarget(assistant),
             onBindConversationLorebook = onBindConversationLorebook,
         )

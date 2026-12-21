@@ -25,6 +25,10 @@ class HeartbeatPrivateExperienceStore(
         encodeDefaults = true
     }
 
+    fun clear() {
+        preferences.edit().remove(experienceKey()).apply()
+    }
+
     fun append(experience: HeartbeatPrivateExperience) {
         val entries = read().takeLast(MAX_ENTRIES - 1) + experience
         preferences.edit()

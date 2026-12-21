@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
@@ -31,6 +32,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatConfigStore
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatForegroundService
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatNotifications
+import me.rerere.rikkahub.personal.heartbeat.HeartbeatScheduleStore
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatScheduleTool
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatScheduler
 import me.rerere.rikkahub.personal.heartbeat.HeartbeatSettingsActivity
@@ -133,6 +135,27 @@ object LocalBuildIntegration {
         val enabled = store.readAllConfigs().any { it.enabled }
         store.close()
         if (!enabled) HeartbeatForegroundService.stopPersistent(application)
+        heartbeatScope.launch {
+            // Only reconcile against a successful read. The UI flow can emit defaults on I/O failure.
+            val settingsStore = GlobalContext.get().get<SettingsStore>()
+            var previous: Set<String>? = null
+            settingsStore.settingsFlow.collect { settings ->
+                if (settings.init) return@collect
+                val ids = settings.assistants.mapTo(mutableSetOf()) { it.id.toString() }
+                if (ids == previous) return@collect
+                val snapshot = runCatching { settingsStore.cleanupSnapshot() }.getOrNull() ?: return@collect
+                if (snapshot.assistants.map { it.id.toString() }.toSet() != ids) return@collect
+                previous = ids
+                val configs = HeartbeatConfigStore(application)
+                try {
+                    val owners = configs.readAllConfigs().mapNotNull { it.assistantId }.toSet() +
+                        HeartbeatScheduleStore(application).planOwners()
+                    (owners - ids).forEach(configs::forgetAssistant)
+                } finally {
+                    configs.close()
+                }
+            }
+        }
         SentinelReadiness.beginRebindGrace()
         SentinelReadiness.restorePendingNotice(application)
         heartbeatScope.launch {

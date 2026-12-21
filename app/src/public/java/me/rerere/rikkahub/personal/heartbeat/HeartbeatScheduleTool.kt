@@ -34,8 +34,7 @@ class HeartbeatScheduleTool(
             For mode=random_window provide window_start, window_end, and count; the app chooses that many random
             future wake times inside the window. Existing callers may use repeat=true for interval repetition.
             The schedule is autonomous and is not limited by the normal heartbeat min/max interval settings.
-            A relative or one-time wake fires at its own due time; after it fires, the normal heartbeat interval
-            is recalculated from that trigger time, not from the end of the API call. A recurring calendar wake
+            A relative or one-time wake preserves the regular heartbeat schedule. A recurring calendar wake
             such as daily at 04:00 remains anchored to that clock time and fires even when the app is already open.
             The heartbeat master switch still controls whether background execution is enabled.
         """.trimIndent().replace("\n", " "),
@@ -86,7 +85,7 @@ class HeartbeatScheduleTool(
                     })
                     put("count", buildJsonObject {
                         put("type", "integer")
-                        put("description", "Number of future wakes; required for random_window")
+                        put("description", "Number of future wakes (1 to ${HeartbeatSchedulePlanner.MAX_WAKE_COUNT}); required for random_window")
                     })
                     put("repeat", buildJsonObject {
                         put("type", "boolean")
@@ -120,7 +119,7 @@ class HeartbeatScheduleTool(
                 if (scheduleStore.read() != null) {
                     scheduleStore.clear()
                 }
-                HeartbeatScheduler.sync(context)
+                HeartbeatScheduler.planChanged(context, assistantId?.toString())
                 listOf(resultPayload(buildJsonObject {
                     put("success", true)
                     put("cancelled", true)
@@ -138,7 +137,7 @@ class HeartbeatScheduleTool(
             windowStart = arguments["window_start"]?.jsonPrimitive?.contentOrNull,
             windowEnd = arguments["window_end"]?.jsonPrimitive?.contentOrNull,
             intervalMinutes = arguments["interval_minutes"]?.jsonPrimitive?.longOrNull,
-            count = arguments["count"]?.jsonPrimitive?.intOrNull,
+            count = arguments["count"]?.let { it.jsonPrimitive.intOrNull ?: error("Invalid count") },
             repeat = legacyRepeat,
             triggerType = arguments["trigger_type"]?.jsonPrimitive?.contentOrNull
                 ?: if (legacyRepeat) HeartbeatSchedulePlanner.TRIGGER_RECURRING
@@ -151,7 +150,7 @@ class HeartbeatScheduleTool(
             assistantId = assistantId?.toString(),
         )
         HeartbeatScheduleStore(context).replace(plan)
-        HeartbeatScheduler.sync(context)
+        HeartbeatScheduler.planChanged(context, assistantId?.toString())
         val payload = buildJsonObject {
             statusPayload().forEach { (key, value) -> put(key, value) }
             put("success", true)

@@ -215,6 +215,7 @@ fun TTSProviderConfigure(
                             },
                             onClick = {
                                 expanded = false
+                                if (providerClass == setting::class) return@DropdownMenuItem
                                 val newSetting = when (providerClass) {
                                     TTSProviderSetting.OpenAI::class -> TTSProviderSetting.OpenAI(
                                         id = setting.id,
@@ -303,6 +304,9 @@ fun TTSProviderConfigure(
             is TTSProviderSetting.ElevenLabs -> ElevenLabsTTSConfiguration(setting, onValueChange)
             is TTSProviderSetting.MiMo -> MiMoTTSConfiguration(setting, onValueChange)
             is TTSProviderSetting.FishAudio -> FishAudioTTSConfiguration(setting, onValueChange)
+        }
+        if (setting !is TTSProviderSetting.MiniMax) {
+            VoiceWorldbookField(setting, onValueChange)
         }
     }
 }
@@ -1021,6 +1025,8 @@ private fun MiniMaxTTSConfiguration(
             }
         }
     }
+
+    VoiceWorldbookField(setting, onValueChange)
 
     FormItem(
         label = { Text("语言/方言") },

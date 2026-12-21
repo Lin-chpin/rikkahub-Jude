@@ -26,7 +26,6 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationHandler
-import me.rerere.rikkahub.data.ai.contextMessagesForGeneration
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.buildAssistantMemoryTools
@@ -44,7 +43,6 @@ import me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformer
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MemoryScope
@@ -65,18 +63,10 @@ import kotlin.uuid.Uuid
 
 internal fun heartbeatRequestMessages(
     messages: List<UIMessage>,
-    assistant: Assistant,
     prompt: UIMessage,
-): List<UIMessage> {
-    val history = if (assistant.contextMessageSize > 0) {
-        contextMessagesForGeneration(assistant, messages)
-    } else {
-        messages
-    }
-    return history
-        .dropWhile { it.role != MessageRole.USER }
-        .dropLastWhile { it.role == MessageRole.USER } + prompt
-}
+): List<UIMessage> = messages
+    .dropWhile { it.role != MessageRole.USER }
+    .dropLastWhile { it.role == MessageRole.USER } + prompt
 
 class HeartbeatGenerationWorkflow(
     private val context: Context,
@@ -91,33 +81,31 @@ class HeartbeatGenerationWorkflow(
     private val chatService: ChatService by inject()
     private val json: Json by inject()
     private val deliveryGuard by lazy { HeartbeatDeliveryGuard(context, chatService, conversationRepository) }
-    private val privateExperienceStore = HeartbeatPrivateExperienceStore(context)
+
     suspend fun run(
         config: HeartbeatConfig,
         runDeadline: TimeMark,
         mode: HeartbeatExecutionMode = HeartbeatExecutionMode.LIVE,
         manualTrigger: Boolean = false,
+        testDraft: HeartbeatConfig? = null,
+        selectedPlan: HeartbeatSchedulePlan? = null,
         shortCycleLimitReached: Boolean = false,
         wakeScreenBlock: String? = null,
         runStartedAtMillis: Long = System.currentTimeMillis(),
     ): HeartbeatGenerationResult {
         val isLiveRun = mode == HeartbeatExecutionMode.LIVE
 
-        val settings = settingsStore.settingsFlow.first()
+        val settings = settingsStore.settingsFlow.first { !it.init }
         val scheduleStore = HeartbeatScheduleStore(context)
-        val autonomousPlan = scheduleStore.readForAssistant(config.assistantId)
+        val autonomousPlan = selectedPlan
             ?.takeIf { isLiveRun && !manualTrigger }
             ?.takeIf { plan -> plan.wakeAtMillis.minOrNull()?.let { it <= runStartedAtMillis } == true }
-        val assistant = settings.assistants
-            .firstOrNull { it.id.toString() == autonomousPlan?.assistantId }
-            ?: settings.assistants.firstOrNull { it.id.toString() == config.assistantId }
-            ?: settings.getCurrentAssistant()
-        if (isLiveRun && autonomousPlan != null) {
-            scheduleStore.consumeDue(
-                assistantId = config.assistantId,
-                nowMillis = runStartedAtMillis,
-            )
+        val assistant = settings.assistants.firstOrNull { it.id.toString() == config.assistantId }
+            ?: return HeartbeatDeliveryBlock.TARGET_CHANGED.toGenerationResult()
+        if (autonomousPlan != null && autonomousPlan.assistantId != config.assistantId) {
+            return HeartbeatDeliveryBlock.TARGET_CHANGED.toGenerationResult()
         }
+        val experiences = HeartbeatPrivateExperienceStore(context, assistant.id.toString())
         val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
             ?: return HeartbeatGenerationResult(
                 outcome = HeartbeatGenerationOutcome.NO_MODEL,
@@ -144,9 +132,13 @@ class HeartbeatGenerationWorkflow(
             lastMessage = completedConversationMessages.lastOrNull() ?: storedConversation?.currentMessages?.lastOrNull(),
             repairAssistantActivity = isLiveRun,
         )?.let { block ->
-            recordExperience(mode, conversationId, block.name)
+            experiences.recordExperience(mode, conversationId, block.name)
             return block.toGenerationResult()
         }
+        if (autonomousPlan != null &&
+            !scheduleStore.consumeDue(config.assistantId, runStartedAtMillis, autonomousPlan)
+        ) return HeartbeatDeliveryBlock.TARGET_CHANGED.toGenerationResult()
+
         val generationConversationMessages = storedConversation
             ?.messagesForGeneration()
             .orEmpty()
@@ -166,7 +158,9 @@ class HeartbeatGenerationWorkflow(
         } else {
             null
         }
-        val effectiveConfig = if (config.sentinel.enabled && sentinelScreenBlock == null) {
+        val effectiveConfig = if (!isLiveRun && testDraft != null) {
+            config.copy(heartbeatPrompt = testDraft.heartbeatPrompt, maxToolSteps = testDraft.maxToolSteps).normalized()
+        } else if (config.sentinel.enabled && sentinelScreenBlock == null) {
             SentinelReadiness.enforceBeforeWake(
                 context = context,
                 settings = settings,
@@ -179,6 +173,7 @@ class HeartbeatGenerationWorkflow(
         }
         val sentinelRun = if (isLiveRun) SentinelRun(
             context, effectiveConfig, assistant, settingsStore, runStartedAtMillis, autonomousPlan != null, manualTrigger,
+            originalConfig = config,
             wakeScreenBlock = sentinelScreenBlock,
             shortCycleLimitReached = shortCycleLimitReached,
         ) else null
@@ -202,7 +197,7 @@ class HeartbeatGenerationWorkflow(
                         "\nMost recent voice invitation: initiated_at_ms=${it.initiatedAtMillis}; status=${it.effectiveStatus(runStartedAtMillis)}. Pending does not mean answered."
                     }.orEmpty(),
             )
-            val requestMessages = heartbeatRequestMessages(generationConversationMessages, assistant, prompt)
+            val requestMessages = heartbeatRequestMessages(generationConversationMessages, prompt)
             val history = requestMessages.subList(0, requestMessages.lastIndex)
             Logging.log(
                 tag = "Heartbeat",
@@ -212,7 +207,12 @@ class HeartbeatGenerationWorkflow(
                     "firstRole=${history.firstOrNull()?.role} lastRole=${history.lastOrNull()?.role}",
             )
             val filteredTools = HeartbeatToolPolicy(effectiveConfig).filter(allAvailableTools, mode)
-            val allowedTools = sentinelRun?.guard(filteredTools) ?: filteredTools
+            val allowedTools = sentinelRun?.guard(filteredTools) {
+                val block = deliveryGuard.beforeDelivery(conversationId, activityAtStart, assistant.id.toString())
+                if (block != null || goodNightActive != readGoodNightMode(config.assistantId)) {
+                    throw kotlinx.coroutines.CancellationException("Heartbeat no longer current")
+                }
+            } ?: filteredTools
             val assistantMemoryScope = MemoryScope.assistant(assistant.id)
             val memories = if (assistant.enableMemory) {
                 memoryRepository.getMemories(assistantMemoryScope)
@@ -221,7 +221,6 @@ class HeartbeatGenerationWorkflow(
             }
             val generationAssistant = assistant.copy(
                 enableMemory = false,
-                contextMessageLimitEnabled = assistant.contextMessageLimitEnabled && assistant.contextMessageSize > 0,
                 streamOutput = false,
             )
             var generatedMessages: List<UIMessage> = requestMessages
@@ -231,7 +230,6 @@ class HeartbeatGenerationWorkflow(
                 settings = settings,
                 model = model,
                 messages = requestMessages,
-                historyAlreadyWindowed = true,
                 assistant = generationAssistant,
                 conversationId = conversationId,
                 memories = memories,
@@ -244,7 +242,12 @@ class HeartbeatGenerationWorkflow(
                 conversationModeInjectionIds = storedConversation?.modeInjectionIds.orEmpty(),
                 conversationLorebookIds = storedConversation?.lorebookIds.orEmpty(),
                 extraSystemPrompt = buildString {
-                    append(if (goodNightActive) GOOD_NIGHT_SYSTEM_PROMPT else HEARTBEAT_SYSTEM_PROMPT)
+                    if (goodNightActive) {
+                        val store = HeartbeatConfigStore(context, config.assistantId)
+                        val since = try { store.goodNightCheckedAt() } finally { store.close() }
+                        append(GOOD_NIGHT_SYSTEM_PROMPT)
+                        append("\n仅 last_time_used_ms 大于 $since 的应用视为新增使用。")
+                    } else append(HEARTBEAT_SYSTEM_PROMPT)
                     if (sentinelTool != null) {
                         append("\n").append(SENTINEL_REPLY_SYSTEM_PROMPT)
                     } else if (effectiveConfig.sentinel.enabled) {
@@ -269,7 +272,7 @@ class HeartbeatGenerationWorkflow(
                 sessionIdOverride = "heartbeat-$conversationId",
                 requestSource = "Heartbeat",
                 diagnosticTurn = storedConversation?.currentMessages?.count { it.role == MessageRole.USER },
-                suppressContentLogs = config.sentinel.enabled,
+                suppressContentLogs = !isLiveRun || config.sentinel.enabled,
             ).catch { error ->
                 if (!isLiveRun || sentinelRun?.wasUsed() != true) throw error
                 preserveSentinelReplyOnFailure(
@@ -280,7 +283,7 @@ class HeartbeatGenerationWorkflow(
                     sentinelRun.checkCurrent()
                     val savedId = appendMessage(
                         conversationId, assistant, receipt, activityAtStart,
-                        createIfMissing = storedConversation == null,
+                        createIfMissing = storedConversation == null, sentinelRun = sentinelRun,
                     )
                     if (savedId != null) {
                         sentinelRun.markReplyScreenshotDelivered()
@@ -297,7 +300,7 @@ class HeartbeatGenerationWorkflow(
             }
             modelCompleted = true
 
-            if (effectiveConfig.sentinel.enabled) sentinelRun?.checkCurrent()
+            sentinelRun?.checkCurrent()
             val generatedReply = generatedMessages.drop(requestMessages.size).lastOrNull { it.role == MessageRole.ASSISTANT }
                 ?.copy(createdAt = responseStartedAt)
             generatedReply?.let { reply ->
@@ -309,12 +312,16 @@ class HeartbeatGenerationWorkflow(
                 activityAtStart = activityAtStart,
                 expectedAssistantId = assistant.id.toString(),
             )?.let { block ->
-                recordExperience(mode, conversationId, block.name, desireState)
+                experiences.recordExperience(mode, conversationId, block.name, desireState)
                 return block.toGenerationResult()
             }
 
             val responseMessages = generatedMessages.drop(requestMessages.size)
             val toolCalls = heartbeatToolCalls(responseMessages, includeSentinel = true)
+            if (isLiveRun && goodNightActive) {
+                updateGoodNightNoUsageCounter(generatedMessages.drop(requestMessages.size), config.assistantId, runStartedAtMillis)
+            }
+
             if (isLiveRun && generatedReply != null) {
                 val callTool = generatedReply.parts.filterIsInstance<UIMessagePart.Tool>().firstOrNull {
                     it.toolName == REQUEST_VOICE_CALL_TOOL_NAME && it.isPending
@@ -322,16 +329,12 @@ class HeartbeatGenerationWorkflow(
                 if (callTool != null) {
                     return publishIncomingCall(
                         conversationId, assistant, generatedReply, callTool, activityAtStart,
-                        createIfMissing = storedConversation == null,
+                        createIfMissing = storedConversation == null, sentinelRun = sentinelRun,
                         sentinelEvidence = listOfNotNull(sentinelRun?.replyScreenshotPart()),
                         toolCalls = toolCalls,
                         onSaved = { sentinelRun?.markReplyScreenshotDelivered() },
                     )
                 }
-            }
-
-            if (isLiveRun && goodNightActive) {
-                updateGoodNightNoUsageCounter(generatedMessages.drop(requestMessages.size), config.assistantId)
             }
 
             val replyContent = resolveHeartbeatReplyContent(generatedReply, responseMessages, allowVoice = isLiveRun)
@@ -341,7 +344,7 @@ class HeartbeatGenerationWorkflow(
                 ?.isNotEmpty() == true
             val modelPassed = replyContent.explicitPass || replyContent.text.isBlank()
             if (modelPassed && !sentinelUsed) {
-                recordExperience(mode, conversationId, "PASS", desireState)
+                experiences.recordExperience(mode, conversationId, "PASS", desireState)
                 return HeartbeatGenerationResult(
                     outcome = if (isLiveRun) {
                         HeartbeatGenerationOutcome.PASS
@@ -359,11 +362,10 @@ class HeartbeatGenerationWorkflow(
 
             val decision = HeartbeatDecisionEngine(
                 desireState = desireState,
-                sentTexts = HeartbeatPrivateExperienceStore(context, config.assistantId)
-                    .recentDeliveredTexts(),
+                sentTexts = experiences.recentDeliveredTexts(),
             ).evaluate(generatedText)
             if (!decision.shouldDeliver && !sentinelUsed) {
-                recordExperience(
+                experiences.recordExperience(
                     mode = mode,
                     conversationId = conversationId,
                     outcome = "SKIPPED_DECISION",
@@ -386,7 +388,6 @@ class HeartbeatGenerationWorkflow(
                 return HeartbeatGenerationResult(
                     outcome = HeartbeatGenerationOutcome.TESTED,
                     reason = HeartbeatRunReason.READ_ONLY_WOULD_SEND,
-                    detail = generatedText.take(120),
                 )
             }
 
@@ -408,9 +409,9 @@ class HeartbeatGenerationWorkflow(
                 assistant = assistant,
                 message = message,
                 activityAtStart = activityAtStart,
-                createIfMissing = storedConversation == null,
+                createIfMissing = storedConversation == null, sentinelRun = sentinelRun,
             ) ?: run {
-                recordExperience(
+                experiences.recordExperience(
                     mode = mode,
                     conversationId = conversationId,
                     outcome = "DELIVERY_BLOCKED",
@@ -431,7 +432,7 @@ class HeartbeatGenerationWorkflow(
                 reschedule = false,
             )
 
-            recordExperience(
+            experiences.recordExperience(
                 mode = mode,
                 conversationId = conversationId,
                 outcome = HeartbeatPrivateExperienceStore.OUTCOME_SENT,
@@ -479,7 +480,7 @@ class HeartbeatGenerationWorkflow(
         }
     }
 
-    private fun recordExperience(
+    private fun HeartbeatPrivateExperienceStore.recordExperience(
         mode: HeartbeatExecutionMode,
         conversationId: Uuid?,
         outcome: String,
@@ -488,7 +489,7 @@ class HeartbeatGenerationWorkflow(
         text: String? = null,
     ) {
         if (mode != HeartbeatExecutionMode.LIVE) return
-        privateExperienceStore.append(
+        append(
             HeartbeatPrivateExperience(
                 createdAtMillis = System.currentTimeMillis(),
                 conversationId = conversationId?.toString(),
@@ -530,13 +531,15 @@ class HeartbeatGenerationWorkflow(
     private fun updateGoodNightNoUsageCounter(
         generatedMessages: List<UIMessage>,
         assistantId: String?,
+        runStartedAtMillis: Long,
     ) {
         val store = HeartbeatConfigStore(context, assistantId)
         try {
             val updated = HeartbeatGoodNightState(
                 active = store.isGoodNightActive(),
                 noUsageRuns = store.goodNightNoUsageRuns(),
-            ).afterHeartbeat(generatedMessages)
+            ).afterHeartbeat(generatedMessages, store.goodNightCheckedAt(), runStartedAtMillis)
+            if (updated.checkedAtMillis > 0) store.setGoodNightCheckedAt(updated.checkedAtMillis)
             store.setGoodNightActive(updated.active)
             store.setGoodNightNoUsageRuns(updated.noUsageRuns)
             Logging.log("Heartbeat", "goodnight=active:${updated.active} no-usage-runs=${updated.noUsageRuns}")
@@ -550,9 +553,10 @@ class HeartbeatGenerationWorkflow(
         message: UIMessage,
         activityAtStart: HeartbeatRunActivity,
         createIfMissing: Boolean,
+        sentinelRun: SentinelRun?,
     ): Uuid? {
         if (message.chatVoiceReply() == null) {
-            return appendMessage(conversationId, assistant, message, activityAtStart, createIfMissing)
+            return appendMessage(conversationId, assistant, message, activityAtStart, createIfMissing, sentinelRun)
         }
         var audioAttached = false
         try {
@@ -560,7 +564,7 @@ class HeartbeatGenerationWorkflow(
             // Keep audio referenced if cancellation races with the message commit.
             return withContext(NonCancellable) {
                 try {
-                    appendMessage(conversationId, assistant, message, activityAtStart, createIfMissing)
+                    appendMessage(conversationId, assistant, message, activityAtStart, createIfMissing, sentinelRun)
                         .also { audioAttached = it != null }
                 } catch (error: Exception) {
                     // The append may already be visible even when persistence reports a failure.
@@ -582,6 +586,7 @@ class HeartbeatGenerationWorkflow(
         tool: UIMessagePart.Tool,
         activityAtStart: HeartbeatRunActivity,
         createIfMissing: Boolean,
+        sentinelRun: SentinelRun?,
         sentinelEvidence: List<UIMessagePart>,
         toolCalls: UIMessageAnnotation.HeartbeatToolCalls?,
         onSaved: () -> Unit,
@@ -595,7 +600,7 @@ class HeartbeatGenerationWorkflow(
                 sentinelEvidence.filterNot { it is UIMessagePart.Tool },
             annotations = listOfNotNull(toolCalls),
         )
-        val saved = appendMessage(conversationId, assistant, message, activityAtStart, createIfMissing)
+        val saved = appendMessage(conversationId, assistant, message, activityAtStart, createIfMissing, sentinelRun)
         val incoming = saved?.let {
             onSaved()
             val arguments = tool.inputAsJson() as? JsonObject
@@ -620,6 +625,7 @@ class HeartbeatGenerationWorkflow(
         message: UIMessage,
         activityAtStart: HeartbeatRunActivity,
         createIfMissing: Boolean,
+        sentinelRun: SentinelRun?,
     ): Uuid? {
         val deliveredMessage = message.withHeartbeatProactiveMetadata()
         val appended = chatService.appendExternalMessage(
@@ -628,6 +634,7 @@ class HeartbeatGenerationWorkflow(
             deliveredMessage,
             createIfMissing,
         ) {
+            sentinelRun?.checkCurrent()
             deliveryGuard.beforeDelivery(
                 conversationId = conversationId,
                 activityAtStart = activityAtStart,
@@ -661,8 +668,8 @@ class HeartbeatGenerationWorkflow(
     companion object {
         private val GOOD_NIGHT_SYSTEM_PROMPT = """
             你是当前助手的“晚安模式”定时自主唤醒。
-            只能使用本请求中包含的工具（已通过后台安全白名单）。不要请求审批，也不要声称存在被屏蔽的工具。
-            先自主判断当前是否有必要发送主动消息；如果没有必要，直接输出 [PASS]，不要为了响应本次唤醒而强行发送消息。
+            只能使用本请求中包含的工具。不要请求审批，也不要声称存在被屏蔽的工具。
+            先调用 get_device_usage_stats 检查使用情况，跨午夜使用 period=last_7_days，再决定是否发送消息。无权限、缺少工具或检测失败时不要猜测或锁定。
             请检查用户使用情况，如果有新增，哪个软件新增锁哪个（有锁工具），锁到第二天白天为止。
             锁定请使用 usage_lock_control 的 action=lock，并用 unlock_at_iso 或 unlock_at_timestamp_ms 指定第二天白天的解锁时间，不要使用 duration_minutes。
             只锁定确有新增使用的软件；没有新增使用时不锁。
@@ -670,8 +677,7 @@ class HeartbeatGenerationWorkflow(
         """.trimIndent()
         private val HEARTBEAT_SYSTEM_PROMPT = """
             You are running a private, scheduled heartbeat for the current assistant.
-            Use only the tools included in this request. Those tools have already passed a
-            background-safety allowlist. Never ask for approval and never claim that a blocked
+            Use only the tools included in this request. Never ask for approval and never claim that a blocked
             tool was available. First decide autonomously whether a proactive message is
             useful now. If it is not useful, reply with exactly [PASS] instead of forcing a
             message just because this heartbeat was triggered. Otherwise, produce one short

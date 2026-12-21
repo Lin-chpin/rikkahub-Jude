@@ -45,15 +45,15 @@ class GenerationHandlerMidTurnTest {
     private val output = listOf(UIMessagePart.Text("complete original tool result"))
     private val model = Model(modelId = "test")
 
-    @Test fun heartbeatDoesNotSlideTheWindowAgainWhenAppendingTheWakePrompt() = runBlocking {
+    @Test fun heartbeatPreservesFullHistoryWhenAppendingTheWakePrompt() = runBlocking {
         val provider = FakeProvider(call)
         val assistant = Assistant(
-            enableMemory = false, streamOutput = false, contextMessageLimitEnabled = true, contextMessageSize = 2,
+            enableMemory = false, streamOutput = false,
         )
         val request = initial.dropLast(1) + UIMessage.user("heartbeat")
         handler(provider).generateText(
             settings = Settings(), model = model, messages = request,
-            assistant = assistant, requestSource = "Heartbeat", historyAlreadyWindowed = true,
+            assistant = assistant, requestSource = "Heartbeat",
             providerOverride = ProviderSetting.OpenAI(), maxSteps = 3,
             tools = listOf(Tool("search", "test search", execute = { output })),
         ).toList()
@@ -121,7 +121,7 @@ class GenerationHandlerMidTurnTest {
             settings = Settings(lorebooks = listOf(book)), model = model,
             messages = listOf(sentinel) + initial, requestSource = "Normal",
             assistant = Assistant(
-                enableMemory = false, streamOutput = false, contextMessageLimitEnabled = false,
+                enableMemory = false, streamOutput = false,
                 lorebookIds = setOf(book.id),
             ),
             inputTransformers = listOf(PromptInjectionTransformer),

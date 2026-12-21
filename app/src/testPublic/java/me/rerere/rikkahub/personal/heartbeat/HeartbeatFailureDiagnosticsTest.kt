@@ -96,13 +96,14 @@ class HeartbeatFailureDiagnosticsTest {
         var scheduled = false
 
         HeartbeatUserActivity.recordUserMessage(
-            message = UIMessage(role = MessageRole.USER, parts = emptyList()),
-            nowMillis = 456L,
+            message = UIMessage.user("晚安"),
+            nowMillis = System.currentTimeMillis(),
             store = store,
             scheduleNext = { _, _ -> scheduled = true },
         )
 
         assertFalse(scheduled)
+        assertFalse(store.isGoodNightActive())
         assertTrue(store.closed)
         assertNull(store.diagnostics.nextRetryAtMillis)
     }
@@ -152,6 +153,7 @@ class HeartbeatFailureDiagnosticsTest {
             goodNightActive = active
         }
         override fun setGoodNightNoUsageRuns(runs: Int) = Unit
+        override fun setGoodNightCheckedAt(timestampMillis: Long) = Unit
         override fun read() = config
         override fun clearPendingRetry() {
             diagnostics = diagnostics.clearPendingRetryAfterUserActivity()

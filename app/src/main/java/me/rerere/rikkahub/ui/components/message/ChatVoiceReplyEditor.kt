@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.foundation.layout.Arrangement
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +34,8 @@ internal fun ChatVoiceReplyEditor(
     var segments by remember { mutableStateOf(reply.segments) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.chat_voice_reply_edit_title)) },
         text = {
             Column(

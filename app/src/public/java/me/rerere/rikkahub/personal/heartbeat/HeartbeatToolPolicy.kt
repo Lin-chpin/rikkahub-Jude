@@ -1,20 +1,25 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import me.rerere.ai.core.Tool
+import me.rerere.rikkahub.data.ai.tools.REQUEST_VOICE_CALL_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.EMERGENT_MEMORY_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.LOCAL_WEATHER_TOOL_NAME
 
 /**
- * Live requests share chat capabilities; only read-only diagnostic runs filter side-effecting tools.
+ * Only incoming calls have a background approval and continuation path.
  */
 class HeartbeatToolPolicy(private val config: HeartbeatConfig) {
     fun filter(
         availableTools: List<Tool>,
         mode: HeartbeatExecutionMode = HeartbeatExecutionMode.LIVE,
     ): List<Tool> {
-        if (mode == HeartbeatExecutionMode.LIVE) return availableTools
-        return availableTools.filter { classify(it) == HeartbeatToolRisk.READ_ONLY }
-            .map { it.copy(needsApproval = false) }
+        return availableTools.filter { tool ->
+            if (mode == HeartbeatExecutionMode.LIVE) {
+                !tool.needsApproval || tool.name == REQUEST_VOICE_CALL_TOOL_NAME
+            } else {
+                !tool.needsApproval && classify(tool) == HeartbeatToolRisk.READ_ONLY
+            }
+        }
     }
 
     fun classify(tool: Tool): HeartbeatToolRisk {

@@ -604,9 +604,12 @@
   <string name="prompt_page_lorebook_tab">世界书</string>
   <string name="prompt_page_mode_injection_empty">暂无模式注入</string>
   <string name="prompt_page_mode_injection_tab">模式注入</string>
-  <string name="prompt_page_voice_worldbook_title">《Elevenlab v4通用语音世界书》</string>
-  <string name="prompt_page_voice_worldbook_pinned">置顶</string>
-  <string name="prompt_page_voice_worldbook_description">通话和语音条共用；不会注入普通聊天提示词。</string>
+  <string name="tts_voice_worldbook_title">语音世界书</string>
+  <string name="tts_voice_worldbook_empty">未填写</string>
+  <string name="tts_voice_worldbook_filled">已填写</string>
+  <string name="tts_voice_worldbook_disabled">未启用</string>
+  <string name="tts_voice_worldbook_unsupported">当前模型不支持语气词标签，通话和语音条均不使用语音世界书。可通过全局情绪设置调整语气。</string>
+  <string name="tts_voice_worldbook_description">填写通话和语音条的语气、情绪及表达规则，留空则不启用。</string>
   <string name="prompt_page_name">名称</string>
   <string name="prompt_page_new_keyword">新关键词</string>
   <string name="prompt_page_position_after_system">系统提示词后</string>
@@ -1338,6 +1341,9 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="diagnostic_bundle_export_title">导出诊断包</string>
   <string name="diagnostic_bundle_export_privacy_notice">已自动脱敏，不含聊天记录、提示词、图片与 API Key。</string>
   <string name="diagnostic_bundle_export_confirm">继续导出</string>
+  <string name="diagnostic_bundle_export_format_hint">建议在豆包、RikkaHub 等应用中新开临时对话，发送 .txt 报告让 AI 自检。完整归档 (.zip) 包含多日记录。</string>
+  <string name="diagnostic_bundle_export_txt">导出自检报告 (.txt)</string>
+  <string name="diagnostic_bundle_export_zip">完整归档 (.zip)</string>
   <string name="diagnostic_bundle_export_cancel">取消</string>
   <string name="diagnostic_bundle_export_failed">诊断包导出失败</string>
   <string name="chat_photo_stack_all_photos">%1$d 张照片</string>

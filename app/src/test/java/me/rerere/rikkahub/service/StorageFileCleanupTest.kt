@@ -17,6 +17,19 @@ import kotlin.uuid.Uuid
 
 class StorageFileCleanupTest {
     @Test
+    fun assistantRemovalDeletesOnlyOwnedUnreferencedCapturesWithoutWaitingForGrace() {
+        val path = "sentinel_captures/sentinel-123.jpg"
+        val owned = AttachmentReferences().apply {
+            json("""[{"url":"file:///data/user/0/app/files/$path"}]""", ownedOnly = true)
+        }.paths
+        assertEquals(setOf(path), owned)
+        assertTrue(eligibleAttachment(path, 999, null, 1000, emptySet(), owned, removingAssistant = true))
+        assertFalse(eligibleAttachment(path, 999, null, 1000, owned, owned, removingAssistant = true))
+        assertFalse(eligibleAttachment(path, 999, null, 1000, emptySet(), emptySet(), removingAssistant = true))
+        assertFalse(eligibleAttachment(path, 999, null, 1000, emptySet(), owned))
+    }
+
+    @Test
     fun everyBranchNestedAudioAndEncodedPathsRemainProtected() {
         val refs = AttachmentReferences()
         refs.json(

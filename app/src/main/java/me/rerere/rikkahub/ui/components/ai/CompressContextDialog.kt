@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.components.ai
 
 import androidx.compose.foundation.BorderStroke
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -61,6 +63,9 @@ internal fun CompressContextDialog(
 ) {
     val scope = rememberCoroutineScope()
     var keepRecentMessages by remember { mutableStateOf(autoCompressConfig?.keepRecentMessages?.toString().orEmpty()) }
+    var triggerTokensK by remember {
+        mutableStateOf(autoCompressConfig?.triggerTokens?.takeIf { it > 0 }?.let { (it / 1000).toString() }.orEmpty())
+    }
     var manualContextTokensK by remember {
         mutableStateOf(initialCompressionContextTokensK(manualContextLength, suggestedContextTokens, forceShowManualContextField))
     }
@@ -69,11 +74,25 @@ internal fun CompressContextDialog(
     var currentJob by remember { mutableStateOf<Job?>(null) }
     var showErrors by remember { mutableStateOf(false) }
     val isLoading = currentJob?.isActive == true
-    val validation = validateCompressionForm(keepRecentMessages, manualContextTokensK, showManualContextField, minimumContextTokensK, manualContextRequired = forceShowManualContextField)
+    val validation = validateCompressionForm(
+        keepRecentMessages = keepRecentMessages,
+        manualContextTokensK = manualContextTokensK,
+        showManualContextField = showManualContextField,
+        minimumContextTokensK = minimumContextTokensK,
+        manualContextRequired = forceShowManualContextField,
+        triggerTokensK = triggerTokensK,
+    )
 
     fun submit(compressNow: Boolean) {
         showErrors = true
-        val result = validateCompressionForm(keepRecentMessages, manualContextTokensK, showManualContextField, minimumContextTokensK, manualContextRequired = forceShowManualContextField)
+        val result = validateCompressionForm(
+            keepRecentMessages = keepRecentMessages,
+            manualContextTokensK = manualContextTokensK,
+            showManualContextField = showManualContextField,
+            minimumContextTokensK = minimumContextTokensK,
+            manualContextRequired = forceShowManualContextField,
+            triggerTokensK = triggerTokensK,
+        )
         if (!result.isValid) return
         currentJob = scope.launch {
             // Saving the selected model window must finish before a manual compression reads settings.
@@ -84,9 +103,9 @@ internal fun CompressContextDialog(
             val targetTokens = autoCompressConfig?.targetTokens ?: 2000
             val keep = requireNotNull(result.keepRecentMessages)
             if (compressNow) {
-                awaitCompressionDialogJob(onConfirm(additionalPrompt, targetTokens, keep, true, autoCompressConfig?.triggerTokens))
+                awaitCompressionDialogJob(onConfirm(additionalPrompt, targetTokens, keep, true, result.triggerTokens))
             } else {
-                onSaveConfig(additionalPrompt, targetTokens, keep, true, autoCompressConfig?.triggerTokens)
+                onSaveConfig(additionalPrompt, targetTokens, keep, true, result.triggerTokens)
             }
         }
     }
@@ -100,6 +119,8 @@ internal fun CompressContextDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isLoading) onDismiss() },
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.chat_page_compress_context_title)) },
         text = {
             Column(
@@ -174,6 +195,23 @@ internal fun CompressContextDialog(
                             }
                         }
                     }
+                    OutlinedTextField(
+                        value = triggerTokensK,
+                        onValueChange = { triggerTokensK = it },
+                        label = { Text(stringResource(R.string.compression_context_trigger_label)) },
+                        suffix = { Text("k") },
+                        placeholder = { Text("128") },
+                        supportingText = {
+                            Text(stringResource(
+                                if (showErrors && validation.triggerTokensError) R.string.compression_context_trigger_error
+                                else R.string.compression_context_trigger_hint,
+                            ), style = MaterialTheme.typography.bodySmall)
+                        },
+                        isError = showErrors && validation.triggerTokensError,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     OutlinedTextField(
                         value = keepRecentMessages,
                         onValueChange = { keepRecentMessages = it },

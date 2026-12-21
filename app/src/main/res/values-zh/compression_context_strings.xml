@@ -13,4 +13,7 @@
     <string name="compression_context_overflow_explanation">这段对话已超过模型能接收的上下文上限。请先压缩历史，并确认模型窗口大小，再继续发送。</string>
     <string name="compression_context_open_repair">去压缩并检查窗口</string>
     <string name="compression_context_overflow_known_explanation">当前对话已超出该模型上下文上限（约%1$dk），请先压缩历史并更新模型窗口上限。</string>
+    <string name="compression_context_trigger_label">自动压缩触发阈值（k）</string>
+    <string name="compression_context_trigger_hint">留空默认 128k；超过当前模型安全上限时按模型上限触发。</string>
+    <string name="compression_context_trigger_error">请填写不小于 8k 的正整数，或留空按 128k 使用。</string>
 </resources>

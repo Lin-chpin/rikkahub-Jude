@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import android.app.DatePickerDialog
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import android.content.Context
 import android.net.Uri
 import android.text.format.DateUtils
@@ -864,6 +866,8 @@ private fun MomentComposerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text("发朋友圈") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -943,6 +947,8 @@ private fun MomentCommentDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text("评论") },
         text = {
             OutlinedTextField(

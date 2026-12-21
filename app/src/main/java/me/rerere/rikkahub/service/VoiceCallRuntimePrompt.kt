@@ -1,10 +1,5 @@
 package me.rerere.rikkahub.service
 
-import me.rerere.rikkahub.data.voice.VoiceCallAudioTagFormat
-import me.rerere.rikkahub.data.voice.VoiceCallAudioTagMode
-import me.rerere.rikkahub.data.ai.prompts.buildVoiceCallRealtimeAudioTagPrompt
-import me.rerere.rikkahub.data.ai.prompts.DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT
-
 private const val ACTIVE_VOICE_CALL_REPLY_CHARACTER_LIMIT = 200
 
 internal enum class VoiceCallRuntimeState {
@@ -16,31 +11,6 @@ internal enum class VoiceCallRuntimeState {
 internal data class VoiceCallRuntimeContext(
     val systemPrompt: String,
 )
-
-internal fun buildVoiceCallAudioTagPrompt(
-    mode: VoiceCallAudioTagMode,
-    format: VoiceCallAudioTagFormat?,
-    voiceDirectorPrompt: String = DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT,
-): String = when {
-    mode == VoiceCallAudioTagMode.REALTIME_MODEL && format != null ->
-        buildVoiceCallRealtimeAudioTagPrompt(format, voiceDirectorPrompt)
-
-    else -> """
-        [VOICE_CALL_AUDIO_TAG_MODE]
-        mode=${mode.name}
-        Do not output audio tags, emotion labels, sound directions, protocol markers, or JSON. Reply with spoken text only.
-    """.trimIndent()
-}
-
-internal fun buildVoiceCallToolTagStatus(
-    mode: VoiceCallAudioTagMode,
-    format: VoiceCallAudioTagFormat?,
-    voiceDirectorPrompt: String = DEFAULT_ELEVENLABS_VOICE_DIRECTOR_PROMPT,
-): String = """
-    Voice-call state: ACTIVE. The call is connected.
-    Follow the current voice-call audio-tag mode exactly: ${mode.name}.
-    ${buildVoiceCallAudioTagPrompt(mode, format, voiceDirectorPrompt)}
-""".trimIndent()
 
 internal fun ChatRequestMode.defaultVoiceCallRuntimeState(): VoiceCallRuntimeState =
     when (this) {
@@ -71,7 +41,7 @@ internal fun buildVoiceCallRuntimeContext(
             Reply as part of the active phone conversation.
             Speak in the first person and output only words you would actually say to the user on the phone.
             Do not include inner thoughts, private mental state, actions, expressions, environment details, narration, stage directions, or other non-spoken descriptions.
-            If the active audio-tag mode requires audio tags, keep only the required protocol tags; do not turn them into narration or extra descriptions.
+            Use audio directions only when instructed by the current voice worldbook.
             Keep the complete reply within $ACTIVE_VOICE_CALL_REPLY_CHARACTER_LIMIT Chinese characters or an equivalently brief length in other languages. Compose a naturally complete short reply within this limit; do not generate a longer reply and truncate it.
             Do not call generate_image, text_to_speech, or request_voice_call during an active voice call.
             Do not announce or explain this runtime state unless the user's message makes it relevant.

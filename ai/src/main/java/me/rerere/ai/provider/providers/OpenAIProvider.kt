@@ -288,9 +288,11 @@ class OpenAIProvider(
         }
 
         val codex = providerSetting.authType == OpenAIAuthType.CHATGPT_SUBSCRIPTION
-        val body = params.toOpenAIEditBody(codex, identityReferences)
+        val bailianLimit = providerSetting.bailianReferenceLimit(params.model.modelId)
+        val body = params.toOpenAIEditBody(codex, identityReferences, bailianLimit)
+        val endpoint = if (bailianLimit != null) "images/generations" else "images/edits"
         val requestBuilder = Request.Builder()
-            .url("${providerSetting.baseUrl.trimEnd('/')}/images/edits")
+            .url("${providerSetting.baseUrl.trimEnd('/')}/$endpoint")
             .headers(params.customHeaders.toHeaders())
             .post(body.withoutAutomaticReplay())
             .suppressContentLogs(true)
@@ -305,7 +307,7 @@ class OpenAIProvider(
         val data = response.use {
             if (!response.isSuccessful) {
                 val failure = privateRequestFailure(null, response.code, response)
-                if (identityReferences && (
+                if (identityReferences && bailianLimit == null && (
                         response.code in UNSUPPORTED_IMAGE_EDIT_STATUSES ||
                             response.toHttpException(readFromPeekBody = true).providerCode in UNSUPPORTED_IMAGE_EDIT_CODES
                         )

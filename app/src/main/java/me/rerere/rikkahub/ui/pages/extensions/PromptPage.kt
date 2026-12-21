@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.extensions
 
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import me.rerere.hugeicons.stroke.Book01
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.Download01
@@ -26,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -172,14 +173,10 @@ fun PromptPage(vm: PromptVM = koinViewModel()) {
                     0 -> ModeInjectionTab(
                         modeInjections = settings.modeInjections,
                         folders = settings.modeInjectionFolders,
-                        voiceDirectorPrompt = settings.elevenLabsVoiceDirectorPrompt,
                         onUpdate = vm::updateModeInjections,
                         onUpdateInjections = vm::updateModeInjectionsOnly,
                         onUpdateFolders = vm::updateModeInjectionFoldersOnly,
                         onImportModeInjections = vm::appendModeInjections,
-                        onVoiceDirectorPromptUpdate = {
-                            vm.updateSettings(settings.copy(elevenLabsVoiceDirectorPrompt = it))
-                        },
                     )
 
                     1 -> LorebookTab(
@@ -200,12 +197,10 @@ fun PromptPage(vm: PromptVM = koinViewModel()) {
 private fun ModeInjectionTab(
     modeInjections: List<PromptInjection.ModeInjection>,
     folders: List<ModeInjectionFolder>,
-    voiceDirectorPrompt: String,
     onUpdate: (List<PromptInjection.ModeInjection>, List<ModeInjectionFolder>) -> Unit,
     onUpdateInjections: (List<PromptInjection.ModeInjection>) -> Unit,
     onUpdateFolders: (List<ModeInjectionFolder>) -> Unit,
     onImportModeInjections: (List<PromptInjection.ModeInjection>) -> Unit,
-    onVoiceDirectorPromptUpdate: (String) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(true) }
     val lazyListState = rememberLazyListState()
@@ -314,12 +309,6 @@ private fun ModeInjectionTab(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             state = lazyListState
         ) {
-            item(key = "elevenlabs-voice-worldbook") {
-                VoiceWorldbookPromptCard(
-                    prompt = voiceDirectorPrompt,
-                    onSave = onVoiceDirectorPromptUpdate,
-                )
-            }
             if (currentInjections.isEmpty() && currentFolders.isEmpty()) {
                 item {
                     Column(
@@ -767,6 +756,8 @@ private fun ModeInjectionFolderDialog(
     var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(if (isEditing) R.string.prompt_page_rename_folder else R.string.prompt_page_add_folder)) },
         text = {
             OutlinedTextField(
@@ -1574,6 +1565,8 @@ private fun LorebookFolderDialog(
     var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(if (isEditing) R.string.prompt_page_rename_folder else R.string.prompt_page_add_folder)) },
         text = {
             OutlinedTextField(
@@ -1829,13 +1822,14 @@ private fun RegexInjectionEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.prompt_page_edit_entry)) },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .imePadding(),
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedTextField(

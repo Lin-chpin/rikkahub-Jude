@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.ai.provider.Model
-import me.rerere.ai.registry.ModelRegistry
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
@@ -13,6 +12,7 @@ import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
 
 internal const val DEFAULT_FALLBACK_MODEL_CONTEXT_TOKENS = 128_000
+internal const val DEFAULT_AUTO_COMPRESS_TRIGGER_TOKENS = 128_000
 internal const val DEFAULT_AUTO_COMPRESS_KEEP_RECENT = 32
 private const val AUTO_COMPRESS_SAFETY_RATIO = 0.85
 private const val MIN_RESERVED_HEADROOM_TOKENS = 16_000
@@ -50,10 +50,9 @@ internal fun resolveCompressionContextBudget(settings: Settings, chatModel: Mode
         model?.let { "model:${it.id}" } ?: "chat:unavailable"
     }
     val savedWindow = model?.contextLength?.takeIf { it > 0 }
-    val registeredWindow = model?.let { ModelRegistry.resolveContextLength(it.modelId) }
-    val hasManual = savedWindow != null && model?.contextLengthFromApi != true
-    val autoResolved = (savedWindow != null && model?.contextLengthFromApi == true) || registeredWindow != null
-    val window = savedWindow ?: registeredWindow ?: DEFAULT_FALLBACK_MODEL_CONTEXT_TOKENS
+    val hasManual = savedWindow != null && !model.contextLengthFromApi
+    val autoResolved = savedWindow != null && model.contextLengthFromApi
+    val window = savedWindow ?: DEFAULT_FALLBACK_MODEL_CONTEXT_TOKENS
     val canIdentifyModel = !settings.init && model != null
     return CompressionContextBudget(
         targetKey = targetKey,
@@ -74,19 +73,21 @@ private fun modelContextSafetyTriggerTokens(window: Int): Int {
     return minOf(trigger, proportionalLimit)
 }
 
-internal fun chatModelSafetyTriggerTokens(model: Model?): Int? = model?.let {
-    (it.contextLength?.takeIf { length -> length > 0 } ?: ModelRegistry.resolveContextLength(it.modelId))
-        ?.let(::modelContextSafetyTriggerTokens)
-}
+internal fun chatModelSafetyTriggerTokens(model: Model?): Int? =
+    model?.contextLength?.takeIf { it > 0 }?.let(::modelContextSafetyTriggerTokens)
 
-internal fun chatModelContextWindowTokens(model: Model?): Int? = model?.let {
-    it.contextLength?.takeIf { length -> length > 0 } ?: ModelRegistry.resolveContextLength(it.modelId)
-}
+internal fun chatModelContextWindowTokens(model: Model?): Int? =
+    model?.contextLength?.takeIf { it > 0 }
 
 internal fun effectiveAutoCompressionTriggerTokens(
     budget: CompressionContextBudget,
     chatModelSafetyTriggerTokens: Int?,
-): Int = minOf(budget.autoCompressTriggerTokens, chatModelSafetyTriggerTokens ?: budget.autoCompressTriggerTokens)
+    config: AutoCompressConfig? = null,
+): Int {
+    val safetyCeiling = minOf(budget.autoCompressTriggerTokens, chatModelSafetyTriggerTokens ?: budget.autoCompressTriggerTokens)
+    val desiredTrigger = config?.triggerTokens?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_TRIGGER_TOKENS
+    return minOf(desiredTrigger, safetyCeiling)
+}
 
 internal data class AutoCompressionPlan(val keepRecentMessages: Int, val compressVisibleNodes: Boolean)
 
@@ -99,7 +100,7 @@ internal fun autoCompressionPlan(
     val needsRecovery = conversation.compressedSummary.isNullOrBlank() &&
         conversation.activeCompressedMessageNodeIds.isNotEmpty()
     val keep = config?.keepRecentMessages?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_KEEP_RECENT
-    val threshold = effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens)
+    val threshold = effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)
     val triggered = conversation.visibleMessageNodes.size > keep && currentCompressionContextTokens(conversation) >= threshold
     if (!triggered && !needsRecovery) return null
     return AutoCompressionPlan(keep, compressVisibleNodes = triggered)
@@ -149,7 +150,7 @@ internal fun midTurnCompressionPlan(
         latestUsage?.promptTokensReported == true && latestUsage.contextVersion == contextVersion
     val estimated = currentCompressionContextTokens(conversation) +
         if (hasCurrentUsage) estimateToolOutputsTokens(executedToolsInStep) else 0L
-    if (estimated < effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens)) return null
+    if (estimated < effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)) return null
     if (visibleCount > keep) return AutoCompressionPlan(keep, compressVisibleNodes = true)
     val physicalWindow = minOf(budget.modelContextTokens, chatModelWindowTokens ?: budget.modelContextTokens)
     if (estimated < (physicalWindow * 0.95).toLong()) return null

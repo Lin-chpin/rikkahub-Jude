@@ -8,7 +8,6 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.ai.contextMessagesForGeneration
 import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpTool
@@ -64,41 +63,6 @@ class DynamicToolSessionTest {
     }
 
     @Test
-    fun historicalToolReturnsToDeferredPoolWhenItSlidesOutOfContextWindow() {
-        val fixture = fixture()
-        val toolName = fixture.toolNames.first()
-        val messages = listOf(
-            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("Earlier request"))),
-            UIMessage(
-                role = MessageRole.ASSISTANT,
-                parts = listOf(
-                    UIMessagePart.Tool(
-                        toolCallId = "call-1",
-                        toolName = toolName,
-                        input = "{}",
-                        output = listOf(UIMessagePart.Text("tool result")),
-                    ),
-                ),
-            ),
-            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("Current request"))),
-        )
-        val assistant = Assistant(contextMessageLimitEnabled = true, contextMessageSize = 2)
-
-        val initialContext = contextMessagesForGeneration(assistant, messages.take(2))
-        assertTrue(initialContext.any { toolName in DynamicToolSession.historicalToolNames(listOf(it)) })
-        assertTrue(toolName in fixture.session.toolsForStep(initialContext).map { it.name })
-
-        val finalContext = contextMessagesForGeneration(assistant, messages)
-
-        assertFalse(
-            "Unexpected context: ${finalContext.map { it.role to it.parts }}",
-            finalContext.any { toolName in DynamicToolSession.historicalToolNames(listOf(it)) },
-        )
-        assertFalse(toolName in fixture.session.toolsForStep(finalContext).map { it.name })
-        assertTrue("${fixture.server.id}/tool1" in fixture.session.dynamicPrompt(finalContext))
-    }
-
-    @Test
     fun historicalToolReturnsToDeferredPoolWhenItsMessageNodeIsCompressed() {
         val fixture = fixture()
         val toolName = fixture.toolNames.first()
@@ -118,15 +82,11 @@ class DynamicToolSessionTest {
             messageNodes = listOf(compressedNode, currentNode),
             compressedMessageNodeIds = setOf(compressedNode.id),
         )
-        val assistant = Assistant(contextMessageSize = 2)
 
-        val beforeCompression = contextMessagesForGeneration(
-            assistant,
-            conversation.copy(compressedMessageNodeIds = emptySet()).messagesForGeneration(),
-        )
+        val beforeCompression = conversation.copy(compressedMessageNodeIds = emptySet()).messagesForGeneration()
         assertTrue(toolName in fixture.session.toolsForStep(beforeCompression).map { it.name })
 
-        val compressedContext = contextMessagesForGeneration(assistant, conversation.messagesForGeneration())
+        val compressedContext = conversation.messagesForGeneration()
 
         assertFalse(compressedContext.any { toolName in DynamicToolSession.historicalToolNames(listOf(it)) })
         assertFalse(toolName in fixture.session.toolsForStep(compressedContext).map { it.name })

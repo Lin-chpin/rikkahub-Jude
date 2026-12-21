@@ -53,6 +53,7 @@ class XAITTSProvider : TTSProvider<TTSProviderSetting.XAI> {
                 Log.e(TAG, "TTS HTTP failure: ${failure.message}")
                 throw failure
             }
+            response.checkSpeechResponse(TTSProviderKind.XAI)
             response.body.bytes()
         }
 

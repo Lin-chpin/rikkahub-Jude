@@ -16,6 +16,36 @@ import org.junit.Test
 
 class ErrorParserTest {
     @Test
+    fun standaloneDetailIsRecognizedAtTheHttpSuccessBoundary() {
+        fun error(body: String) = (Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject).reportedProviderError()
+        assertEquals("VOICE_NOT_FOUND", error("""{"detail":{"status":"voice_not_found"}}""")?.providerStatus)
+        assertEquals(null, error("""{"detail":{"status":"voice_not_found"},"choices":[]}"""))
+        assertEquals(null, error("""{"detail":{"status":1}}"""))
+        assertEquals(null, error("""{"detail":{"status":"ok"}}"""))
+    }
+
+    @Test
+    fun structuredBusinessFailuresSurviveSuccessfulHttpAndStreamingHandshake() {
+        val body = """{"base_resp":{"status_code":2054,"status_msg":"private input"}}"""
+        val parsed = (Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject).reportedProviderError()!!
+        assertEquals("2054", parsed.providerCode)
+        assertTrue(parsed.miniMaxError)
+        assertEquals(null, parsed.statusCode)
+        assertFalse(parsed.safeFailureDiagnostic().contains("private input"))
+        val response = Response.Builder().request(Request.Builder().url("https://example.invalid").build())
+            .protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
+        response.use {
+            val failure = it.streamProviderError(IllegalStateException("Invalid content-type: application/json"))
+            assertEquals("2054", failure?.providerCode)
+            assertEquals(body, it.body.string())
+        }
+        for (normal in listOf("""{"error":null}""", """{"base_resp":{"status_code":0}}""", """{"choices":[]}""")) {
+            assertEquals(null, (Json.parseToJsonElement(normal) as kotlinx.serialization.json.JsonObject).reportedProviderError())
+        }
+    }
+
+
+    @Test
     fun googleBadRequestMessageIsReducedToProtocolConstantsBeforeLogging() {
         val body = """{"error":{"message":"Function call turn must come after a user turn: private-input"}}"""
         val response = Response.Builder()

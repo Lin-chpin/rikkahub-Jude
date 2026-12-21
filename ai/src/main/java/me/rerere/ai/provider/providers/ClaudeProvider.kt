@@ -50,6 +50,8 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
+import me.rerere.ai.util.reportedProviderError
+import me.rerere.ai.util.streamProviderError
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
@@ -96,7 +98,9 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 val id = modelObj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 val displayName = modelObj["display_name"]?.jsonPrimitive?.contentOrNull ?: id
 
-                val limit = modelObj.positiveTokenLimit("context_length", "max_input_tokens", "input_token_limit")
+                val limit = modelObj.positiveTokenLimit(
+                    "context_length", "max_context_length", "context_window", "max_input_tokens", "input_token_limit"
+                )
                 Model(
                     modelId = id,
                     contextLength = limit,
@@ -142,6 +146,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
             val bodyStr = response.body?.string() ?: ""
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+            bodyJson.reportedProviderError()?.let { throw it }
 
             // 从 JsonObject 中提取必要的信息
             val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -198,8 +203,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 }
                 if (type == "error") {
                     val failure = try {
-                        json.parseToJsonElement(data).jsonObject["error"]?.parseErrorDetail()
-                            ?: HttpException("Claude API reported an error without details")
+                        json.parseToJsonElement(data).parseErrorDetail()
                     } catch (error: Exception) {
                         ProviderResponseParseException("Claude error event could not be parsed", error)
                     }
@@ -211,6 +215,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 val messageChunk: MessageChunk
                 try {
                     dataJson = json.parseToJsonElement(data).jsonObject
+                    dataJson.reportedProviderError()?.let { failure ->
+                        close(failure)
+                        return
+                    }
                     val deltaMessage = parseMessage(streamBlocks.accept(dataJson), params.suppressContentLogs)
                     val tokenUsage = parseTokenUsage(dataJson)
                     messageChunk = MessageChunk(
@@ -250,7 +258,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     close(failure)
                     return
                 }
-                val failure = response?.takeIf { !it.isSuccessful }?.toHttpException(t)
+                val failure = response?.streamProviderError(t)
                     ?: t
                     ?: IllegalStateException("Claude SSE request failed without an explicit cause")
                 response?.close()

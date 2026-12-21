@@ -169,6 +169,7 @@ object HeartbeatNotifications {
             conversationId.hashCode(),
             Intent(context, RouteActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                data = android.net.Uri.parse("rikkahub://heartbeat-message/open/$conversationId")
                 putExtra("conversationId", conversationId)
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -182,6 +183,6 @@ object HeartbeatNotifications {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .build()
-        NotificationManagerCompat.from(context).notify(notificationId, notification)
+        NotificationManagerCompat.from(context).notify(conversationId, notificationId, notification)
     }
 }

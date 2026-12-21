@@ -61,6 +61,35 @@ class ImageGenerationServiceTest {
     }
 
     @Test
+    fun referenceDiagnosticsFollowTheConfiguredHostAndModel() {
+        val model = image.copy(modelId = "qwen-image-3.0")
+        val baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        val dedicated = resolveImageGenerationTarget(settings.copy(
+            imageGenerationOpenAIConfig = ImageGenerationOpenAIConfig(
+                enabled = true, baseUrl = "$baseUrl/", modelId = model.modelId,
+            ),
+        ))
+        assertEquals("images/generations", imageGenerationEndpoint(dedicated, hasReferences = true))
+        assertEquals("images/generations", imageGenerationEndpoint(dedicated, hasReferences = false))
+        val selected = resolveImageGenerationTarget(settings.copy(
+            providers = listOf(provider.copy(baseUrl = baseUrl, models = listOf(model))),
+            imageGenerationModelId = model.id,
+        ))
+        assertEquals("images/generations", imageGenerationEndpoint(selected, hasReferences = true))
+        assertEquals("images/edits", imageGenerationEndpoint(selected.copy(model = image), hasReferences = true))
+        for (url in listOf(
+            "https://dashscope.aliyuncs.com.example.org/compatible-mode/v1",
+            "https://example.org/compatible-mode/v1",
+            "$baseUrl/relay",
+            "https://dashscope.aliyuncs.com:8443/compatible-mode/v1",
+        )) {
+            val relay = selected.copy(providerSetting = provider.copy(baseUrl = url))
+            assertEquals("images/edits", imageGenerationEndpoint(relay, hasReferences = true))
+            assertEquals("images/generations", imageGenerationEndpoint(relay, hasReferences = false))
+        }
+    }
+
+    @Test
     fun `known models that cannot use references have a user-facing warning`() {
         val imagen = Model(modelId = "imagen-4.0-generate-001", displayName = "Imagen 4", type = ModelType.IMAGE)
         val google = ProviderSetting.Google(models = listOf(imagen))

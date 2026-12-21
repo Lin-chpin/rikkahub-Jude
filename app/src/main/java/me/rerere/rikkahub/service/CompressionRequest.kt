@@ -3,7 +3,7 @@ package me.rerere.rikkahub.service
 import kotlinx.coroutines.CancellationException
 import me.rerere.ai.util.HttpException
 
-internal const val COMPRESSION_FACT_INPUT_TOKENS = 60_000
+internal const val COMPRESSION_FACT_INPUT_TOKENS = 108_800
 internal const val MIN_COMPRESSION_FACT_INPUT_TOKENS = 16_000
 
 internal data class CompressionRequest(

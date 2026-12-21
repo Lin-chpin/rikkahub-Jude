@@ -179,6 +179,7 @@ class ElevenLabsTTSProvider : TTSProvider<TTSProviderSetting.ElevenLabs> {
                         Log.e(TAG, "TTS HTTP failure: ${failure.message}")
                         throw failure
                     }
+                    response.checkSpeechResponse(TTSProviderKind.ELEVENLABS)
                     Log.i(TAG, "tts_timing trace=$timingId stage=response_headers status=${response.code}")
 
                     val responseBody = response.body ?: error("ElevenLabs TTS returned an empty response")

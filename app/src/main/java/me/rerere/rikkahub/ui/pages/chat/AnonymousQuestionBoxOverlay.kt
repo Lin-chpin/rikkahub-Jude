@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.compose.foundation.clickable
+import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
+import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -313,6 +315,8 @@ private fun AnonymousQuestionComposer(onDismiss: () -> Unit, onSubmit: (String) 
     var content by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.inputDialogInsets(),
+        properties = InputDialogProperties,
         title = { Text(stringResource(R.string.anonymous_question_box_publish)) },
         text = { OutlinedTextField(value = content, onValueChange = { content = it }, modifier = Modifier.fillMaxWidth(), minLines = 3) },
         confirmButton = { TextButton(onClick = { onSubmit(content) }, enabled = content.isNotBlank()) { Text(stringResource(R.string.anonymous_question_box_submit)) } },

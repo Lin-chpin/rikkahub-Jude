@@ -66,4 +66,24 @@ class CompressionFormValidationTest {
         assertFalse(forced.isValid)
         assertTrue(validateCompressionForm("32", "", true).isValid)
     }
+
+    @Test
+    fun `auto compression trigger is optional and validates whole numbers at least 8k`() {
+        val blank = validateCompressionForm("32", "", false, triggerTokensK = "")
+        assertTrue(blank.isValid)
+        assertNull(blank.triggerTokens)
+        assertFalse(blank.triggerTokensError)
+
+        val valid = validateCompressionForm("32", "", false, triggerTokensK = "200")
+        assertTrue(valid.isValid)
+        assertEquals(200_000, valid.triggerTokens)
+        assertFalse(valid.triggerTokensError)
+
+        assertEquals(8_000, validateCompressionForm("32", "", false, triggerTokensK = "8").triggerTokens)
+        for (invalid in listOf("0", "7", "-8", "abc", "12.5", " 64", "+64", "2147484")) {
+            val result = validateCompressionForm("32", "", false, triggerTokensK = invalid)
+            assertTrue("expected error for $invalid", result.triggerTokensError)
+            assertFalse("expected invalid for $invalid", result.isValid)
+        }
+    }
 }

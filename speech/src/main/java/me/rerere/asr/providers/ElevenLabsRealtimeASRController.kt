@@ -36,6 +36,9 @@ import me.rerere.asr.ASRUtterance
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.calculateRmsAmplitude
 import me.rerere.asr.isExpectedAsrWebSocketClosure
+import me.rerere.common.http.extractUpstreamCode
+import me.rerere.common.http.upstreamErrorMessage
+import me.rerere.asr.asrHandshakeErrorCode
 import me.rerere.asr.realtimeAsrWebSocketClosedMessage
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -77,17 +80,21 @@ internal fun parseElevenLabsRealtimeEvent(text: String): ElevenLabsRealtimeServe
         value?.trim()?.lowercase()?.takeIf(recognizedElevenLabsRealtimeErrorTypes::contains)
     val error = runCatching { root["error"]?.jsonObject }.getOrNull()
     val errorType = sequenceOf(
-        stringValue(error, "type"),
         stringValue(error, "code"),
+        stringValue(error, "type"),
         stringValue(error, "status"),
         stringValue(root, "error_type"),
     ).mapNotNull(::normalizeErrorType).firstOrNull()
     val messageType = stringValue(root, "message_type")?.takeIf(String::isNotBlank)
-        ?: error("Missing or invalid message_type")
+        ?: if (error != null || errorType != null) "error" else error("Missing or invalid message_type")
+    val directError = normalizeErrorType(messageType)
+    val resolved = if (messageType == "error") {
+        errorType?.takeUnless { it == "error" } ?: extractUpstreamCode(text) ?: errorType
+    } else directError ?: errorType
     ElevenLabsRealtimeServerEvent(
-        messageType = messageType,
+        messageType = if (directError != null) "error" else messageType,
         transcript = stringValue(root, "text"),
-        errorType = errorType,
+        errorType = resolved,
     )
 }.getOrNull()
 
@@ -96,7 +103,10 @@ internal fun elevenLabsRealtimeASRErrorMessage(
     httpStatus: Int? = null,
     transportError: Throwable? = null,
 ): String {
-    when (httpStatus) {
+    if (serverErrorType != null && serverErrorType !in recognizedElevenLabsRealtimeErrorTypes) {
+        upstreamErrorMessage(serverErrorType, httpStatus = httpStatus)?.let { return "ElevenLabs Scribe $it" }
+    }
+    when (httpStatus.takeUnless { serverErrorType in recognizedElevenLabsRealtimeErrorTypes }) {
         401 -> return "ElevenLabs Scribe 鉴权失败，请检查 API Key 或账号登录状态。"
         403 -> return "ElevenLabs Scribe 拒绝访问，请检查账号权限和服务权限。"
         429 -> return "ElevenLabs Scribe 请求受到限流或额度限制，请稍后重试并检查账户用量。"
@@ -166,7 +176,7 @@ class ElevenLabsRealtimeASRController(
     ) {
         if (_state.value.isRecording) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            setError("Microphone permission is required")
+            setError("请先授予麦克风权限。")
             return
         }
 
@@ -199,7 +209,7 @@ class ElevenLabsRealtimeASRController(
                         .take(4)
                         .joinToString(">") { it::class.simpleName ?: "Throwable" }
                     Log.e(TAG, "Realtime ASR websocket failed responseCode=${response?.code ?: "none"} causeTypes=$errorType")
-                    setError(elevenLabsRealtimeASRErrorMessage(httpStatus = response?.code, transportError = t))
+                    setError(elevenLabsRealtimeASRErrorMessage(serverErrorType = response.asrHandshakeErrorCode(), httpStatus = response?.code, transportError = t))
                 }
             }
 

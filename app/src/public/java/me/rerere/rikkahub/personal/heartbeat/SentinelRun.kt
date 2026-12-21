@@ -33,6 +33,7 @@ import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.SENTINEL_CAPTURE_DIRECTORY
+import me.rerere.rikkahub.service.VoiceCallSessionRegistry
 import java.io.File
 import java.util.UUID
 
@@ -47,6 +48,7 @@ class SentinelRun(
     private val manualTrigger: Boolean,
     private val wakeScreenBlock: String?,
     private val shortCycleLimitReached: Boolean,
+    private val originalConfig: HeartbeatConfig = config,
 ) {
     private val store = HeartbeatConfigStore(context, assistant.id.toString(), observeChanges = true)
     private val initialState = store.readSentinelState()
@@ -62,10 +64,12 @@ class SentinelRun(
         val latest = store.read()
         val latestSettings = settingsStore.settingsFlow.value
         val latestAssistant = latestSettings.assistants.firstOrNull { it.id == assistant.id }
-        if (!latest.enabled || latest.sentinel != config.sentinel ||
-            latest.heartbeatPrompt != config.heartbeatPrompt || latestAssistant == null ||
+        // Readiness may have downgraded only this wake. Compare against the saved switch.
+        if (!latest.enabled || latest.assistantId != assistant.id.toString() ||
+            latest.sentinel != originalConfig.sentinel || VoiceCallSessionRegistry.isActive() ||
+            latest.heartbeatPrompt != originalConfig.heartbeatPrompt || latestAssistant == null ||
             store.readSentinelState().revision != initialState.revision || store.lastUserMessageAt() > startedAt ||
-            SentinelVision.configured(latestSettings, latestAssistant)?.key != selection?.key
+            (config.sentinel.enabled && SentinelVision.configured(latestSettings, latestAssistant)?.key != selection?.key)
         ) throw CancellationException("Heartbeat observation is obsolete")
         if (screenshotCapturedForRun && !SentinelCaptureService.ready()) {
             if (store.readSentinelState().pauseReason != "accessibility_disconnected") {
@@ -90,10 +94,11 @@ class SentinelRun(
         }
     }
 
-    fun guard(tools: List<Tool>): List<Tool> = if (!config.sentinel.enabled) tools else tools.map { original -> original.copy(execute = { arguments ->
-        checkCurrent()
-        original.execute(arguments)
-    }) }
+    fun guard(tools: List<Tool>, beforeExecution: suspend () -> Unit = {}): List<Tool> =
+        guardHeartbeatTools(tools) {
+            beforeExecution()
+            checkCurrent()
+        }
 
     fun tool(): Tool? {
         if (autonomousWake) return null
@@ -105,8 +110,8 @@ class SentinelRun(
             store.updateSentinelDiagnostics { it.complete("skipped", reason, now, false) }
             return null
         }
-        if (waitsForOrdinaryWake(initialState, now)) {
-            store.updateSentinelDiagnostics { it.complete("skipped", "ordinary_wait", now, false) }
+        if (!initialState.canObserve(now, manualTrigger || shortCycleLimitReached)) {
+            store.updateSentinelDiagnostics { it.complete("skipped", initialState.pauseReason ?: "ordinary_wait", now, false) }
             return null
         }
         if (config.heartbeatPrompt.isBlank()) {
@@ -168,9 +173,6 @@ class SentinelRun(
 
     fun wasUsed(): Boolean = used
 
-    private fun waitsForOrdinaryWake(state: SentinelState, now: Long): Boolean =
-        !manualTrigger && !shortCycleLimitReached && !state.active && now < state.ordinaryNotBeforeMillis
-
     private fun updateCurrentCycle(change: (SentinelState) -> SentinelState): SentinelState =
         store.updateSentinelState { state ->
             if (state.revision != initialState.revision || store.lastUserMessageAt() > startedAt) {
@@ -187,9 +189,10 @@ class SentinelRun(
         used = true
         val now = System.currentTimeMillis()
         val current = store.readSentinelState()
-        if (waitsForOrdinaryWake(current, now)) {
-            store.updateSentinelDiagnostics { it.complete("skipped", "ordinary_wait", now, true) }
-            return response("ordinary_wait", "No screenshot taken because the ordinary heartbeat interval has not elapsed.")
+        if (!current.canObserve(now, manualTrigger || shortCycleLimitReached)) {
+            val reason = current.pauseReason ?: "ordinary_wait"
+            store.updateSentinelDiagnostics { it.complete("skipped", reason, now, true) }
+            return response(reason, "Observation is paused or waiting for its interval. No screenshot was taken.")
         }
         store.updateSentinelDiagnostics { it.copy(phase = "observing", reason = "observing", updatedAtMillis = now, toolCalled = true) }
         Log.i("Sentinel", "observe assistant=${assistant.id} nextShortWake=${current.consecutiveRounds}")
@@ -332,6 +335,14 @@ class SentinelRun(
 
     companion object { const val NAME = "sentinel_observe" }
 }
+
+internal fun guardHeartbeatTools(tools: List<Tool>, check: suspend () -> Unit): List<Tool> =
+    tools.map { original ->
+        original.copy(execute = { arguments ->
+            check()
+            original.execute(arguments)
+        })
+    }
 
 internal fun sentinelKeepsShortCycle(value: JsonPrimitive?): Boolean =
     value?.takeUnless { it.isString }?.booleanOrNull == true

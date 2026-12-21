@@ -10,13 +10,29 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.service.VoiceCallSessionRegistry
 
 object HeartbeatScheduler {
     private const val REQUEST_CODE = 47021
     private const val LOG_TAG = "Heartbeat"
-    private const val GOOD_NIGHT_INTERVAL_MINUTES = 10L
+    @Synchronized
+    internal fun planChanged(context: Context, assistantId: String?) {
+        if (assistantId == null) return
+        val store = HeartbeatConfigStore(context, assistantId)
+        val config = try { store.read() } finally { store.close() }
+        if (config.enabled) scheduleNext(context, config, preserveRegularPlan = true)
+    }
+
+    @Synchronized
+    internal fun timeZoneChanged(context: Context) {
+        val now = System.currentTimeMillis()
+        HeartbeatScheduleStore(context).planOwners().forEach { id ->
+            if (HeartbeatScheduleStore(context, id).refreshCalendar(now)) planChanged(context, id)
+        }
+    }
+
     private const val MIN_SCHEDULE_LEAD_MILLIS = 1_000L
 
     /** Keeps one AlarmManager alarm armed for the earliest enabled assistant. */
@@ -35,9 +51,8 @@ object HeartbeatScheduler {
             if (triggerAt != null && triggerAt <= now) return@forEach
             val autonomousWakeAt = HeartbeatScheduleStore(context)
                 .nextWakeAtMillis(config.assistantId!!)
-            val autonomousTriggerEarlier = autonomousWakeAt != null &&
-                triggerAt?.let { autonomousWakeAt < it } == true &&
-                (autonomousWakeAt > now || !VoiceCallSessionRegistry.isActive())
+            val autonomousTriggerEarlier = autonomousWakeAt != null && autonomousWakeAt > now &&
+                triggerAt?.let { autonomousWakeAt < it } == true
             // Reopening the app must not postpone an already scheduled heartbeat.
             if (triggerAt == null || autonomousTriggerEarlier) {
                 scheduleNext(context, config, preserveRegularPlan = triggerAt != null)
@@ -53,6 +68,7 @@ object HeartbeatScheduler {
         intervalAnchorAtMillis: Long? = null,
         preserveRegularPlan: Boolean = false,
         deferOverdueAutonomousWake: Boolean = false,
+        autonomousRun: Boolean = false,
     ) {
         val normalized = rawConfig.normalized()
         val cycleStore = HeartbeatConfigStore(context, normalized.assistantId)
@@ -77,9 +93,7 @@ object HeartbeatScheduler {
         store.close()
         val autonomousWakeAt = HeartbeatScheduleStore(context)
             .nextWakeAtMillis(assistantId)
-        val delayMinutes = if (goodNightActive && !cycle.active) {
-            GOOD_NIGHT_INTERVAL_MINUTES
-        } else {
+        val delayMinutes = config.nightIntervalMinutes(cycle, goodNightActive)?.toLong() ?: run {
             val baseDelayMinutes = desireState.nextWakeMinutes(
                 minimum = config.minIntervalMinutes,
                 maximum = config.maxIntervalMinutes,
@@ -91,7 +105,9 @@ object HeartbeatScheduler {
             )
         }
         val preserveUserPlan = intervalAnchorAtMillis != null && lastUserMessageAt > intervalAnchorAtMillis
-        val regularTriggerAt = existingRegularTriggerAt?.takeIf { (preserveRegularPlan || preserveUserPlan) && it > now }
+        val regularTriggerAt = retainedRegularTrigger(
+            existingRegularTriggerAt, now, preserveRegularPlan || preserveUserPlan, autonomousRun,
+        )
             ?: HeartbeatScheduleTiming.nextRegularTriggerAtMillis(
             nowMillis = now,
             delayMinutes = delayMinutes,
@@ -116,9 +132,9 @@ object HeartbeatScheduler {
                 retryAtMillis = retryAtMillis,
                 regularTriggerAtMillis = regularTriggerAt,
             )
-        val autonomousTriggerAt = autonomousWakeAt
-            ?.takeUnless { it <= now && (deferOverdueAutonomousWake || VoiceCallSessionRegistry.isActive()) }
-            ?.let { maxOf(it, now + MIN_SCHEDULE_LEAD_MILLIS) }
+        val autonomousTriggerAt = autonomousWakeAt?.let {
+            autonomousTriggerTime(it, now, deferOverdueAutonomousWake || VoiceCallSessionRegistry.isActive(), retryAtMillis)
+        }
         val triggerAt = listOfNotNull(retryAwareTriggerAt, autonomousTriggerAt).minOrNull()
             ?: retryAwareTriggerAt
         scheduleAt(context, triggerAt, assistantId)
@@ -148,6 +164,9 @@ object HeartbeatScheduler {
             }
             rearmEarliest(context)
         }
+        val remaining = HeartbeatConfigStore(context)
+        val anyEnabled = try { remaining.readAllConfigs().any { it.enabled } } finally { remaining.close() }
+        if (!anyEnabled) HeartbeatForegroundService.stopPersistent(context)
         Logging.log(LOG_TAG, "schedule=cancelled assistant=$assistantId")
     }
 
@@ -155,8 +174,8 @@ object HeartbeatScheduler {
         startHeartbeatService(context, true, "manual", false, assistantId)
     }
 
-    fun triggerReadOnlyTest(context: Context, assistantId: String?) {
-        startHeartbeatService(context, true, "read_only_test", true, assistantId)
+    fun triggerReadOnlyTest(context: Context, assistantId: String?, draft: HeartbeatConfig? = null) {
+        startHeartbeatService(context, true, "read_only_test", true, assistantId, draft = draft)
     }
 
     @Synchronized
@@ -216,7 +235,11 @@ object HeartbeatScheduler {
         val store = HeartbeatConfigStore(context, assistantId)
         val matches = expectedTriggerAt == null ||
             (store.readNextTriggerAt() == expectedTriggerAt && expectedTriggerAt <= System.currentTimeMillis())
-        if (matches) store.recordNextTriggerAt(null)
+        if (matches) {
+            // Keep a real alarm until normal completion replaces it, even with just one assistant.
+            val config = store.read().forCurrentCycle(store.readSentinelState())
+            store.recordNextTriggerAt(recoveryTriggerAt(System.currentTimeMillis(), config))
+        }
         store.close()
         rearmEarliest(context)
         return matches
@@ -290,12 +313,21 @@ object HeartbeatScheduler {
         readOnlyTest: Boolean,
         assistantId: String?,
         expectedTriggerAt: Long? = null,
+        draft: HeartbeatConfig? = null,
     ): Boolean {
         val intent = Intent(context, HeartbeatForegroundService::class.java)
             .putExtra(HeartbeatForegroundService.EXTRA_TRIGGER, true)
             .putExtra(HeartbeatForegroundService.EXTRA_FORCE_TRIGGER, forceTrigger)
             .putExtra(HeartbeatForegroundService.EXTRA_TRIGGER_SOURCE, source)
             .putExtra(HeartbeatForegroundService.EXTRA_READ_ONLY_TEST, readOnlyTest)
+        if (readOnlyTest && draft != null) {
+            val test = HeartbeatConfig(
+                heartbeatPrompt = draft.heartbeatPrompt,
+                maxToolSteps = draft.maxToolSteps,
+                generationTimeoutSeconds = draft.generationTimeoutSeconds,
+            ).normalized()
+            intent.putExtra(HeartbeatForegroundService.EXTRA_TEST_DRAFT, Json.encodeToString(HeartbeatConfig.serializer(), test))
+        }
         expectedTriggerAt?.let { intent.putExtra(HeartbeatForegroundService.EXTRA_EXPECTED_TRIGGER_AT, it) }
         val rootStore = HeartbeatConfigStore(context)
         val config = assistantId?.let { rootStore.readForAssistant(it) } ?: rootStore.read()
@@ -369,6 +401,7 @@ class HeartbeatBootReceiver : BroadcastReceiver() {
             }
         }
         val appContext = context.applicationContext
+        if (action == Intent.ACTION_TIMEZONE_CHANGED) HeartbeatScheduler.timeZoneChanged(appContext)
         val pendingResult = runCatching { goAsync() }.getOrNull()
         if (pendingResult != null) {
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {

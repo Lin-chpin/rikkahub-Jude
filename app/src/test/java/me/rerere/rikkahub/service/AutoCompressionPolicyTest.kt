@@ -41,8 +41,8 @@ class AutoCompressionPolicyTest {
             me.rerere.rikkahub.data.datastore.Settings.dummy(),
             me.rerere.ai.provider.Model(modelId = "tiny", contextLength = 4_000),
         )
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 3_399)), config, tiny))
-        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 3_400)), config, tiny)?.compressVisibleNodes)
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 3_399)), config.copy(triggerTokens = null), tiny))
+        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 3_400)), config.copy(triggerTokens = null), tiny)?.compressVisibleNodes)
     }
 
     @Test
@@ -165,10 +165,30 @@ class AutoCompressionPolicyTest {
         val largeBudget = budget.copy(autoCompressTriggerTokens = 108_800)
         val chatTrigger = chatModelSafetyTriggerTokens(me.rerere.ai.provider.Model(contextLength = 32_000))
         assertEquals(16_000, chatTrigger)
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 15_999)), config, largeBudget, chatTrigger))
-        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), config, largeBudget, chatTrigger)?.compressVisibleNodes)
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), config, largeBudget))
+        val defaultTrigger = config.copy(triggerTokens = null)
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 15_999)), defaultTrigger, largeBudget, chatTrigger))
+        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), defaultTrigger, largeBudget, chatTrigger)?.compressVisibleNodes)
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), defaultTrigger, largeBudget))
+        assertEquals(1_000, effectiveAutoCompressionTriggerTokens(largeBudget, 200_000, config))
         assertEquals(108_800, effectiveAutoCompressionTriggerTokens(largeBudget, 200_000))
+    }
+
+    @Test
+    fun `large model defaults to 128k trigger and respects custom trigger capped by safety ceiling`() {
+        val millionBudget = budget.copy(modelContextTokens = 1_000_000, autoCompressTriggerTokens = 850_000)
+        assertEquals(128_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, null))
+        assertEquals(128_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, AutoCompressConfig(triggerTokens = null)))
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 127_999)), AutoCompressConfig(keepRecentMessages = 1), millionBudget, 850_000))
+        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 128_000)), AutoCompressConfig(keepRecentMessages = 1), millionBudget, 850_000)?.compressVisibleNodes)
+
+        val custom200k = AutoCompressConfig(keepRecentMessages = 1, triggerTokens = 200_000)
+        assertEquals(200_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, custom200k))
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 199_999)), custom200k, millionBudget, 850_000))
+        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 200_000)), custom200k, millionBudget, 850_000)?.compressVisibleNodes)
+
+        val custom950k = AutoCompressConfig(keepRecentMessages = 1, triggerTokens = 950_000)
+        assertEquals(850_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, custom950k))
+        assertEquals(48_000, effectiveAutoCompressionTriggerTokens(millionBudget, 48_000, custom200k))
     }
 
     @Test

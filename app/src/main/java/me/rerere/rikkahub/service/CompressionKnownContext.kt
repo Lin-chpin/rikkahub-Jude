@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isTriggered
+import java.io.IOException
 
 internal data class MemoryDedupeTarget(
     val isEmergent: Boolean,
@@ -15,10 +16,38 @@ internal data class MemoryDedupeTarget(
     val body: String,
 )
 
+internal data class ResidentPromptTarget(val source: String, val title: String, val body: String)
+
 internal data class CompressionKnownContextData(
     val promptSection: String,
     val dedupeTargets: List<MemoryDedupeTarget>,
+    val residentPromptTargets: List<ResidentPromptTarget> = emptyList(),
 )
+
+private val markdownHeading = Regex("""^#{1,6}(?:\s|$)""")
+
+private fun String.prefixEnd(limit: Int): Int =
+    if (length > limit && this[limit - 1].isHighSurrogate()) limit - 1 else minOf(length, limit)
+
+private fun residentBlocks(body: String): List<String> = buildList {
+    val paragraph = StringBuilder()
+    fun flush() {
+        val text = paragraph.toString().trim()
+        paragraph.clear()
+        var start = 0
+        while (start < text.length) {
+            val end = text.prefixEnd(start + 400)
+            val block = text.substring(start, end).trim()
+            if (block.isNotEmpty()) add(block)
+            start = end
+        }
+    }
+    for (line in body.lineSequence()) {
+        if (line.isBlank() || markdownHeading.containsMatchIn(line.trimStart())) flush()
+        if (line.isNotBlank()) paragraph.appendLine(line)
+    }
+    flush()
+}
 
 // This exclusion reference is request-only; it must never rewrite the normal chat prefix or saved summary.
 internal fun compressionKnownContext(
@@ -28,6 +57,7 @@ internal fun compressionKnownContext(
     memories: List<AssistantMemory>,
     skills: List<SkillMetadata>,
     chatModelId: String?,
+    readSkillBody: (String) -> String? = { null },
 ): CompressionKnownContextData {
     val systemPrompt = conversation.customSystemPrompt
         ?.takeIf { assistant.allowConversationSystemPrompt && it.isNotBlank() } ?: assistant.systemPrompt
@@ -59,8 +89,33 @@ internal fun compressionKnownContext(
                 keywords, entry.content)
         }
     }
+    val residents = mutableListOf<ResidentPromptTarget>()
+    fun index(source: String, title: String, body: String) {
+        residentBlocks(body).forEach { residents += ResidentPromptTarget(source, title, it) }
+    }
     val reference = buildString {
         appendLine("System prompt:\n$systemPrompt")
+        index("resident_system", "System prompt", systemPrompt)
+        settings.modeInjections.filter { it.enabled && it.id in modeIds }.forEach {
+            appendLine("Resident mode: ${it.name}\n${it.content}")
+            index("resident_mode", it.name, it.content)
+        }
+        skills.filter { it.name in assistant.enabledSkills }.forEach { skill ->
+            appendLine("Skill: ${skill.name} — ${skill.description}")
+            // A skill may have been removed between listing metadata and reading its body.
+            val body = try {
+                readSkillBody(skill.name)
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
+            if (!body.isNullOrBlank()) {
+                val excerpt = body.substring(0, body.prefixEnd(2_000))
+                appendLine(excerpt)
+                index("resident_skill", skill.name, excerpt)
+            }
+        }
         if (assistant.enableMemory) {
             appendLine("Long-term memories:")
             targets.filterNot { it.isEmergent }.forEach { appendLine(it.body) }
@@ -71,16 +126,11 @@ internal fun compressionKnownContext(
                 appendLine("[${it.title}] (keywords: ${it.keywords.joinToString(", ")}): ${it.body}")
             }
         }
-        settings.modeInjections.filter { it.enabled && it.id in modeIds }.forEach {
-            appendLine("Resident mode: ${it.name}\n${it.content}")
-        }
         ordinary.forEach { book ->
             book.entries.filter { it.constantActive && it.isTriggered("", chatModelId) }.forEach {
                 appendLine("Resident lore: ${it.name}\n${it.content}")
+                index("resident_lore", it.name, it.content)
             }
-        }
-        skills.filter { it.name in assistant.enabledSkills }.forEach {
-            appendLine("Skill: ${it.name} — ${it.description}")
         }
     }
     val instructions = """
@@ -97,5 +147,5 @@ internal fun compressionKnownContext(
         <already_known_do_not_repeat>
     """.trimIndent()
     val escaped = reference.replace("<", "&lt;").replace(">", "&gt;")
-    return CompressionKnownContextData("$instructions\n${escaped}</already_known_do_not_repeat>", targets)
+    return CompressionKnownContextData("$instructions\n${escaped}</already_known_do_not_repeat>", targets, residents)
 }

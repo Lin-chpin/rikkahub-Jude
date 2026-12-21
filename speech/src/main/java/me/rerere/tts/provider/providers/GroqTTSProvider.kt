@@ -54,6 +54,7 @@ class GroqTTSProvider : TTSProvider<TTSProviderSetting.Groq> {
                 Log.e(TAG, "TTS HTTP failure: ${failure.message}")
                 throw failure
             }
+            response.checkSpeechResponse(TTSProviderKind.GROQ)
             response.body.bytes()
         }
 

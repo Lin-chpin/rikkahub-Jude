@@ -53,10 +53,9 @@ internal fun <T> renderConversationCompressionMessages(
 @Suppress("DEPRECATION")
 private fun compressionPartText(part: UIMessagePart): String? = when (part) {
     is UIMessagePart.Text -> cleanCompressionSummary(part.text).takeIf { it.isNotBlank() }
-    is UIMessagePart.Tool -> toolExcerpt(part.toolName,
-        part.output.filterIsInstance<UIMessagePart.Text>().joinToString(" ") { it.text })
-    is UIMessagePart.ToolCall -> toolExcerpt(part.toolName, "pending")
-    is UIMessagePart.ToolResult -> toolExcerpt(part.toolName, part.content.toString())
+    is UIMessagePart.Tool -> toolPlaceholder(part.toolName, executed = part.isExecuted)
+    is UIMessagePart.ToolCall -> toolPlaceholder(part.toolName, executed = true)
+    is UIMessagePart.ToolResult -> toolPlaceholder(part.toolName, executed = true)
     is UIMessagePart.Image -> "[Image]"
     is UIMessagePart.Audio -> "[Audio]"
     is UIMessagePart.Video -> "[Video]"
@@ -66,7 +65,8 @@ private fun compressionPartText(part: UIMessagePart): String? = when (part) {
 
 private val memoryToolNames = setOf("emergent_memory", "memory_tool", "create_memory", "edit_memory", "delete_memory")
 
-private fun toolExcerpt(name: String, output: String): String? {
+private fun toolPlaceholder(name: String, executed: Boolean): String? {
     if (name in memoryToolNames) return null
-    return "[Tool: ${name.take(40)} -> ${output.take(800).replace(Regex("\\s+"), " ").take(140)}]"
+    val status = if (executed) "已调用，结果已折叠" else "未完成"
+    return "[Tool: ${name.take(40)} -> $status]"
 }

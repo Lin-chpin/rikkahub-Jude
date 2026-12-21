@@ -67,6 +67,12 @@ internal fun isLegacySentinelImageLocation(imageUrl: String): Boolean {
         ?.startsWith(SENTINEL_CAPTURE_PREFIX, ignoreCase = true) == true
 }
 
+internal fun isLocalSentinelCapture(imageUrl: String): Boolean {
+    if (!imageUrl.startsWith("file:", ignoreCase = true) && ':' in imageUrl) return false
+    val path = imagePath(imageUrl)
+    return SENTINEL_CAPTURE_DIRECTORY in path.split('/') || isLegacySentinelImageLocation(imageUrl)
+}
+
 private fun imagePath(imageUrl: String): String =
     runCatching { URI(imageUrl).path ?: imageUrl }
         .getOrElse { imageUrl.substringBefore('?').substringBefore('#') }

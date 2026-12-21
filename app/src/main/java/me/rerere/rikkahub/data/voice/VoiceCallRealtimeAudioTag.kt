@@ -4,7 +4,17 @@ private val voiceCallRealtimeAudioTagRegex = Regex("""\[[^\]\r\n]{1,80}]""")
 
 internal fun String.withoutIncompleteVoiceCallAudioTag(): String {
     val opening = lastIndexOf('[')
-    return if (opening > lastIndexOf(']')) substring(0, opening) else this
+    if (opening > lastIndexOf(']')) return substring(0, opening)
+
+    // Only hold prefixes of known MiniMax tags. Parentheses can also contain spoken text.
+    val round = lastIndexOf('(')
+    if (round > lastIndexOf(')')) {
+        val tail = substring(round + 1)
+        if (VoiceCallAudioTag.entries.any { it.word.startsWith(tail, ignoreCase = true) }) {
+            return substring(0, round)
+        }
+    }
+    return this
 }
 
 internal fun String.withoutFlexibleVoiceCallAudioTags(): String =

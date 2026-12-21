@@ -28,6 +28,7 @@ import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.isExpectedAsrWebSocketClosure
 import me.rerere.asr.realtimeAsrErrorMessage
+import me.rerere.asr.asrHandshakeErrorCode
 import me.rerere.asr.realtimeAsrWebSocketClosedMessage
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.calculateRmsAmplitude
@@ -79,7 +80,7 @@ class VolcengineASRController(
                 Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            setError("Microphone permission is required")
+            setError("请先授予麦克风权限。")
             return
         }
 
@@ -136,7 +137,7 @@ class VolcengineASRController(
                         .joinToString(">") { it::class.simpleName ?: "Throwable" }
                     Log.e(TAG, "Volcengine ASR websocket failed http_status=${response?.code ?: "none"} cause_types=$causeTypes")
                     releaseRecorder()
-                    setError(realtimeAsrErrorMessage("Volcengine ASR", response?.code, transportError = t))
+                    setError(realtimeAsrErrorMessage("Volcengine ASR", response?.code, providerCode = response.asrHandshakeErrorCode(), transportError = t))
                 }
             }
 

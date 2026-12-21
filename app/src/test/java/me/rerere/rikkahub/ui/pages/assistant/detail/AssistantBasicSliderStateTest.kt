@@ -11,32 +11,15 @@ import kotlin.math.roundToInt
 class AssistantBasicSliderStateTest {
     private fun newContextState(initial: Int = 80): DeferredSliderState<Int> =
         DeferredSliderState(
-            persistedValue = clampContextMessageSize(initial),
-            normalizeFloat = ::normalizeContextMessageSliderValue,
+            persistedValue = initial.coerceIn(1, 512),
+            normalizeFloat = { value ->
+                if (value.isNaN()) 80 else value.roundToInt().coerceIn(1, 512)
+            },
             toFloat = Int::toFloat,
             clampFloat = { value ->
-                if (value.isNaN()) {
-                    DEFAULT_CONTEXT_MESSAGE_SIZE.toFloat()
-                } else {
-                    value.coerceIn(CONTEXT_MESSAGE_MIN.toFloat(), CONTEXT_MESSAGE_MAX.toFloat())
-                }
+                if (value.isNaN()) 80f else value.coerceIn(1f, 512f)
             },
         )
-
-    @Test
-    fun clampAndNormalizeContextMessageValuesHandleBoundsAndNaN() {
-        assertEquals(1, clampContextMessageSize(0))
-        assertEquals(1, clampContextMessageSize(-20))
-        assertEquals(80, clampContextMessageSize(80))
-        assertEquals(512, clampContextMessageSize(512))
-        assertEquals(512, clampContextMessageSize(999))
-
-        assertEquals(1, normalizeContextMessageSliderValue(0.1f))
-        assertEquals(80, normalizeContextMessageSliderValue(80.4f))
-        assertEquals(81, normalizeContextMessageSliderValue(80.6f))
-        assertEquals(512, normalizeContextMessageSliderValue(600f))
-        assertEquals(DEFAULT_CONTEXT_MESSAGE_SIZE, normalizeContextMessageSliderValue(Float.NaN))
-    }
 
     @Test
     fun normalizeOpacityClampsRoundsAndHandlesNaN() {
@@ -126,55 +109,6 @@ class AssistantBasicSliderStateTest {
         state.clearPendingAndSync()
         assertNull(state.pendingCommit)
         assertEquals(80, state.displayValue)
-    }
-
-    @Test
-    fun resolveContextMessageLimitTogglePreservesTransientAndPendingValues() {
-        assertEquals(
-            80,
-            resolveContextMessageLimitToggle(
-                enabled = true,
-                persistedSize = 0,
-                transientSliderValue = null,
-                pendingCommittedSize = null,
-            )
-        )
-        assertEquals(
-            512,
-            resolveContextMessageLimitToggle(
-                enabled = true,
-                persistedSize = 900,
-                transientSliderValue = null,
-                pendingCommittedSize = null,
-            )
-        )
-        assertEquals(
-            0,
-            resolveContextMessageLimitToggle(
-                enabled = false,
-                persistedSize = 0,
-                transientSliderValue = null,
-                pendingCommittedSize = null,
-            )
-        )
-        assertEquals(
-            240,
-            resolveContextMessageLimitToggle(
-                enabled = false,
-                persistedSize = 80,
-                transientSliderValue = 240,
-                pendingCommittedSize = 150,
-            )
-        )
-        assertEquals(
-            150,
-            resolveContextMessageLimitToggle(
-                enabled = false,
-                persistedSize = 80,
-                transientSliderValue = null,
-                pendingCommittedSize = 150,
-            )
-        )
     }
 
     @Test

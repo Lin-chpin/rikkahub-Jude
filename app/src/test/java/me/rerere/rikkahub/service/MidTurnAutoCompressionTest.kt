@@ -107,14 +107,11 @@ class MidTurnAutoCompressionTest {
         assertEquals(1, fixture.compressed)
     }
 
-    @Test fun pendingToolsAndExplicitContextLimitsSkipCompression() = runBlocking {
+    @Test fun pendingToolsSkipCompression() = runBlocking {
         val fixture = Fixture(assistant, old + user)
         val waiting = reply.copy(parts = listOf(tool.copy(output = emptyList(), approvalState = ToolApprovalState.Pending)))
         assertNull(coordinator(fixture).afterToolsStep(0, old + user + waiting, emptyList()))
         assertEquals(0, fixture.compressed)
-        val limited = Fixture(assistant.copy(contextMessageLimitEnabled = true), old + user)
-        assertNull(coordinator(limited).afterToolsStep(0, old + user + reply, listOf(tool)))
-        assertEquals(0, limited.compressed)
     }
 
     @Test fun regenerationOnlyChecksTheTailAssistantOrTheTruncatedUserRequest() {

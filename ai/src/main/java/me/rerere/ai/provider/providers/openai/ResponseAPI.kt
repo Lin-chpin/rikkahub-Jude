@@ -42,7 +42,6 @@ import me.rerere.ai.ui.UIMessageChoice
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.handleMessageChunk
 import me.rerere.ai.util.KeyRoulette
-import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.safeFailureDiagnostic
@@ -54,6 +53,8 @@ import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import me.rerere.ai.util.reportedProviderError
+import me.rerere.ai.util.streamProviderError
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
@@ -134,6 +135,7 @@ class ResponseAPI(
 
             val bodyStr = response.body?.string() ?: ""
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+            bodyJson.reportedProviderError()?.let { throw it }
             (bodyJson["usage"] as? JsonObject)?.let { usage ->
                 runCatching { params.onTokenUsage?.invoke(usage) }
             }
@@ -192,28 +194,28 @@ class ResponseAPI(
                     val json = json.parseToJsonElement(data).jsonObject
                     val response = json["response"] as? JsonObject
                     val eventType = json["type"]?.jsonPrimitive?.contentOrNull
-                    val failure = if (eventType == "response.failed" || eventType == "error") {
-                        (response?.get("error") ?: json["error"])?.parseErrorDetail()
-                            ?: HttpException("Responses API reported a failed response")
-                    } else null
+                    val failure = response?.reportedProviderError() ?: json.reportedProviderError()
+                        ?: if (eventType == "response.failed") json.parseErrorDetail() else null
+                    if (failure != null) {
+                        completedNormally.set(true)
+                        close(failure)
+                        return
+                    }
                     response?.get("usage")?.let { it as? JsonObject }?.let { usage ->
                         runCatching { params.onTokenUsage?.invoke(usage) }
                     }
                     toolCalls.accept(json)
-                    Triple(json, parseResponseDelta(json), failure)
+                    json to parseResponseDelta(json)
                 } catch (error: Exception) {
                     Log.w(TAG, "Responses stream response parse failed type=${error::class.simpleName}")
                     close(ProviderResponseParseException("Responses API event could not be parsed", error))
                     return
                 }
-                val (json, chunk, failure) = parsedEvent
+                val (json, chunk) = parsedEvent
                 if (chunk != null) {
                     trySendBlocking(chunk).getOrThrow()
                 }
-                if (failure != null) {
-                    completedNormally.set(true)
-                    close(failure)
-                } else if (json["type"]?.jsonPrimitive?.contentOrNull == "response.incomplete") {
+                if (json["type"]?.jsonPrimitive?.contentOrNull == "response.incomplete") {
                     completedNormally.set(true)
                     close()
                 } else if (json["type"]?.jsonPrimitive?.contentOrNull == "response.completed") {
@@ -241,7 +243,7 @@ class ResponseAPI(
                     close(failure)
                     return
                 }
-                val failure = response?.takeIf { !it.isSuccessful }?.toHttpException(t)
+                val failure = response?.streamProviderError(t)
                     ?: t
                     ?: IllegalStateException("Responses API stream failed without an explicit cause")
                 response?.close()

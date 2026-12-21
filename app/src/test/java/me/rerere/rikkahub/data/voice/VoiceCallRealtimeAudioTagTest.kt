@@ -2,9 +2,10 @@ package me.rerere.rikkahub.data.voice
 
 import me.rerere.ai.ui.ChatVoiceReplySegment
 import me.rerere.ai.ui.ChatVoiceReplySegmentType
-import me.rerere.rikkahub.data.ai.prompts.buildVoiceCallRealtimeAudioTagPrompt
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.service.sanitizeVoiceCallTextForSpeech
+import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.rikkahub.ui.components.message.transcriptForDisplay
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,6 +24,9 @@ class VoiceCallRealtimeAudioTagTest {
         assertEquals("你好", text.stripVoiceCallAudioTagsForDisplay(streaming = true))
         assertEquals("你好 [soft", text.stripVoiceCallAudioTagsForDisplay())
         assertEquals("", "[".stripVoiceCallAudioTagsForDisplay(streaming = true))
+        assertEquals("Hi", "Hi(lau".stripVoiceCallAudioTagsForDisplay(streaming = true))
+        assertEquals("Hi", "Hi(laughs)".stripVoiceCallAudioTagsForDisplay(streaming = true))
+        assertEquals("Hi(note", "Hi(note".stripVoiceCallAudioTagsForDisplay(streaming = true))
     }
 
     @Test
@@ -49,18 +53,18 @@ class VoiceCallRealtimeAudioTagTest {
     }
 
     @Test
-    fun sharesFlexiblePerformanceDirectionBetweenElevenLabsV3AndV4() {
-        listOf(VoiceCallAudioTagFormat.ELEVEN_LABS_V3, VoiceCallAudioTagFormat.ELEVEN_LABS_V4)
-            .forEach { format ->
-                val prompt = buildVoiceCallRealtimeAudioTagPrompt(format)
-                    .replace(Regex("\\s+"), " ")
-
-                assertTrue(prompt.contains("first person"))
-                assertTrue(prompt.contains("Tags may be concise free-form directions"))
-                assertTrue(prompt.contains("Every ElevenLabs audio tag must be written in English"))
-                assertTrue(prompt.contains("Do not tag every sentence"))
-                assertFalse(prompt.contains("exact catalog"))
-            }
+    fun miniMaxTagsReachSpeechButNotHiddenTranscriptsOrHistory() {
+        val provider = TTSProviderSetting.MiniMax(model = "speech-2.8-hd", voiceWorldbook = "Use interjections")
+        val mode = VoiceCallAudioTagMode.DISABLED.forVoiceCallProvider(provider)
+        VoiceCallAudioTag.entries.forEach { tag ->
+            val script = "(${tag.word})Hello!"
+            val message = UIMessage.assistant(script)
+            val input = VoiceCallSpeechInput(message = message, tagMode = mode, finished = true)
+            assertEquals(script, input.speechText().sanitizeVoiceCallTextForSpeech())
+            assertEquals(script, input.displayText())
+            assertEquals("Hello!", input.displayText().stripVoiceCallAudioTagsForDisplay())
+            assertEquals("Hello!", message.withoutVoiceCallAudioTagsForNormalContext().toText())
+        }
     }
 
     @Test

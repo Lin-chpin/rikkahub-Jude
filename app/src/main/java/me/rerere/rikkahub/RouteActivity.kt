@@ -349,11 +349,12 @@ class RouteActivity : ComponentActivity() {
         val startupNotice by AppStartupNoticeRegistry.notice.collectAsStateWithLifecycle()
 
         val startScreen = remember {
-            val callConversationId = intent?.data?.takeIf {
-                it.scheme == "rikkahub" && it.host == "heartbeat-call" && it.pathSegments.firstOrNull() == "open"
+            val notificationConversationId = intent?.data?.takeIf {
+                it.scheme == "rikkahub" && it.host in setOf("heartbeat-call", "heartbeat-message") &&
+                    it.pathSegments.firstOrNull() == "open"
             }?.let { intent?.getStringExtra("conversationId") }?.let(Uuid::parseOrNull)
             pendingMomentsRoute?.chatScreen() ?: Screen.Chat(
-                id = callConversationId?.toString() ?: if (readBooleanPreference("create_new_conversation_on_start", true)) {
+                id = notificationConversationId?.toString() ?: if (readBooleanPreference("create_new_conversation_on_start", true)) {
                     Uuid.random().toString()
                 } else {
                     readStringPreference("lastConversationId") ?: Uuid.random().toString()

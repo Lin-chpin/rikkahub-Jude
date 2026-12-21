@@ -87,6 +87,40 @@ class CompressionKnownContextTest {
     }
 
     @Test
+    fun residentBlocksUseEffectiveSourcesAndKeepMemoryChecksSeparate() {
+        val mode = PromptInjection.ModeInjection(name = "writing", content = "模式资料")
+        val assistant = Assistant(systemPrompt = "系统资料\r\n  \r\n正文\n## 标题\n规则", enableMemory = true,
+            modeInjectionIds = setOf(mode.id), enabledSkills = setOf("drawing"))
+        val resident = PromptInjection.RegexInjection(name = "setting", content = "世界书设定", constantActive = true)
+        val book = Lorebook(entries = listOf(resident))
+        val bank = Lorebook(entries = listOf(resident.copy(content = "浮现资料")),
+            emergentMemoryOwnerKey = emergentMemoryAssistantOwnerKey(assistant.id))
+        val settings = Settings.dummy().copy(modeInjections = listOf(mode), lorebooks = listOf(book, bank))
+        val skills = listOf("drawing", "disabled").map { SkillMetadata(it, "description", skillDir = File("unused")) }
+        val reads = mutableListOf<String>()
+        val result = compressionKnownContext(settings, assistant.copy(lorebookIds = setOf(book.id, bank.id)),
+            Conversation(assistantId = assistant.id, messageNodes = emptyList()),
+            listOf(AssistantMemory(1, "长期资料")), skills, null) { name ->
+            reads += name
+            "画".repeat(2_000) + "超限尾部"
+        }
+        assertEquals(listOf("drawing"), reads)
+        assertFalse("超限尾部" in result.promptSection)
+        val positions = listOf("系统资料", "模式资料", "画".repeat(2_000), "长期资料", "浮现资料", "世界书设定")
+            .map { result.promptSection.indexOf(it) }
+        assertTrue(positions.first() >= 0 && positions.zipWithNext().all { (a, b) -> a < b })
+        assertEquals(listOf("长期资料", "浮现资料"), result.dedupeTargets.map { it.body })
+        val blocks = result.residentPromptTargets
+        assertEquals(listOf("resident_system", "resident_mode", "resident_skill", "resident_lore"),
+            blocks.map { it.source }.distinct())
+        assertEquals(listOf("系统资料", "正文", "## 标题\n规则"),
+            blocks.filter { it.source == "resident_system" }.map { it.body })
+        assertEquals(List(5) { ResidentPromptTarget("resident_skill", "drawing", "画".repeat(400)) },
+            blocks.filter { it.source == "resident_skill" })
+        assertEquals(ResidentPromptTarget("resident_lore", "setting", resident.content), blocks.last())
+    }
+
+    @Test
     fun `disabled memory and unrelated modes skills do not enter the reference`() {
         val assistant = Assistant(systemPrompt = "persona")
         val result = compressionKnownContext(Settings.dummy(), assistant,

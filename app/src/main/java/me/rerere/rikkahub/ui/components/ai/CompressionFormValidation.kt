@@ -5,8 +5,10 @@ internal data class CompressionFormValidation(
     val keepRecentMessages: Int?,
     val manualContextError: Boolean,
     val keepRecentError: Boolean,
+    val triggerTokens: Int? = null,
+    val triggerTokensError: Boolean = false,
 ) {
-    val isValid: Boolean get() = !manualContextError && !keepRecentError
+    val isValid: Boolean get() = !manualContextError && !triggerTokensError && !keepRecentError
 }
 
 internal fun validateCompressionForm(
@@ -15,6 +17,8 @@ internal fun validateCompressionForm(
     showManualContextField: Boolean,
     minimumContextTokensK: Int = 16,
     manualContextRequired: Boolean = false,
+    triggerTokensK: String = "",
+    minimumTriggerTokensK: Int = 8,
 ): CompressionFormValidation {
     fun positiveInteger(text: String, minimum: Int): Int? = text
         .takeIf { it.isNotEmpty() && it.all { char -> char in '0'..'9' } }
@@ -25,12 +29,19 @@ internal fun validateCompressionForm(
             ?.takeIf { it <= Int.MAX_VALUE / 1000 }
             ?.times(1000)
     } else null
+    val triggerTokens = if (triggerTokensK.isNotEmpty()) {
+        positiveInteger(triggerTokensK, minimumTriggerTokensK)
+            ?.takeIf { it <= Int.MAX_VALUE / 1000 }
+            ?.times(1000)
+    } else null
     val keep = positiveInteger(keepRecentMessages, 1)
     return CompressionFormValidation(
         manualContextTokens = manualContext,
         keepRecentMessages = keep,
         manualContextError = showManualContextField && (manualContextRequired || manualContextTokensK.isNotEmpty()) && manualContext == null,
         keepRecentError = keep == null,
+        triggerTokens = triggerTokens,
+        triggerTokensError = triggerTokensK.isNotEmpty() && triggerTokens == null,
     )
 }
 

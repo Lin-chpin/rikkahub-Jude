@@ -59,7 +59,8 @@ import me.rerere.ai.util.EncodedImage
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
-import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.reportedProviderError
+import me.rerere.ai.util.streamProviderError
 import me.rerere.ai.util.stringSafe
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
@@ -121,7 +122,9 @@ internal fun parseGoogleModelList(body: JsonObject): List<Model> {
             modelId.contains("gemini", ignoreCase = true) && !modelId.contains("embedding", ignoreCase = true) -> ModelType.CHAT
             else -> return@mapNotNull null
         }
-        val contextLength = modelObject["inputTokenLimit"]?.jsonPrimitiveOrNull?.intOrNull?.takeIf { it > 0 }
+        val contextLength = modelObject.positiveTokenLimit(
+            "inputTokenLimit", "context_length", "context_window", "max_context_length"
+        )
         Model(
             modelId = modelId,
             displayName = modelObject["displayName"]?.jsonPrimitiveOrNull?.contentOrNull ?: modelId,
@@ -262,6 +265,7 @@ class GoogleProvider(
                 val bodyStr = response.body?.string() ?: ""
                 params.responseDiagnostics?.failureStage = "wire_json"
                 val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+                bodyJson.reportedProviderError()?.let { throw it }
                 params.responseDiagnostics?.frame(bodyJson)
                 params.responseDiagnostics?.failureStage = "wire_parse"
                 val candidates = bodyJson["candidates"]!!.jsonArray
@@ -347,8 +351,8 @@ class GoogleProvider(
                     val jsonData = json.parseToJsonElement(data).jsonObject
                     stage = "wire_parse"
                     diagnostics?.frame(jsonData)
-                    jsonData["error"]?.let { error ->
-                        closeWithFailure(error.parseErrorDetail(), stage = "provider_error")
+                    jsonData.reportedProviderError()?.let { error ->
+                        closeWithFailure(error, stage = "provider_error")
                         eventSource.cancel()
                         return
                     }
@@ -410,8 +414,9 @@ class GoogleProvider(
                 t: Throwable?,
                 response: Response?
             ) {
-                val diagnosticFailure = response?.takeIf { !it.isSuccessful }
-                    ?.toHttpException(t, readFromPeekBody = params.suppressContentLogs)
+                val diagnosticFailure = if (params.suppressContentLogs) {
+                    response?.takeIf { !it.isSuccessful }?.toHttpException(t, readFromPeekBody = true)
+                } else response?.streamProviderError(t)
                 val failure = if (params.suppressContentLogs && response != null) {
                     privateRequestFailure(t, response.code, response)
                 } else {

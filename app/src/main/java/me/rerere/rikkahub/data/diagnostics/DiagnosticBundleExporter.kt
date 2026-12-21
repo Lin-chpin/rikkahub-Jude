@@ -11,7 +11,10 @@ import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.common.android.DiagnosticEventKind
@@ -42,24 +45,38 @@ data class DiagnosticBundleContents(
     val crashesText: String,
 )
 
+enum class DiagnosticExportFormat(val extension: String, val mimeType: String) {
+    TEXT_REPORT("txt", "text/plain"),
+    ZIP_ARCHIVE("zip", "application/zip"),
+}
+
 object DiagnosticBundleExporter {
-    suspend fun export(context: Context): File = withContext(Dispatchers.IO) {
+    private suspend fun collectContents(context: Context): DiagnosticBundleContents {
         val appContext = context.applicationContext
         DiagnosticLogStore.initialize(appContext.filesDir)
         DiagnosticLogStore.flushSync()
 
         val settings = GlobalContext.get().get<SettingsStore>().settingsFlowRaw.first()
         val snapshot = LocalBuildIntegration.diagnosticsSnapshot(appContext)
-        val contents = DiagnosticBundleContents(
+        return DiagnosticBundleContents(
             summaryJson = buildSummary(appContext, settings),
             eventsJsonl = DiagnosticLogStore.readEventsJsonl(),
             diagnosticsSnapshotJson = snapshot.toString(),
             crashesText = formatCrashTraces(CrashHandler.getRecentCrashTraces(appContext)),
         )
+    }
 
-        val directory = File(appContext.cacheDir, "diagnostics").apply { mkdirs() }
-        val file = File(directory, "rikkahub-diagnostics-${timestampForFile(System.currentTimeMillis())}.zip")
-        file.outputStream().buffered().use { output -> writeZip(output, contents) }
+    suspend fun export(context: Context): File = export(context, DiagnosticExportFormat.ZIP_ARCHIVE)
+
+    suspend fun export(context: Context, format: DiagnosticExportFormat): File = withContext(Dispatchers.IO) {
+        val contents = collectContents(context)
+        val now = System.currentTimeMillis()
+        val directory = File(context.applicationContext.cacheDir, "diagnostics").apply { mkdirs() }
+        val file = File(directory, "rikkahub-diagnostics-${timestampForFile(now)}.${format.extension}")
+        when (format) {
+            DiagnosticExportFormat.TEXT_REPORT -> file.writeText(formatTextReport(contents, now), Charsets.UTF_8)
+            DiagnosticExportFormat.ZIP_ARCHIVE -> file.outputStream().buffered().use { writeZip(it, contents) }
+        }
         DiagnosticLogStore.record(
             DiagnosticEventKind.DIAGNOSTIC_BUNDLE,
             mapOf(
@@ -70,20 +87,22 @@ object DiagnosticBundleExporter {
         file
     }
 
-    suspend fun exportAndShare(context: Context): File {
-        val file = export(context)
-        share(context, file)
+    suspend fun exportAndShare(context: Context): File = exportAndShare(context, DiagnosticExportFormat.ZIP_ARCHIVE)
+
+    suspend fun exportAndShare(context: Context, format: DiagnosticExportFormat): File {
+        val file = export(context, format)
+        share(context, file, format.mimeType)
         return file
     }
 
-    fun share(context: Context, file: File) {
+    fun share(context: Context, file: File, mimeType: String = "application/zip") {
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
             file,
         )
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/zip"
+            type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -91,6 +110,115 @@ object DiagnosticBundleExporter {
             Intent.createChooser(sendIntent, context.getString(R.string.diagnostic_bundle_export_title))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
+    }
+
+    private const val MAX_RECENT_EVENTS = 800
+    private const val MAX_RECENT_BYTES = 180 * 1024
+    private val failedStates = setOf("failed", "failure", "error", "timed_out", "empty_output", "aborted_repetition")
+
+    private fun JsonObject.value(key: String) = (this[key] as? JsonPrimitive)?.content
+
+    private val speechFailures = setOf(
+        "provider_error", "invalid_response", "transport_error", "empty_audio", "invalid_hex", "invalid_status",
+    )
+
+    private fun isError(event: String?, fields: JsonObject): Boolean =
+        event == "crash" || event == "provider_failure" ||
+            (event == "minimax_speech" && fields.value("speech_outcome") in speechFailures) ||
+            ("status_code" in fields && fields.value("status_code")?.toIntOrNull() !in 200..299) ||
+            "exception_types" in fields || "failure_stage" in fields || "voice_error" in fields ||
+            fields.value("result") in failedStates || fields.value("state") in failedStates
+
+    private data class ReportEvent(val line: String, val error: Boolean)
+
+    private class ConnectedRun(val first: JsonObject, val fields: JsonObject, var lastTime: Long) {
+        var count = 1
+
+        fun foldedLine() = buildJsonObject {
+            first.forEach { (key, value) -> put(key, value) }
+            put("folded_count", count)
+            put("first_timestamp_ms", first.getValue("timestamp_ms"))
+            put("last_timestamp_ms", lastTime)
+        }.toString()
+    }
+
+    private fun foldEvents(jsonl: String, events: MutableList<ReportEvent>): Int {
+        var rawCount = 0
+        var run: ConnectedRun? = null
+        fun finishRun() {
+            val completed = run ?: return
+            if (completed.count > 1) events[events.lastIndex] = ReportEvent(completed.foldedLine(), false)
+            run = null
+        }
+
+        for (line in jsonl.lineSequence().filter { it.isNotBlank() }) {
+            rawCount++
+            val record = Json.parseToJsonElement(line) as JsonObject
+            val fields = record["fields"] as? JsonObject ?: JsonObject(emptyMap())
+            val kind = record.value("event")
+            val error = isError(kind, fields)
+            val time = (record["timestamp_ms"] as? JsonPrimitive)?.longOrNull
+            val previous = run
+            if (!error && kind == "sentinel_accessibility" && fields.value("state") == "connected" && time != null) {
+                if (previous != null && previous.fields == fields) {
+                    previous.count++
+                    previous.lastTime = time
+                    continue
+                }
+                finishRun()
+                run = ConnectedRun(record, fields, time)
+            } else {
+                finishRun()
+            }
+            events.add(ReportEvent(line, error))
+        }
+        finishRun()
+        return rawCount
+    }
+
+    internal fun formatTextReport(contents: DiagnosticBundleContents, exportedAtMillis: Long): String {
+        val events = mutableListOf<ReportEvent>()
+        val rawCount = foldEvents(contents.eventsJsonl, events)
+        var start = events.size
+        var bytes = 0
+        while (start > 0 && events.size - start < MAX_RECENT_EVENTS) {
+            val size = events[start - 1].line.toByteArray(Charsets.UTF_8).size + 1
+            if (bytes > 0 && bytes + size > MAX_RECENT_BYTES) break
+            bytes += size
+            start--
+        }
+        val olderErrors = events.subList(0, start).filter { it.error }
+        val omitted = start - olderErrors.size
+        val exported = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Shanghai")
+        }.format(Date(exportedAtMillis))
+        return buildString {
+            appendLine("RikkaHub diagnostics — $exported (Asia/Shanghai)")
+            appendLine("Raw events: $rawCount")
+            appendLine("Folded noise: ${rawCount - events.size}")
+            appendLine("Recent events: ${events.size - start}")
+            appendLine("Older errors: ${olderErrors.size}")
+            appendLine()
+            appendLine("=== 1. SUMMARY (summary.json) ===")
+            appendLine(contents.summaryJson)
+            appendLine("=== 2. DIAGNOSTICS SNAPSHOT (diagnostics_snapshot.json) ===")
+            appendLine(contents.diagnosticsSnapshotJson)
+            appendLine("=== 3. RECENT CRASHES (crashes.txt) ===")
+            appendLine(contents.crashesText.ifEmpty { "(none)" })
+            if (olderErrors.isNotEmpty()) {
+                appendLine("=== 4. OLDER ERRORS ===")
+                // Keep overflow in separate groups so an error burst cannot hide its first cause.
+                olderErrors.chunked(100).forEachIndexed { index, group ->
+                    if (index > 0) appendLine()
+                    group.forEach { appendLine(it.line) }
+                }
+            }
+            appendLine("=== 5. RECENT EVENTS (events.jsonl) ===")
+            if (omitted > 0) {
+                appendLine("Omitted $omitted older routine events; export full .zip archive for complete multi-day history.")
+            }
+            for (index in start until events.size) appendLine(events[index].line)
+        }
     }
 
     internal fun writeZip(output: OutputStream, contents: DiagnosticBundleContents) {

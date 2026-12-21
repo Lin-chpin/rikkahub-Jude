@@ -71,6 +71,7 @@ class OpenAITTSProvider : TTSProvider<TTSProviderSetting.OpenAI> {
                 Log.e(TAG, "TTS HTTP failure: ${failure.message}")
                 throw failure
             }
+            response.checkSpeechResponse(TTSProviderKind.OPENAI_COMPATIBLE)
             response.body.bytes()
         }
 

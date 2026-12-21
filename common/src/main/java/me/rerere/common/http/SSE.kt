@@ -5,8 +5,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -54,30 +52,14 @@ sealed class SseEvent {
 
 internal data class SseHttpErrorDetails(val code: String? = null, val type: String? = null)
 
-private val safeProviderErrorValues = setOf(
-    "payment_issue", "payment_required", "insufficient_quota", "billing_hard_limit_reached",
-    "quota_exceeded", "rate_limit_exceeded", "rate_limited", "invalid_api_key",
-    "authentication_error", "auth_error", "unauthorized", "permission_denied", "forbidden",
-    "model_not_found", "model_unavailable", "voice_not_found", "invalid_request_error",
-    "invalid_request", "invalid_parameter", "bad_request", "payload_too_large",
-)
-
 internal fun parseSseHttpErrorDetails(body: String?): SseHttpErrorDetails {
     val root = runCatching { Json.parseToJsonElement(body.orEmpty()).jsonObject }.getOrNull()
         ?: return SseHttpErrorDetails()
-    val nested = sequenceOf(root["error"], root["detail"])
-        .mapNotNull { runCatching { it?.jsonObject }.getOrNull() }
-        .firstOrNull()
-    fun readString(value: JsonObject?, key: String): String? =
-        (value?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-    fun firstSafe(value: JsonObject?, vararg keys: String): String? = keys
-        .firstNotNullOfOrNull { key ->
-            readString(value, key)?.trim()?.lowercase()
-                ?.takeIf(safeProviderErrorValues::contains)
-        }
+    val nested = sequenceOf("error", "detail", "base_resp").mapNotNull { root[it] as? JsonObject }.firstOrNull()
     return SseHttpErrorDetails(
-        code = firstSafe(nested, "code", "status", "error_code") ?: firstSafe(root, "code", "error_code"),
-        type = firstSafe(nested, "type", "error_type") ?: firstSafe(root, "type", "error_type"),
+        code = nested?.errorCode("code", "error_code", "status_code", "status")
+            ?: root.errorCode("code", "error_code", "status_code", "status", "error"),
+        type = nested?.errorCode("status", "type", "error_type") ?: root.errorCode("status", "type", "error_type"),
     )
 }
 
@@ -115,10 +97,12 @@ fun OkHttpClient.sseFlow(request: Request): Flow<SseEvent> {
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 val isHttpFailure = response != null && !response.isSuccessful
-                val responseBody = if (isHttpFailure) runCatching { response?.body?.string() }.getOrNull() else null
-                val details = parseSseHttpErrorDetails(responseBody)
                 val invalidContentType = response?.isSuccessful == true &&
                     t is IllegalStateException && t.message.orEmpty().startsWith("Invalid content-type:")
+                val responseBody = if (isHttpFailure || invalidContentType) {
+                    runCatching { response?.peekBody(65536)?.string() }.getOrNull()
+                } else null
+                val details = parseSseHttpErrorDetails(responseBody)
                 val safeFailure = when {
                     isHttpFailure -> IOException("SSE request failed: HTTP ${response?.code}", t)
                     invalidContentType -> IOException("SSE response content type was invalid", t)

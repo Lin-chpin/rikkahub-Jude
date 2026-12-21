@@ -53,7 +53,8 @@ import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
-import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.reportedProviderError
+import me.rerere.ai.util.streamProviderError
 import me.rerere.ai.util.toHttpException
 import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.recordProviderFailure
@@ -118,6 +119,7 @@ class ChatCompletionsAPI(
 
             val bodyStr = response.body?.string() ?: ""
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+            bodyJson.reportedProviderError()?.let { throw it }
 
             // 从 JsonObject 中提取必要的信息
             val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -228,9 +230,9 @@ class ChatCompletionsAPI(
                     return
                 }
                 events.forEach { event ->
-                    if (event["error"] != null) {
+                    event.reportedProviderError()?.let { failure ->
                         completedNormally.set(true)
-                        close(event["error"]!!.parseErrorDetail())
+                        close(failure)
                         return
                     }
                     val messageChunk = try {
@@ -309,7 +311,7 @@ class ChatCompletionsAPI(
                     close(failure)
                     return
                 }
-                val failure = response?.takeIf { !it.isSuccessful }?.toHttpException(t)
+                val failure = response?.streamProviderError(t)
                     ?: t
                     ?: IllegalStateException("Chat Completions stream failed without an explicit cause")
                 response?.close()

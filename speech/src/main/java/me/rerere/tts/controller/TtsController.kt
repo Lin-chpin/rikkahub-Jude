@@ -29,7 +29,6 @@ import me.rerere.tts.model.AudioFormat
 import me.rerere.tts.model.TTSRequest
 import me.rerere.tts.model.TTSResponse
 import me.rerere.tts.provider.TTSManager
-import me.rerere.tts.provider.TTSProviderErrorCode
 import me.rerere.tts.provider.TTSProviderException
 import me.rerere.tts.provider.TTSResponseParsingException
 import me.rerere.tts.provider.TTSProviderSetting
@@ -48,35 +47,12 @@ private const val TAG = "TtsController"
 
 internal fun safeTtsErrorMessage(error: Throwable): String {
     val causes = generateSequence(error as Throwable?) { it.cause }.take(8).toList()
+    causes.filterIsInstance<TTSProviderException>().firstNotNullOfOrNull { it.userMessage() }?.let { return it }
     if (causes.any { it is TTSResponseParsingException }) {
         return "语音服务响应解析失败，请稍后重试。"
     }
     val providerFailure = causes.filterIsInstance<TTSProviderException>().firstOrNull()
     if (providerFailure != null) {
-        when (providerFailure.providerCode ?: providerFailure.providerType) {
-            TTSProviderErrorCode.PAYMENT_ISSUE,
-            TTSProviderErrorCode.PAYMENT_REQUIRED,
-            TTSProviderErrorCode.INSUFFICIENT_QUOTA,
-            TTSProviderErrorCode.BILLING_HARD_LIMIT_REACHED,
-            TTSProviderErrorCode.QUOTA_EXCEEDED -> return "语音服务要求检查账户付款状态或可用额度。"
-            TTSProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            TTSProviderErrorCode.RATE_LIMITED -> return "语音服务限制了请求频率，请稍后重试。"
-            TTSProviderErrorCode.INVALID_API_KEY,
-            TTSProviderErrorCode.AUTHENTICATION_ERROR,
-            TTSProviderErrorCode.AUTH_ERROR,
-            TTSProviderErrorCode.UNAUTHORIZED -> return "语音服务鉴权失败，请检查 API Key 或账号登录状态。"
-            TTSProviderErrorCode.PERMISSION_DENIED,
-            TTSProviderErrorCode.FORBIDDEN -> return "语音服务拒绝访问，请检查账号权限。"
-            TTSProviderErrorCode.MODEL_NOT_FOUND,
-            TTSProviderErrorCode.MODEL_UNAVAILABLE -> return "语音服务未找到所选模型，请检查模型配置。"
-            TTSProviderErrorCode.VOICE_NOT_FOUND -> return "语音服务未找到所选音色，请检查 Voice ID。"
-            TTSProviderErrorCode.PAYLOAD_TOO_LARGE -> return "语音请求内容过大，请缩短文本后重试。"
-            TTSProviderErrorCode.INVALID_REQUEST_ERROR,
-            TTSProviderErrorCode.INVALID_REQUEST,
-            TTSProviderErrorCode.INVALID_PARAMETER,
-            TTSProviderErrorCode.BAD_REQUEST -> return "语音服务拒绝了请求，请检查请求参数。"
-            null -> Unit
-        }
         when (providerFailure.statusCode) {
             400 -> return "语音服务拒绝了请求，请检查请求参数。"
             401 -> return "语音服务鉴权失败，请检查 API Key 或账号登录状态。"

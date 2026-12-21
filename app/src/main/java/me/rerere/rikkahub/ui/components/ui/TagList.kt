@@ -101,7 +101,10 @@ fun TagsInput(
         // 获取未选择的标签
         val unselectedTags = tags.filter { tag -> !value.contains(tag.id) }
 
-        AlertDialog(onDismissRequest = {
+        AlertDialog(
+            modifier = Modifier.inputDialogInsets(),
+            properties = InputDialogProperties,
+            onDismissRequest = {
             showAddDialog = false
             tagName = ""
             showError = false

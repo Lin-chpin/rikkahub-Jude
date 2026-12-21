@@ -35,6 +35,7 @@ enum class ChatVoiceReplyErrorCode {
     REQUEST_TOO_LARGE,
     SERVER_ERROR,
     TOOL_FAILURE,
+    PROVIDER_ERROR,
     UNKNOWN,
 }
 
@@ -65,6 +66,7 @@ fun ChatVoiceReplyError.userMessage(): String = message ?: when (code) {
     ChatVoiceReplyErrorCode.REQUEST_TOO_LARGE -> "语音请求内容过大，请缩短文本后重试。"
     ChatVoiceReplyErrorCode.SERVER_ERROR -> "语音服务返回服务端错误，请稍后重试。"
     ChatVoiceReplyErrorCode.TOOL_FAILURE -> "语音工具调用失败，已降级为普通文本。"
+    ChatVoiceReplyErrorCode.PROVIDER_ERROR -> "语音服务拒绝了本次请求。"
     ChatVoiceReplyErrorCode.UNKNOWN -> "语音生成未完成，具体原因无法确认。"
 }
 
@@ -148,13 +150,17 @@ internal fun classifyChatVoiceReplyError(error: Throwable): ChatVoiceReplyError 
     causes.filterIsInstance<ChatVoiceReplyGenerationException>().firstOrNull()?.let {
         return ChatVoiceReplyError(it.errorCode)
     }
+    val providerFailure = causes.filterIsInstance<TTSProviderException>().firstOrNull()
+    providerFailure?.userMessage()?.let { message ->
+        val category = (providerFailure.providerCode ?: providerFailure.providerType)
+            ?.let(::classifyChatVoiceReplyProviderCode)
+            ?: providerFailure.statusCode?.let { classifyChatVoiceReplyStatus(it).code }
+            ?: ChatVoiceReplyErrorCode.PROVIDER_ERROR
+        return ChatVoiceReplyError(category, message)
+    }
     if (causes.any { it is TTSResponseParsingException }) {
         return ChatVoiceReplyError(ChatVoiceReplyErrorCode.RESPONSE_PARSING)
     }
-    val providerFailure = causes.filterIsInstance<TTSProviderException>().firstOrNull()
-    (providerFailure?.providerCode ?: providerFailure?.providerType)
-        ?.let(::classifyChatVoiceReplyProviderCode)
-        ?.let { return ChatVoiceReplyError(it) }
     val statusCode = causes.filterIsInstance<HttpException>()
         .firstNotNullOfOrNull { it.statusCode }
         ?: providerFailure?.statusCode

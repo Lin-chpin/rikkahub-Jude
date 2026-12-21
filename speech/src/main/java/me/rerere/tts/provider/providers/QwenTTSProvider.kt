@@ -13,6 +13,7 @@ import me.rerere.tts.model.AudioChunk
 import me.rerere.tts.model.AudioFormat
 import me.rerere.tts.model.TTSRequest
 import me.rerere.tts.provider.TTSProvider
+import me.rerere.common.http.extractUpstreamCode
 import me.rerere.tts.provider.TTSProviderKind
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.tts.provider.TTSResponseParsingException
@@ -41,6 +42,9 @@ internal fun parseQwenSseAudioData(data: String): Pair<ByteArray, Boolean>? {
     } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
     } catch (error: Exception) {
+        extractUpstreamCode(data)?.takeUnless { it in setOf("0", "1", "2", "200") }?.let {
+            throw speechProviderFailure(TTSProviderKind.QWEN, it)
+        }
         throw TTSResponseParsingException(TTSProviderKind.QWEN, error)
     }
 }
@@ -85,9 +89,9 @@ class QwenTTSProvider : TTSProvider<TTSProviderSetting.Qwen> {
             throw failure
         }
 
-        val reader = response.body.byteStream().bufferedReader()
-
         try {
+            response.checkSpeechResponse(TTSProviderKind.QWEN)
+            val reader = response.body.byteStream().bufferedReader()
             var currentData = StringBuilder()
             var hasAudio = false
 
@@ -125,7 +129,7 @@ class QwenTTSProvider : TTSProvider<TTSProviderSetting.Qwen> {
             }
             if (!hasAudio) throw TTSResponseParsingException(TTSProviderKind.QWEN)
         } finally {
-            reader.close()
+            response.close()
         }
     }
 

@@ -12,6 +12,18 @@ import org.junit.Test
 
 class ElevenLabsRealtimeASRProtocolTest {
     @Test
+    fun directAndNestedRejectionsUseSafeCodes() {
+        val direct = requireNotNull(parseElevenLabsRealtimeEvent("""{"message_type":"quota_exceeded"}"""))
+        assertEquals("error", direct.messageType)
+        assertEquals("quota_exceeded", direct.errorType)
+        val nested = requireNotNull(
+            parseElevenLabsRealtimeEvent("""{"message_type":"error","error":{"code":"invalid_api_key","message":"secret"}}""")
+        )
+        assertEquals("invalid_api_key", nested.errorType)
+        assertTrue(!elevenLabsRealtimeASRErrorMessage(nested.errorType).contains("secret"))
+    }
+
+    @Test
     fun realtimeServerErrorsMapToActionableChineseMessagesWithoutServerText() {
         assertTrue(elevenLabsRealtimeASRErrorMessage("auth_error").contains("鉴权失败"))
         assertTrue(elevenLabsRealtimeASRErrorMessage("unaccepted_terms").contains("接受 Scribe 服务条款"))

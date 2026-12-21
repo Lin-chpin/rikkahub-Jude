@@ -60,8 +60,8 @@ internal fun parseOpenAIModels(body: String, authType: OpenAIAuthType = OpenAIAu
         }
         val topProvider = modelObj["top_provider"] as? JsonObject
         val contextLength = modelObj.positiveTokenLimit(
-            "context_length", "max_context_length", "input_token_limit", "max_input_tokens"
-        ) ?: topProvider?.positiveTokenLimit("context_length")
+            "context_length", "max_context_length", "context_window", "input_token_limit", "max_input_tokens"
+        ) ?: topProvider?.positiveTokenLimit("context_length", "context_window")
         val architecture = modelObj["architecture"] as? JsonObject
         val modalities = (modelObj["input_modalities"] ?: architecture?.get("input_modalities")) as? JsonArray
         val vision = (modelObj["supports_vision"] as? JsonPrimitive)?.booleanOrNull
