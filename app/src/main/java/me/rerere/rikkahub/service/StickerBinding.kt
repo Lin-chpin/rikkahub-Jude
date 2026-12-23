@@ -71,7 +71,8 @@ internal suspend fun ConversationSession.bindNewStickers(
     assistantId: Uuid,
     providers: ProviderManager,
     appScope: CoroutineScope,
-    cacheDir: File? = null,
+    filesDir: File? = null,
+    legacyCacheDir: File? = null,
 ) {
     val ids = generated.filter { message ->
         message.role == MessageRole.ASSISTANT && (message.id !in previous || message.id == tail?.id) &&
@@ -85,7 +86,7 @@ internal suspend fun ConversationSession.bindNewStickers(
     val unmatched = linkedSetOf<String>()
     val local = state.value.currentMessages.filter { it.id in ids }
         .associateWith { it.bindStickers(settings.stickers, used, tail, unmatched) }
-    val semantic = semanticStickerMatches(settings, providers, unmatched, appScope, cacheDir)
+    val semantic = semanticStickerMatches(settings, providers, unmatched, appScope, filesDir, legacyCacheDir)
     val changes = (if (semantic.isEmpty()) local else local.mapValues { (_, message) ->
         message.bindStickers(settings.stickers, used, tail, semantic = semantic)
     }).filter { (old, bound) -> old !== bound }

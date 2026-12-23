@@ -83,8 +83,8 @@ private val stickerVectors = object : LinkedHashMap<String, List<Float>>(128, .7
 }
 private val stickerDiskStores = ConcurrentHashMap<String, PerKeyFileCacheStore<String, List<Float>>>()
 
-internal fun stickerVectorStore(cacheDir: File): PerKeyFileCacheStore<String, List<Float>> {
-    val dir = cacheDir.resolve("sticker_embeddings_v1")
+internal fun stickerVectorStore(baseDir: File): PerKeyFileCacheStore<String, List<Float>> {
+    val dir = baseDir.resolve("sticker_embeddings_v1")
     return stickerDiskStores.computeIfAbsent(dir.absolutePath) {
         PerKeyFileCacheStore(
             dir = dir,
@@ -99,14 +99,16 @@ internal suspend fun semanticStickerMatches(
     providers: ProviderManager,
     unmatched: Set<String>,
     appScope: CoroutineScope,
-    cacheDir: File? = null,
+    filesDir: File? = null,
+    legacyCacheDir: File? = null,
 ): Map<String, Set<String>> {
     if (unmatched.isEmpty()) return emptyMap()
     return try {
         val target = resolveMcpToolSemanticTarget(settings) ?: return emptyMap()
         val provider = providers.getProviderByType(target.providerSetting)
-        val diskStore = cacheDir?.let(::stickerVectorStore)
-        rankStickerDescriptions(unmatched, settings.stickers, target.cacheRouteKey(), diskStore = diskStore) {
+        val diskStore = filesDir?.let(::stickerVectorStore)
+        val legacyStore = legacyCacheDir?.let(::stickerVectorStore)
+        rankStickerDescriptions(unmatched, settings.stickers, target.cacheRouteKey(), diskStore = diskStore, legacyDiskStore = legacyStore) {
             // 响应体读取可能阻塞，外层只在剩余时限内等待，不让网络任务拖住聊天收尾。
             val request = appScope.async(Dispatchers.IO) {
                 runCatching { McpToolSemanticSearch.embed(provider, target, it) }
@@ -129,6 +131,7 @@ internal suspend fun rankStickerDescriptions(
     library: List<Sticker>,
     route: String,
     diskStore: PerKeyFileCacheStore<String, List<Float>>? = null,
+    legacyDiskStore: PerKeyFileCacheStore<String, List<Float>>? = null,
     embed: suspend (List<String>) -> List<List<Float>>,
 ): Map<String, Set<String>> {
     // 仅传新标签和启用的描述，跳过含链接的文案。缓存只持有哈希及向量，不保存对话或地址。
@@ -141,7 +144,12 @@ internal suspend fun rankStickerDescriptions(
     val inputs = (labels + descriptions.keys).distinct().associateWith { (route + it).embeddingHash() }
     val missing = inputs.filter { (text, hash) ->
         val cached = synchronized(stickerVectors) { stickerVectors[hash] }
-            ?: diskStore?.loadEntry(hash)?.value?.takeIf { vectorNorm(it) != null }?.also { loaded ->
+            ?: (
+                diskStore?.loadEntry(hash)?.value?.takeIf { vectorNorm(it) != null }
+                    ?: legacyDiskStore?.loadEntry(hash)?.value?.takeIf { vectorNorm(it) != null }?.also {
+                        diskStore?.saveEntry(hash, CacheEntry(it))
+                    }
+                )?.also { loaded ->
                 synchronized(stickerVectors) { stickerVectors[hash] = loaded }
             }
         if (cached != null) vectors[text] = cached

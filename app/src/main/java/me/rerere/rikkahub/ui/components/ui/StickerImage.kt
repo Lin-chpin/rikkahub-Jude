@@ -35,19 +35,9 @@ import okhttp3.Response
 import org.koin.compose.koinInject
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
 private const val TAG = "StickerImage"
-private val downloads = StickerDownloads()
-
-private fun stickerCacheFile(context: Context, url: String): File {
-    val dir = File(context.filesDir, "sticker_cache_v1")
-    val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
-    val key = digest.joinToString("") { "%02x".format(it) }
-    return File(dir, "$key.bin")
-}
 
 internal suspend fun downloadSticker(url: String, target: File, client: OkHttpClient) {
     val dir = target.parentFile ?: throw IOException("Missing sticker cache dir")
@@ -78,9 +68,13 @@ internal suspend fun downloadSticker(url: String, target: File, client: OkHttpCl
 }
 
 private fun saveStickerResponse(response: Response, dir: File, target: File, ensureActive: () -> Unit) {
-    if (response.code != 200) throw IOException("Sticker HTTP ${response.code}")
+    if (response.code != 200) {
+        val message = "Sticker HTTP ${response.code}"
+        if (response.code !in 500..599) throw PermanentStickerDownloadException(message)
+        throw IOException(message)
+    }
     val body = response.body
-    if (body.contentType()?.type == "text") throw IOException("Unexpected sticker response")
+    if (body.contentType()?.type == "text") throw PermanentStickerDownloadException("Unexpected sticker response")
     val expectedLength = body.contentLength()
     val temp = File.createTempFile("sticker_", ".tmp", dir)
     try {
@@ -118,36 +112,21 @@ private sealed interface StickerSource {
 private fun rememberStickerSource(url: String, retry: Int): StickerSource {
     val context = LocalContext.current.applicationContext
     val base = koinInject<OkHttpClient>()
-    val client = remember(base) {
-        base.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(45, TimeUnit.SECONDS)
-            .build()
+    val client = remember(base) { stickerHttpClient(base) }
+    val disk = remember(context) { StickerDiskCache(context.filesDir, context.cacheDir) }
+    var state by remember(url, retry, disk) {
+        val ready = if (retry == 0) disk.find(url) else null
+        mutableStateOf<StickerSource>(ready?.let { StickerSource.Ready(it) } ?: StickerSource.Loading)
     }
-    var state by remember(url, retry) { mutableStateOf<StickerSource>(StickerSource.Loading) }
-    LaunchedEffect(url, retry) {
+    if (state == StickerSource.Loading) LaunchedEffect(url, retry, disk, client) {
         try {
-            val file = withContext(Dispatchers.IO) {
-                val target = stickerCacheFile(context, url)
-                if (retry > 0 && target.exists()) {
-                    target.delete()
-                }
-                if (!target.isFile || target.length() == 0L) {
-                    downloads.fetch(url, { target.isFile && target.length() > 0L }) {
-                        downloadSticker(url, target, client)
-                    }
-                }
-                if (!target.isFile || target.length() == 0L) {
-                    throw IOException("Sticker cache missing after download")
-                }
-                target
-            }
-            state = StickerSource.Ready(file)
+            state = StickerSource.Ready(withContext(Dispatchers.IO) {
+                loadSticker(disk, url, client, force = retry > 0)
+            })
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Log.w(TAG, "Failed to load sticker: $url", error)
+            Log.w(TAG, "Failed to load sticker", error)
             state = StickerSource.Failed
         }
     }
@@ -184,7 +163,7 @@ internal fun StickerImage(
             LaunchedEffect(url, retry, invalid) {
                 callback(false)
                 if (invalid) withContext(Dispatchers.IO) {
-                    stickerCacheFile(context, url).delete()
+                    StickerDiskCache(context.filesDir, context.cacheDir).delete(url)
                 }
             }
             Box(modifier, contentAlignment = Alignment.Center) {

@@ -2,11 +2,10 @@
 <resources>
   <string name="about_page_github">GitHub</string>
   <string name="about_page_feedback">报错反馈</string>
-  <string name="about_page_feedback_description">App报错反馈请在作者小红书主页群反馈</string>
+  <string name="about_page_feedback_description">有问题请携带诊断包到仓库提交 Issue，其他途径不再解答。</string>
   <string name="about_page_system">系统</string>
   <string name="about_page_title">关于</string>
   <string name="about_page_version">版本</string>
-  <string name="about_page_website">作者小红书</string>
   <string name="add">添加</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">语音识别</string>

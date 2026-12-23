@@ -282,6 +282,13 @@ class ConversationRepository(
         }
     }
 
+    internal suspend fun deleteStickerCacheIfUnused(url: String, delete: () -> Unit) {
+        database.withTransaction {
+            // Keep cached images available to historical messages and saved copies of them.
+            if (!messageNodeDAO.hasAttachmentReference(JsonInstant.encodeToString(url), url)) delete()
+        }
+    }
+
     private suspend fun updateConversationInTransaction(
         conversation: Conversation,
         baseline: PersistedConversationNodes?,

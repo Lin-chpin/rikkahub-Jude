@@ -467,6 +467,14 @@ class SettingsStore(
         }
     }
 
+    internal suspend fun deleteStickerCacheIfUnlisted(url: String, delete: suspend () -> Unit) {
+        // Use the transaction's actual settings. A failed read must keep the cached file.
+        dataStore.edit { preferences ->
+            val settings = snapshotCache.read(preferences)
+            if (!settings.init && settings.stickers.none { it.url == url }) delete()
+        }
+    }
+
     internal suspend fun replaceImportedSettings(settings: Settings) {
         require(!settings.init) { "Cannot restore uninitialized settings" }
         persistImportedSettings(context, settings)

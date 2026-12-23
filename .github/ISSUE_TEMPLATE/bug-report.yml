@@ -1,0 +1,59 @@
+name: App 缺陷报告
+description: 提交经过初步排查的 RikkaHub 缺陷，并附上诊断包 ZIP。
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 提交前请这样排查
+        1. 本项目只维护最新版 App 的缺陷。请先更新到仓库最新发布的版本，再确认问题是否仍能复现。
+        2. 复现问题后，打开「设置 → 请求日志」，点「导出诊断包」，保存原始 ZIP。
+        3. 先把诊断包和复现步骤交给你信任的 AI，请它判断问题更可能出在 App、配置、网络还是模型服务，并列出判断依据。
+        4. 现有证据指向 App 缺陷时，再填写这个 Issue。属于配置、网络或模型服务的问题，请按初筛建议排查。公开提交前，请检查附件和补充材料，确认没有凭据、聊天正文或其他隐私信息。
+
+        **鸿蒙设备兼容性**：受厂商系统和权限限制影响，部分功能可能受限或不可用。反馈时请填写具体机型、鸿蒙系统版本和受影响的功能。
+
+        可以直接问 AI：根据诊断包和复现步骤，这个问题更可能属于哪一类？请引用相关诊断事件，说明依据和仍不确定的地方。
+  - type: input
+    id: app-version
+    attributes:
+      label: App 版本
+      description: 请填写「设置 → 关于本 App」里显示的版本号和构建号。
+    validations:
+      required: true
+  - type: input
+    id: device-model
+    attributes:
+      label: 设备品牌和具体机型
+      description: 请填写完整机型，有型号代码时一并填写，例如 vivo V2452A。
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: 系统名称和版本
+      description: 请填写完整的 Android 或鸿蒙系统版本，有系统构建号时一并填写。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤、实际结果与预期结果
+      description: 请写清操作步骤、实际结果、预期结果和复现频率。仅在特定模型、供应商或配置下出现时，请说明相关条件，勿填写凭据。
+    validations:
+      required: true
+  - type: textarea
+    id: triage
+    attributes:
+      label: 初步排查结果
+      description: 简述 AI 的判断、支持这是 App 缺陷的证据，以及你已尝试的排查步骤。请勿粘贴完整 AI 对话。
+    validations:
+      required: true
+  - type: upload
+    id: diagnostic-zip
+    attributes:
+      label: 诊断包 ZIP
+      description: 请上传 App 导出的原始 ZIP。上传前请确认内容可公开。
+    validations:
+      required: true
+      accept: ".zip"

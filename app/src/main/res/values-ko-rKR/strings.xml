@@ -2,11 +2,10 @@
 <resources>
   <string name="about_page_github">GitHub</string>
   <string name="about_page_feedback">오류 신고</string>
-  <string name="about_page_feedback_description">앱 오류는 작성자의 샤오홍슈 프로필 페이지에 있는 그룹에서 제보해 주세요.</string>
+  <string name="about_page_feedback_description">문제가 발생하면 진단 패키지를 첨부해 저장소에 이슈를 등록해 주세요. 문의는 저장소 이슈로만 받습니다.</string>
   <string name="about_page_system">시스템</string>
   <string name="about_page_title">정보</string>
   <string name="about_page_version">버전</string>
-  <string name="about_page_website">작성자의 샤오홍슈</string>
   <string name="add">추가</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">음성 인식</string>

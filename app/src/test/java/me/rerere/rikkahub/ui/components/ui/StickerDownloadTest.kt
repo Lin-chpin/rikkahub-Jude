@@ -119,4 +119,39 @@ class StickerDownloadTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun permanentHttpFailureDoesNotRetry() = runBlocking {
+        var calls = 0
+        val result = runCatching {
+            StickerDownloads().fetch("https://images.test/forbidden", { false }) {
+                calls++
+                throw PermanentStickerDownloadException("Sticker HTTP 403")
+            }
+        }
+        assertTrue(result.exceptionOrNull() is PermanentStickerDownloadException)
+        assertEquals(1, calls)
+    }
+
+    @Test fun firstLookupMigratesLegacyFileAndRemovalClearsBothLocations() {
+        val root = Files.createTempDirectory("sticker-cache").toFile()
+        try {
+            val files = root.resolve("files")
+            val cache = root.resolve("cache")
+            val disk = StickerDiskCache(files, cache)
+            val url = "https://images.test/old"
+            val target = disk.target(url)
+            val legacy = cache.resolve("sticker_cache_v1").resolve(target.name)
+            legacy.parentFile!!.mkdirs()
+            legacy.writeText("image")
+            assertEquals(target, disk.find(url))
+            assertEquals("image", target.readText())
+            assertFalse(legacy.exists())
+            legacy.writeText("stale")
+            disk.delete(url)
+            assertFalse(target.exists())
+            assertFalse(legacy.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

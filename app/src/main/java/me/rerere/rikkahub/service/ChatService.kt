@@ -1459,7 +1459,7 @@ class ChatService(
                 if (assistant.enableStickers) {
                     session.bindNewStickers(
                         generationJob, settingsStore, generationBaseMessageIds, generationMessages.lastOrNull(),
-                        latestPrimaryMessages.orEmpty(), assistant.id, providerManager, appScope, context.cacheDir,
+                        latestPrimaryMessages.orEmpty(), assistant.id, providerManager, appScope, context.filesDir, context.cacheDir,
                     )
                 }
             }

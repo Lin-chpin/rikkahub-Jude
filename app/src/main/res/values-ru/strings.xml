@@ -2,11 +2,10 @@
 <resources>
   <string name="about_page_github">GitHub</string>
   <string name="about_page_feedback">Сообщить об ошибке</string>
-  <string name="about_page_feedback_description">Сообщайте об ошибках приложения в группе на странице профиля автора в Xiaohongshu.</string>
+  <string name="about_page_feedback_description">Если возникла проблема, создайте issue в репозитории и приложите диагностический пакет. Обращения по другим каналам больше не рассматриваются.</string>
   <string name="about_page_system">Система</string>
   <string name="about_page_title">О приложении</string>
   <string name="about_page_version">Версия</string>
-  <string name="about_page_website">Xiaohongshu автора</string>
   <string name="add">Добавить</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">Распознавание речи</string>

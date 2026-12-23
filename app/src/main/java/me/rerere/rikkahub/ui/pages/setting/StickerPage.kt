@@ -21,14 +21,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import me.rerere.rikkahub.AppScope
+import okhttp3.OkHttpClient
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.readStickerFile
 import me.rerere.rikkahub.data.files.validStickerUrl
 import me.rerere.rikkahub.data.model.Sticker
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.repository.ConversationRepository
 import kotlin.uuid.Uuid
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.components.ui.StickerDiskCache
+import me.rerere.rikkahub.ui.components.ui.loadSticker
+import me.rerere.rikkahub.ui.components.ui.awaitStickerDownload
+import me.rerere.rikkahub.ui.components.ui.stickerHttpClient
 import me.rerere.rikkahub.ui.components.ui.StickerImage
 import me.rerere.rikkahub.ui.components.ui.StickerPreview
 import org.koin.androidx.compose.koinViewModel
@@ -83,6 +91,11 @@ internal fun StickerPage(vm: SettingVM = koinViewModel(), store: SettingsStore =
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appScope = koinInject<AppScope>()
+    val conversations = koinInject<ConversationRepository>()
+    val baseClient = koinInject<OkHttpClient>()
+    val client = remember(baseClient) { stickerHttpClient(baseClient) }
+    val disk = remember(context) { StickerDiskCache(context.filesDir, context.cacheDir) }
     var busy by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Sticker?>(null) }
     var adding by remember { mutableStateOf(false) }
@@ -117,10 +130,56 @@ internal fun StickerPage(vm: SettingVM = koinViewModel(), store: SettingsStore =
             }
         }
     }
+    suspend fun cleanupSticker(url: String) {
+        try {
+            awaitStickerDownload(url)
+            store.deleteStickerCacheIfUnlisted(url) {
+                conversations.deleteStickerCacheIfUnused(url) { disk.delete(url) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the cache when references cannot be verified.
+        }
+    }
+
+    suspend fun updateStickers(transform: (List<Sticker>) -> List<Sticker>) {
+        var discarded = emptySet<String>()
+        store.update { latest ->
+            val updated = transform(latest.stickers)
+            discarded = latest.stickers.map(Sticker::url).toSet() - updated.map(Sticker::url).toSet()
+            latest.copy(stickers = updated)
+        }
+        if (discarded.isNotEmpty()) appScope.launch(Dispatchers.IO) {
+            discarded.forEach { url ->
+                launch { cleanupSticker(url) }
+            }
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) execute {
             val batch = withContext(Dispatchers.IO) { readStickerFile(context, uri) }
-            val count = store.insertStickers(batch)
+            val added = store.insertStickers(batch)
+            val count = added.size
+            if (added.isNotEmpty()) appScope.launch(Dispatchers.IO) {
+                supervisorScope {
+                    added.forEach { sticker ->
+                        launch {
+                            try {
+                                if (store.settingsFlowRaw.first().stickers.any { it.url == sticker.url }) {
+                                    loadSticker(disk, sticker.url, client)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // A failed prefetch can be retried when the sticker is opened.
+                            }
+                            cleanupSticker(sticker.url)
+                        }
+                    }
+                }
+            }
             val report = context.getString(R.string.stickers_report, count, batch.items.size - count, batch.invalid)
             Toast.makeText(context, report, Toast.LENGTH_LONG).show()
         }
@@ -128,7 +187,7 @@ internal fun StickerPage(vm: SettingVM = koinViewModel(), store: SettingsStore =
 
     fun applyBatch(action: StickerBatchAction, ids: Set<String>) {
         execute {
-            store.update { latest -> latest.copy(stickers = latest.stickers.applyStickerBatch(ids, action)) }
+            updateStickers { it.applyStickerBatch(ids, action) }
             finishSelection()
         }
     }
@@ -248,10 +307,10 @@ internal fun StickerPage(vm: SettingVM = koinViewModel(), store: SettingsStore =
         StickerEditor(item, adding, busy, onClose = { selected = null }, onDelete = { deleting = true }) { updated ->
             execute {
                 var saved = false
-                store.update { latest ->
-                    val list = latest.stickers.saveSticker(updated, adding)
+                updateStickers { latest ->
+                    val list = latest.saveSticker(updated, adding)
                     saved = list != null
-                    latest.copy(stickers = list ?: latest.stickers)
+                    list ?: latest
                 }
                 if (saved) selected = null
                 else Toast.makeText(context, R.string.stickers_conflict, Toast.LENGTH_LONG).show()
@@ -265,7 +324,7 @@ internal fun StickerPage(vm: SettingVM = koinViewModel(), store: SettingsStore =
                 TextButton(onClick = {
                     deleting = false
                     execute {
-                        store.update { latest -> latest.copy(stickers = latest.stickers.filterNot { it.id == item.id }) }
+                        updateStickers { current -> current.filterNot { it.id == item.id } }
                         selected = null
                     }
                 }) { Text(stringResource(R.string.delete)) }

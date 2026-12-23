@@ -2,11 +2,10 @@
 <resources>
   <string name="about_page_github">GitHub</string>
   <string name="about_page_feedback">錯誤回報</string>
-  <string name="about_page_feedback_description">App 錯誤回報請在作者小紅書主頁群組回報</string>
+  <string name="about_page_feedback_description">如有問題，請附上診斷包並到儲存庫提交 Issue，其他管道不再受理。</string>
   <string name="about_page_system">系統</string>
   <string name="about_page_title">關於</string>
   <string name="about_page_version">版本</string>
-  <string name="about_page_website">作者小紅書</string>
   <string name="notification_voice_call_channel">助理來電</string>
   <string name="heartbeat_voice_call_answer">接聽</string>
   <string name="heartbeat_voice_call_decline">掛斷</string>

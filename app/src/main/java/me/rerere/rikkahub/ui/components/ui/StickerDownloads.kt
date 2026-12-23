@@ -9,7 +9,7 @@ import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
 
-/** 只合并在途请求，已完成的数据由 Coil 管理。 */
+/** 只合并在途请求，磁盘命中由调用方检查。 */
 internal class StickerDownloads(private val perHostConcurrency: Int = 6) {
     private inner class Host {
         val permits = Semaphore(perHostConcurrency)
@@ -17,6 +17,18 @@ internal class StickerDownloads(private val perHostConcurrency: Int = 6) {
     }
 
     private val hosts = mutableMapOf<String, Host>()
+
+    suspend fun awaitCurrent(url: String) {
+        val host = url.toHttpUrl().host
+        val pending = synchronized(hosts) { hosts[host]?.active?.get(url) }
+        try {
+            pending?.await()
+        } catch (cancelled: CancellationException) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        } catch (_: Exception) {
+            // Failed downloads also release the URL for cleanup.
+        }
+    }
 
     suspend fun fetch(url: String, cached: () -> Boolean, transfer: suspend () -> Unit) {
         val name = url.toHttpUrl().host
@@ -40,7 +52,8 @@ internal class StickerDownloads(private val perHostConcurrency: Int = 6) {
             try {
                 try {
                     host.permits.withPermit { if (!cached()) transfer() }
-                } catch (_: IOException) {
+                } catch (error: IOException) {
+                    if (error is PermanentStickerDownloadException) throw error
                     delay(500)
                     host.permits.withPermit { if (!cached()) transfer() }
                 }

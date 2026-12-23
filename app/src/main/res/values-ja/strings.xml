@@ -2,11 +2,10 @@
 <resources>
   <string name="about_page_github">GitHub</string>
   <string name="about_page_feedback">不具合の報告</string>
-  <string name="about_page_feedback_description">アプリの不具合は作者の小紅書プロフィールにあるグループで報告してください。</string>
+  <string name="about_page_feedback_description">問題がある場合は、診断パックを添付してリポジトリに Issue を作成してください。お問い合わせは Issue でのみ受け付けます。</string>
   <string name="about_page_system">システム</string>
   <string name="about_page_title">アプリについて</string>
   <string name="about_page_version">バージョン</string>
-  <string name="about_page_website">作者の小紅書</string>
   <string name="add">追加</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">音声認識</string>

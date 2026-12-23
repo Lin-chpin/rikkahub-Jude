@@ -85,12 +85,14 @@ class StickerMatchingTest {
 
             // Seed a route that has never been ranked, so its vectors must be loaded from disk.
             val route2 = "disk-route-${item.id}-2"
-            store1.saveEntry((route2 + "破防").embeddingHash(), CacheEntry(listOf(1f, 0f)))
-            store1.saveEntry((route2 + "反了你").embeddingHash(), CacheEntry(listOf(0.30f, 0.9539392f)))
-            val persisted = rankStickerDescriptions(setOf("破防"), listOf(item), route2, diskStore = store1) {
+            val legacy = stickerVectorStore(tempDir.resolve("legacy"))
+            legacy.saveEntry((route2 + "破防").embeddingHash(), CacheEntry(listOf(1f, 0f)))
+            legacy.saveEntry((route2 + "反了你").embeddingHash(), CacheEntry(listOf(0.30f, 0.9539392f)))
+            val persisted = rankStickerDescriptions(setOf("破防"), listOf(item), route2, diskStore = store1, legacyDiskStore = legacy) {
                 error("Cached route unexpectedly requested embeddings")
             }
             assertTrue(persisted.isEmpty())
+            assertEquals(listOf(1f, 0f), store1.loadEntry((route2 + "破防").embeddingHash())?.value)
 
             // Verify entries actually landed on disk under sticker_embeddings_v1.
             val files = tempDir.resolve("sticker_embeddings_v1").listFiles { f -> f.name.endsWith(".json") }

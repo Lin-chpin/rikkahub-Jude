@@ -10,14 +10,13 @@ import me.rerere.rikkahub.data.model.Sticker
 internal fun List<Assistant>.toggleStickerAccess(id: Uuid): List<Assistant> =
     map { if (it.id == id) it.copy(enableStickers = !it.enableStickers) else it }
 
-internal suspend fun SettingsStore.insertStickers(batch: StickerBatch): Int {
-    var count = 0
+internal suspend fun SettingsStore.insertStickers(batch: StickerBatch): List<Sticker> {
+    var additions = emptyList<Sticker>()
     update { current ->
-        val additions = batch.newItems(current.stickers)
-        count = additions.size
+        additions = batch.newItems(current.stickers)
         current.copy(stickers = current.stickers + additions)
     }
-    return count
+    return additions
 }
 
 internal fun List<Sticker>.saveSticker(item: Sticker, adding: Boolean): List<Sticker>? {

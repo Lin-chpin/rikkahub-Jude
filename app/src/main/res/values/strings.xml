@@ -2,11 +2,10 @@
 <resources>
   <string name="about_page_github">GitHub</string>
   <string name="about_page_feedback">Report an issue</string>
-  <string name="about_page_feedback_description">For app error reports, visit the group on the author’s Xiaohongshu profile.</string>
+  <string name="about_page_feedback_description">If you encounter a problem, open an issue in the repository and attach a diagnostic bundle. Support is available only through repository issues.</string>
   <string name="about_page_system">System</string>
   <string name="about_page_title">About</string>
   <string name="about_page_version">Version</string>
-  <string name="about_page_website">Author’s Xiaohongshu</string>
   <string name="add">Add</string>
   <string name="app_name">RikkaHub</string>
   <string name="asr_button_content_description">Speech Recognition</string>
