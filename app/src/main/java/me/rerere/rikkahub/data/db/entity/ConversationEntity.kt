@@ -38,4 +38,10 @@ data class ConversationEntity(
     val autoCompressConfig: String = "",
     @ColumnInfo("compressed_summary_state")
     val compressedSummaryStateJson: String? = null,
+    @ColumnInfo("compression_time_mode", defaultValue = "'REAL_TIME'")
+    val compressionTimeMode: String = "REAL_TIME",
+    @ColumnInfo("compression_time_mode_confirmed", defaultValue = "1")
+    val compressionTimeModeConfirmed: Boolean = true,
+    @ColumnInfo("compression_undo_snapshot")
+    val compressionUndoSnapshot: String? = null,
 )

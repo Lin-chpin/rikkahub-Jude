@@ -26,7 +26,7 @@ class StructuredSummaryWorkflowTest {
 
     private fun workflow(generate: suspend (String) -> String?) = StructuredSummaryWorkflow(
         ConversationCompressionWorkflow { error("Unexpected legacy request") },
-        CompressionSpeakers("Alice", "Bob"), generate,
+        CompressionSpeakers("Alice", "Bob"), generate = generate,
     )
 
     private suspend fun StructuredSummaryWorkflow.compressNew(
@@ -249,7 +249,7 @@ class StructuredSummaryWorkflowTest {
             val targets = prompt.lineSequence().first { "Overlong entries to tighten:" in it }
             assertTrue("F1(10000 chars), E28(346 chars)" in targets)
             assertFalse("T1" in targets)
-            """{"updates":[{"id":"F1","content":"水彩"}]}"""
+            """{"updates":[{"id":"F1","content":"水彩"},{"id":"E28","content":"试画已完成"}]}"""
         }.auditVerbose()
         assertEquals(1, result.calls)
         assertEquals("not_needed", result.shortenOutcome)
@@ -621,5 +621,60 @@ class StructuredSummaryWorkflowTest {
         assertEquals(1, result.overlapHitsAfter)
         assertTrue(result.summary.contains("水彩"))
         assertTrue(result.summary.contains("抹茶"))
+    }
+
+    @Test fun missingHighActivityDateTriggersSingleTargetedBackfill() = runBlocking {
+        val day20 = (1..30).map { i ->
+            "<current_time>Sunday, 2026-12-20 12:${i.toString().padStart(2, '0')}:00</current_time>\n[User]: msg $i"
+        }
+        val day21 = (1..30).map { i ->
+            "<current_time>Monday, 2026-12-21 12:${i.toString().padStart(2, '0')}:00</current_time>\n[User]: msg $i"
+        }
+        val prompts = mutableListOf<String>()
+        val result = workflow { prompt ->
+            prompts += prompt
+            when (prompts.size) {
+                1 -> """{"adds":[{"section":"RECENT_EVENTS","topic":"21日进展","content":"完成测试","eventDate":"2026-12-21"}]}"""
+                2 -> {
+                    assertTrue("<missing_dates>" in prompt && "2026-12-20" in prompt)
+                    assertFalse("Monday, 2026-12-21" in prompt.substringAfter("<missing_date_messages>"))
+                    """{"adds":[{"section":"RECENT_EVENTS","topic":"20日进展","content":"发布新版本","eventDate":"2026-12-20"}]}"""
+                }
+                else -> error("Unexpected extra call")
+            }
+        }.compress(
+            day20 + day21, null, null, "2026-12-20 to 2026-12-21", 2000, "", known,
+            today = LocalDate(2026, 12, 22),
+        )
+        assertTrue("<active_dates>" in prompts.first())
+        assertTrue("2026-12-20: 30 messages" in prompts.first())
+        assertEquals(2, result.calls)
+        assertTrue(result.refined)
+        val dates = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!).recentEvents.map { it.eventDate }.toSet()
+        assertEquals(setOf("2026-12-20", "2026-12-21"), dates)
+    }
+
+    @Test fun conciseEntriesAboveLegacyTotalBudgetDoNotTriggerShortening() = runBlocking {
+        val manyConcise = CompressedSummaryState(
+            compressionEpoch = 1,
+            recentEvents = (1..60).map { i ->
+                val content = CharArray(80) { j -> (0x4E00 + ((i * 83 + j) % 20000)).toChar() }.concatToString()
+                SummaryEntry("E$i", "T$i", content, 1, 1, "2026-12-21")
+            },
+        )
+        assertTrue(manyConcise.recentEvents.all { it.content.length <= OVERLONG_ENTRY_CHARS })
+        assertTrue(estimateCompressionTokens(manyConcise.renderForPrompt()) > STRUCTURED_SUMMARY_SOFT_MAX_TOKENS)
+        val prompts = mutableListOf<String>()
+        val result = workflow { prompt ->
+            prompts += prompt
+            """{"updates":[]}"""
+        }.compress(
+            listOf("新消息"), manyConcise.renderForPrompt(), Json.encodeToString(manyConcise),
+            "2026-12-21", 2000, "", known, today = LocalDate(2026, 12, 22),
+        )
+        assertEquals(0, result.overlapHitsAfter)
+        assertEquals(1, result.calls)
+        assertEquals("not_needed", result.shortenOutcome)
+        assertTrue(prompts.none { "Overlong entries to tighten:" in it })
     }
 }

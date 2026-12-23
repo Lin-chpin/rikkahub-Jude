@@ -62,8 +62,10 @@ data class Assistant(
     val allowConversationSystemPrompt: Boolean = false, // 允许对话单独重写 system prompt
     val allowConversationPromptInjection: Boolean = false, // 允许对话单独绑定提示词注入
     val autoCompressConfig: AutoCompressConfig? = null,
+    val defaultCompressionTimeMode: CompressionTimeMode? = null,
     // This preference filters only the chat rendering; stored message parts remain intact.
     val hideChatThinkingAndToolCards: Boolean = false,
+    val enableStickers: Boolean = false,
 )
 
 /** Normalized pan keeps the same crop choice usable across different background viewport sizes. */

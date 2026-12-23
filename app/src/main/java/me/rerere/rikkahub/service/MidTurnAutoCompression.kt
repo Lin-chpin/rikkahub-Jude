@@ -57,9 +57,11 @@ internal class MidTurnAutoCompression(
         val protectedCount = conversation.visibleMessageNodes.size - userIndex
         val config = if (assistant.allowConversationSystemPrompt) conversation.autoCompressConfig else assistant.autoCompressConfig
         val chatModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+        val fixedOverheadTokens = estimateStaticContextOverheadTokens(settings, assistant, conversation)
         val plan = midTurnCompressionPlan(
             conversation, config, resolveCompressionContextBudget(settings, chatModel),
             chatModelSafetyTriggerTokens(chatModel), chatModelContextWindowTokens(chatModel), executedTools,
+            fixedOverheadTokens = fixedOverheadTokens,
         ) ?: return null
         if (lastCompressedStep >= 0 && stepIndex - lastCompressedStep <= 1) {
             compressionUseless = true

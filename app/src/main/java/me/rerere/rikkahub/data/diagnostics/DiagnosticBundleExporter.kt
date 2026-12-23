@@ -314,6 +314,9 @@ object DiagnosticBundleExporter {
         traces.forEachIndexed { index, trace ->
             if (index > 0) appendLine()
             appendLine("Crash ${index + 1}")
+            if (!trace.startsWith("Time:")) {
+                appendLine("[Legacy crash record without version/timestamp]")
+            }
             appendLine(trace)
         }
     }

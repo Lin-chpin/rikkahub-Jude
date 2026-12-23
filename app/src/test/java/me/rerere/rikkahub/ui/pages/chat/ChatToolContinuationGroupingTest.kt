@@ -22,6 +22,23 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ChatToolContinuationGroupingTest {
+    @Test fun groupedStickerPositionsIncludeUnmatchedTagsButEditsKeepSourcePositions() {
+        val model = Uuid.random()
+        val label = "[表情:开心]"
+        fun binding(id: String) = me.rerere.ai.ui.UIMessageAnnotation.Sticker(id, "https://img.test/$id", label, id, 0)
+        val first = MessageNode.of(toolMessage(model, "a", "weather").copy(
+            parts = listOf(UIMessagePart.Text(label + "[表情:没有]"), tool("a", "weather", "ok")),
+            annotations = listOf(binding("first")),
+        ))
+        val last = MessageNode.of(UIMessage.assistant(label).copy(modelId = model, annotations = listOf(binding("last"))))
+        val nodes = listOf(first, last)
+        val display = nodes.groupAssistantToolContinuations().single().node
+        assertEquals(listOf(binding("first"), binding("last").copy(ordinal = 2)), display.currentMessage.annotations)
+        val edit = display.copy(messages = display.messages + display.currentMessage.copy(id = Uuid.random()), selectIndex = 1)
+        assertEquals(listOf(binding("last")), resolveGroupedNodeUpdate(nodes, edit).currentMessage.annotations)
+        assertEquals(listOf(binding("last")), last.currentMessage.annotations)
+    }
+
     @Test
     fun groupedQuotesKeepRealSourceIdsAndOnlyVisibleText() {
         val model = Uuid.random()

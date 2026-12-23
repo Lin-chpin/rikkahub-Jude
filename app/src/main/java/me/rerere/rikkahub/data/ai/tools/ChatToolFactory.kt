@@ -19,8 +19,6 @@ import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.EmergentMemoryTarget
-import me.rerere.rikkahub.data.model.emergentMemoryTarget
 import me.rerere.rikkahub.data.model.momentScopeId
 import me.rerere.rikkahub.data.model.momentPersonaName
 import me.rerere.rikkahub.data.model.personaScopeId
@@ -43,7 +41,6 @@ class ChatToolFactory(
         assistant: Assistant,
         model: Model,
         conversation: Conversation,
-        onBindConversationLorebook: (suspend (Uuid) -> Unit)? = null,
         voiceCallActive: Boolean = false,
         legacyToolNames: Set<String> = emptySet(),
     ): List<Tool> {
@@ -57,8 +54,6 @@ class ChatToolFactory(
             anonymousQuestionScopeId = conversation.personaScopeId(assistant).takeIf { assistant.anonymousQuestionBoxEnabled },
             includeBuildTools = true, buildToolAssistantId = assistant.id, enabledSkills = assistant.enabledSkills,
             ttsVoiceDirectorGuidance = tts.effectiveVoiceWorldbook(), voiceCallActive = voiceCallActive, legacyToolNames = legacyToolNames,
-            emergentMemoryTarget = conversation.emergentMemoryTarget(assistant),
-            onBindConversationLorebook = onBindConversationLorebook,
         )
     }
 
@@ -77,8 +72,6 @@ class ChatToolFactory(
         ttsVoiceDirectorGuidance: String? = null,
         voiceCallActive: Boolean = false,
         legacyToolNames: Set<String> = emptySet(),
-        emergentMemoryTarget: EmergentMemoryTarget? = null,
-        onBindConversationLorebook: (suspend (Uuid) -> Unit)? = null,
     ): List<Tool> {
         val imageGenerationTool = createImageGenerationTool(
             readSettings = { settingsStore.settingsFlowRaw.first() },
@@ -137,9 +130,7 @@ class ChatToolFactory(
             searchTools = searchTools,
             configuredLocalTools = configuredLocalTools,
             allowedLocalNames = allowedLocalNames,
-            skillTools = skillTools + if (assistant.enableEmergentMemory && emergentMemoryTarget != null) {
-                listOf(buildEmergentMemoryTool(settingsStore, emergentMemoryTarget, onBindConversationLorebook))
-            } else emptyList(),
+            skillTools = skillTools,
             mcpTools = mcpTools,
             voiceCallActive = voiceCallActive,
         )

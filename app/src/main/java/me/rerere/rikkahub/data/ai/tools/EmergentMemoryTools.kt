@@ -174,7 +174,7 @@ private fun JsonObject.keywords(): List<String>? {
     }.filter { it.isNotEmpty() }.distinct()
 }
 
-private fun newEmergentMemoryEntry(name: String, keywords: List<String>, content: String) = PromptInjection.RegexInjection(
+internal fun newEmergentMemoryEntry(name: String, keywords: List<String>, content: String) = PromptInjection.RegexInjection(
     name = name,
     content = content,
     enabled = true,

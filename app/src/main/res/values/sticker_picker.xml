@@ -1,0 +1,12 @@
+<resources>
+    <string name="sticker_picker_title">Stickers</string>
+    <string name="sticker_picker_open">Open stickers</string>
+    <string name="sticker_picker_empty">Add or import stickers in Settings → General → Stickers.</string>
+    <string name="sticker_picker_send">Add sticker to draft</string>
+    <string name="sticker_picker_preview">Preview sticker</string>
+    <string name="workspace_reasoning">Reasoning</string>
+    <string name="sticker_picker_search">Search descriptions or groups</string>
+    <string name="sticker_picker_all">All</string>
+    <string name="sticker_picker_ungrouped">Ungrouped</string>
+    <string name="sticker_picker_no_matches">No matching stickers</string>
+</resources>

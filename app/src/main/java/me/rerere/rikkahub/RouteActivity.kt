@@ -592,6 +592,9 @@ class RouteActivity : ComponentActivity() {
                             entry<Screen.SettingImageReference> {
                                 SettingImageReferencePage()
                             }
+                            entry<Screen.Stickers> {
+                                me.rerere.rikkahub.ui.pages.setting.StickerPage()
+                            }
 
                             entry<Screen.SettingModels> {
                                 SettingModelPage()
@@ -887,6 +890,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object SettingImageReference : Screen
+
+    @Serializable
+    data object Stickers : Screen
 
     @Serializable
     data object SettingModels : Screen

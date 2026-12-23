@@ -27,6 +27,53 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
+    @Test fun undoWaitingForPersistenceRejectsAReplyRegisteredBeforeTheMutation() = runBlocking {
+        val node = UIMessage.user("past").toMessageNode()
+        val original = conversation("undo").copy(messageNodes = listOf(node))
+        val compressed = requireNotNull(original.withCompressionResultIfBaseUnchanged(
+            expectedSummary = null, expectedCompressedNodeIds = emptySet(), newSummary = "summary",
+            nodeIdsToCompress = setOf(node.id), newAutoCompressConfig = null))
+        val session = session(compressed)
+        val holding = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val blocker = launch(start = CoroutineStart.UNDISPATCHED) {
+            session.withPersistence { holding.complete(Unit); release.await() }
+        }
+        holding.await()
+        val undo = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching {
+                session.withPersistence {
+                    session.updateState { session.undoCompressionState(it, "busy", "unavailable") }
+                }
+            }
+        }
+        val replyStarted = CompletableDeferred<Unit>()
+        val finishReply = CompletableDeferred<Unit>()
+        val reply = launch(start = CoroutineStart.LAZY) {
+            withContext(NonCancellable) { replyStarted.complete(Unit); finishReply.await() }
+        }
+        session.setJob(reply)
+        try {
+            replyStarted.await()
+            reply.cancel()
+            assertFalse(reply.isActive)
+            assertFalse(reply.isCompleted)
+            release.complete(Unit)
+            blocker.join()
+            val result = undo.await()
+            assertTrue(result.exceptionOrNull() is IllegalStateException)
+            assertEquals("busy", result.exceptionOrNull()?.message)
+            assertSame(compressed, session.state.value)
+            assertSame(compressed.compressionUndoSnapshot, session.state.value.compressionUndoSnapshot)
+        } finally {
+            release.complete(Unit)
+            finishReply.complete(Unit)
+            reply.cancel()
+            reply.join()
+            session.cleanup()
+        }
+    }
+
     @Test fun appendRequiresADurablePrefixAndFailedAppendRestoresOnlyItsOwnSnapshot() {
         val stored = conversation("stored").copy(messageNodes = listOf(UIMessage.user("old").toMessageNode()))
         val session = session(stored)

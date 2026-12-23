@@ -30,7 +30,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import me.rerere.rikkahub.ui.theme.liquidGlassChrome
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +62,7 @@ fun ReasoningButton(
     onUpdateReasoningLevel: (ReasoningLevel) -> Unit,
     supportedLevels: List<ReasoningLevel> = levels,
     compact: Boolean = false,
+    workspaceItem: Boolean = false,
 ) {
     val availableLevels = supportedLevels.ifEmpty { levels }
     val displayedLevel = reasoningLevel.takeIf { it in availableLevels }
@@ -77,6 +83,21 @@ fun ReasoningButton(
             onUpdateReasoningLevel = onUpdateReasoningLevel,
             supportedLevels = availableLevels,
         )
+    }
+
+    if (workspaceItem) {
+        val glass = LocalWorkspaceGlass.current
+        ListItem(
+            leadingContent = { ReasoningIcon(displayedLevel) },
+            headlineContent = { Text(stringResource(R.string.workspace_reasoning)) },
+            trailingContent = { Text(displayedLevel.label(), style = MaterialTheme.typography.labelSmall) },
+            colors = if (glass) ListItemDefaults.colors(containerColor = Color.Transparent)
+                else ListItemDefaults.colors(),
+            modifier = modifier.clip(MaterialTheme.shapes.large)
+                .then(if (glass) Modifier.liquidGlassChrome(MaterialTheme.shapes.large) else Modifier)
+                .clickable { showPicker = true },
+        )
+        return
     }
 
     ToggleSurface(

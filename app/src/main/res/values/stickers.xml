@@ -1,0 +1,26 @@
+<resources>
+    <string name="stickers_title">Stickers</string>
+    <string name="stickers_summary">%1$d stickers · Add or import</string>
+    <string name="stickers_failure">Operation failed. Check the file format or storage.</string>
+    <string name="stickers_report">Added %1$d / Skipped duplicates %2$d / Invalid rows %3$d</string>
+    <string name="stickers_chat">Use stickers in chat</string>
+    <string name="stickers_add">Add sticker</string>
+    <string name="stickers_import">Import</string>
+    <string name="stickers_hint">Import DOC, DOCX, TXT or JSON. Use one image URL and description per line in either order. Tap a sticker to edit, then tap the image for a full preview.</string>
+    <string name="stickers_conflict">Duplicate URL or sticker removed</string>
+    <string name="stickers_delete">Delete sticker?</string>
+    <string name="stickers_label">Scene or emotion</string>
+    <string name="stickers_group">Group (optional)</string>
+    <string name="stickers_enabled">Available to AI</string>
+    <string name="stickers_manage">Manage</string>
+    <string name="stickers_selected">%1$d selected</string>
+    <string name="stickers_select_all">Select all</string>
+    <string name="stickers_clear">Clear</string>
+    <string name="stickers_enable">Enable</string>
+    <string name="stickers_disable">Disable</string>
+    <string name="stickers_reload">Reload</string>
+    <string name="stickers_delete_many">Delete %1$d selected stickers?</string>
+    <string name="stickers_none">Disabled</string>
+    <string name="stickers_all_assistants">All assistants</string>
+    <string name="stickers_selected_assistants">Selected assistants (%1$d) — %2$s</string>
+</resources>

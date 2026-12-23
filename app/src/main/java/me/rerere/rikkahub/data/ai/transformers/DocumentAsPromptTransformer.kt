@@ -4,6 +4,7 @@ import androidx.core.net.toFile
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.document.DocxParser
@@ -11,6 +12,34 @@ import me.rerere.document.EpubParser
 import me.rerere.document.PdfParser
 import me.rerere.document.PptxParser
 import java.io.File
+import java.util.Locale
+
+internal const val MAX_INLINE_HISTORICAL_DOC_BYTES = 16 * 1024L
+internal const val HISTORICAL_DOC_FULL_USER_TURNS = 2
+
+internal fun shouldFoldHistoricalDocument(
+    messageIndex: Int,
+    messages: List<UIMessage>,
+    fileSizeBytes: Long,
+): Boolean {
+    if (fileSizeBytes <= MAX_INLINE_HISTORICAL_DOC_BYTES) return false
+    var newerUserTurns = 0
+    var hasAssistantReplyAfter = false
+    for (index in messageIndex + 1 until messages.size) {
+        when (messages[index].role) {
+            MessageRole.USER -> newerUserTurns++
+            MessageRole.ASSISTANT -> hasAssistantReplyAfter = true
+            else -> Unit
+        }
+    }
+    return hasAssistantReplyAfter && newerUserTurns >= HISTORICAL_DOC_FULL_USER_TURNS
+}
+
+internal fun formatDocumentSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
 
 object DocumentAsPromptTransformer : InputMessageTransformer {
     override suspend fun transform(
@@ -18,14 +47,18 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
         messages: List<UIMessage>,
     ): List<UIMessage> {
         return withContext(Dispatchers.IO) {
-            messages.map { message ->
+            messages.mapIndexed { index, message ->
                 message.copy(
                     parts = message.parts.toMutableList().apply {
                         val documents = filterIsInstance<UIMessagePart.Document>()
                         if (documents.isNotEmpty()) {
                             documents.forEach { document ->
-                                val content = readDocumentContent(document)
-                                val prompt = """
+                                val fileSize = documentFileSize(document)
+                                val prompt = if (fileSize != null && shouldFoldHistoricalDocument(index, messages, fileSize)) {
+                                    "[历史大文档已折叠：${document.fileName}（约 ${formatDocumentSize(fileSize)}）；前文已完成分析，如需重看请重新发送]"
+                                } else {
+                                    val content = readDocumentContent(document)
+                                    """
                   ## user sent a file: ${document.fileName}
                   <content>
                   ```
@@ -33,6 +66,7 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                   ```
                   </content>
                   """.trimMargin()
+                                }
                                 add(0, UIMessagePart.Text(prompt))
                             }
                         }
@@ -41,6 +75,12 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
             }
         }
     }
+
+    private fun documentFileSize(document: UIMessagePart.Document): Long? =
+        runCatching { document.url.toUri().toFile() }
+            .getOrNull()
+            ?.takeIf { it.exists() && it.isFile }
+            ?.length()
 
     private fun parsePdfAsText(file: File): String {
         return PdfParser.parserPdf(file)

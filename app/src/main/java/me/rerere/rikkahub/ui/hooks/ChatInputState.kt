@@ -11,6 +11,10 @@ import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import kotlin.uuid.Uuid
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.rikkahub.data.model.Sticker
 
 class ChatInputState {
     val textContent = TextFieldState()
@@ -22,6 +26,19 @@ class ChatInputState {
     private var editingParts: List<UIMessagePart>? = null
     private var editingAttachmentUrls: Set<String> = emptySet()
 
+    var pendingStickers by mutableStateOf(emptyList<Sticker>())
+        private set
+
+    fun addSticker(sticker: Sticker) {
+        pendingStickers = pendingStickers + sticker
+    }
+
+    fun removeSticker(index: Int) {
+        if (index in pendingStickers.indices) {
+            pendingStickers = pendingStickers.toMutableList().apply { removeAt(index) }
+        }
+    }
+
     fun beginFileImport() {
         pendingFileImports++
     }
@@ -31,6 +48,7 @@ class ChatInputState {
     }
 
     fun clearInput() {
+        pendingStickers = emptyList()
         quotedMessage = null
         textContent.setTextAndPlaceCursorAtEnd("")
         messageContent = emptyList()
@@ -55,7 +73,24 @@ class ChatInputState {
         textContent.setTextAndPlaceCursorAtEnd(textContent.text.toString() + content)
     }
 
+    fun edit(message: UIMessage) {
+        editingMessage = message.id
+        val bindings = message.annotations.filterIsInstance<UIMessageAnnotation.Sticker>().sortedBy { it.ordinal }
+        // 手动添加的表情各占末尾一个文本块，不能把用户手写的同名标签也移到附件栏。
+        if (message.role == MessageRole.USER && bindings.isNotEmpty() &&
+            message.parts.takeLast(bindings.size) == bindings.map { UIMessagePart.Text(it.label) }
+        ) {
+            setContents(message.parts.dropLast(bindings.size))
+            pendingStickers = bindings.map {
+                Sticker(id = it.stickerId, url = it.url, description = it.label.substringAfter(':').dropLast(1))
+            }
+        } else {
+            setContents(message.parts)
+        }
+    }
+
     fun setContents(contents: List<UIMessagePart>) {
+        pendingStickers = emptyList()
         quotedMessage = null
         val lastTextIndex = contents.indexOfLast { it is UIMessagePart.Text }
         val text = if (lastTextIndex >= 0) {
@@ -96,6 +131,7 @@ class ChatInputState {
                         }
                     }
                 }
+                if (editedTextIndex < 0 && text.isNotBlank()) merged.add(0, UIMessagePart.Text(text))
                 // Newly added attachments are appended in insertion order.
                 merged.addAll(remainingAttachments)
                 return merged
@@ -106,7 +142,7 @@ class ChatInputState {
     }
 
     fun isEmpty(): Boolean {
-        return getContents().isEmptyInputMessage()
+        return pendingStickers.isEmpty() && getContents().isEmptyInputMessage()
     }
 
     fun addImages(uris: List<Uri>) {

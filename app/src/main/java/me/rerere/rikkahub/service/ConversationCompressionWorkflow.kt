@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.CompressionTimeMode
+import me.rerere.rikkahub.data.model.instructions
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -16,7 +19,7 @@ internal const val COMPRESSION_SUMMARY_SOFT_MAX_TOKENS = 4000
 internal fun Conversation.withCleanedSummary(
     base: Conversation, cleaned: String, stateJson: String? = null,
 ): Conversation? {
-    if (id != base.id || assistantId != base.assistantId || cleaned.isBlank() ||
+    if (id != base.id || assistantId != base.assistantId || compressionTimeMode != base.compressionTimeMode || cleaned.isBlank() ||
         compressedSummary.isNullOrBlank() || compressedSummary != base.compressedSummary ||
         compressedSummaryStateJson != base.compressedSummaryStateJson ||
         compressedMessageNodeIds != base.compressedMessageNodeIds ||
@@ -50,6 +53,7 @@ internal class ConversationCompressionWorkflow(
     private val estimateInput: (CompressionRequest) -> Int = {
         estimateCompressionTokens(it.content + "\n" + it.additionalContext + "\n" + it.requiredInstructions)
     },
+    private val timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
     private val generate: suspend (CompressionRequest) -> String?,
 ) {
     private inner class Run(private val knownContext: String) {
@@ -57,7 +61,7 @@ internal class ConversationCompressionWorkflow(
         val inputTokens = AtomicLong()
         val semaphore = Semaphore(2)
         private fun guarded(value: CompressionRequest) = value.copy(requiredInstructions =
-            listOf(value.requiredInstructions, knownContext).filter { it.isNotBlank() }.joinToString("\n\n"))
+            listOf(value.requiredInstructions, knownContext, timeMode.instructions()).filter { it.isNotBlank() }.joinToString("\n\n"))
         fun estimate(value: CompressionRequest) = estimateInput(guarded(value))
         suspend fun request(value: CompressionRequest): String? = semaphore.withPermit {
             calls.incrementAndGet()
@@ -73,7 +77,12 @@ internal class ConversationCompressionWorkflow(
     ): ConversationCompressionResult {
         require(summary.isNotBlank()) { "No summary to clean" }
         val run = Run(knownContext)
-        val instructions = """
+        val instructions = if (timeMode == CompressionTimeMode.STORY_TIME) """
+            Edit the story summary without dropping independent events. Preserve the three sections for
+            stable facts, events and open todos. Retain event outcomes, chronology, flashbacks and parallel
+            scenes. Merge only genuine duplicates. Keep the original language and concise wording.
+            Complete todos by preserving their outcome in events. Output only the revised summary.
+        """.trimIndent() else """
             Edit the existing rolling summary in place. Remove facts covered by the supplied memory banks,
             resident settings, injections and skills. Remove all pointers and inventories of saved memories.
             Keep all other stable facts, unsynced corrections, recent state and open issues in the original
@@ -95,14 +104,20 @@ internal class ConversationCompressionWorkflow(
         knownContext: String = "",
         dedupeTargets: List<MemoryDedupeTarget> = emptyList(),
     ): ConversationCompressionResult = with(Run(knownContext)) {
-        val existing = existingCompressionSummary(previousSummary, previousSummaryRange)
+        val existing = existingCompressionSummary(previousSummary,
+            previousSummaryRange.takeIf { timeMode == CompressionTimeMode.REAL_TIME } ?: "story time unspecified")
         val additional = buildString {
             if (existing.isNotEmpty()) {
                 appendLine("Treat the existing rolling summary as a protected baseline. Carry forward its lasting facts, " +
                     "relationship milestones, preferences and agreements into the updated summary. Merge duplicates " +
                     "and explicitly replace only facts contradicted by new evidence. Do not summarize only the new material.")
-                appendLine("Deduplication overrides baseline protection. Delete even old facts covered by long-term " +
-                    "memories or the emergent memory bank. Leave no pointers. Preserve unsynced changes only.")
+                if (timeMode == CompressionTimeMode.REAL_TIME) {
+                    appendLine("Deduplication overrides baseline protection. Delete even old facts covered by long-term " +
+                        "memories or the emergent memory bank. Leave no pointers. Preserve unsynced changes only.")
+                } else {
+                    appendLine("Carry forward every independent event and outcome. Preserve before/after relationships, " +
+                        "flashbacks and parallel scenes. IDs do not establish chronology. Events never expire.")
+                }
             }
             append(additionalInstructions)
         }
@@ -120,9 +135,13 @@ internal class ConversationCompressionWorkflow(
         if (candidate == null) {
             path = "two_stage"
             val notes = extractCompressionFacts(messageTexts, additionalInstructions, ::estimate, ::request, legacyFold = true)
-            val notesInput = existing + "Dated fact notes in chronological order:\n" + notes.joinToString("\n\n")
+            val notesInput = existing + (if (timeMode == CompressionTimeMode.REAL_TIME) "Dated fact notes in chronological order:\n"
+                else "Story notes in message order; preserve supported event relationships, flashbacks and parallel scenes:\n") + notes.joinToString("\n\n")
             val finalRequest = CompressionRequest(notesInput, null, additional,
-                    "Produce the single final summary from all dated notes. Reconcile the full timeline, " +
+                    if (timeMode == CompressionTimeMode.STORY_TIME) "Produce the final three-section story summary. " +
+                        "Preserve every independent event and outcome, explicit relative order, flashbacks and parallel scenes. " +
+                        "Events never expire. Merge genuine duplicates and shorten wording without discarding events."
+                    else "Produce the single final summary from all dated notes. Reconcile the full timeline, " +
                         "remove superseded or stale details, and preserve stable facts and current open state. " +
                         "Keep the two rolling summary sections in the conversation language.")
             candidate = request(finalRequest) ?: error("Failed to summarize compression facts")
@@ -145,7 +164,12 @@ internal class ConversationCompressionWorkflow(
         val refined = if (refine) {
             try {
                 val cleanup = compressionAuditInstructions(hits)
-                val lengthRules = if (!tooLong) "" else """
+                val lengthRules = if (!tooLong) "" else if (timeMode == CompressionTimeMode.STORY_TIME) """
+                    Shorten wording and merge only genuine duplicate accounts of the same event.
+                    Preserve every independent event and its outcome, supported temporal relationships,
+                    flashbacks and parallel scenes in the three sections. Events never expire by age or rounds.
+                    Preserving events takes priority over the soft length target.
+                """.trimIndent() else """
                     The summary is approximately $estimated tokens.
                     Aim for at most $COMPRESSION_SUMMARY_SOFT_MAX_TOKENS tokens when possible, keeping both sections,
                     the original language, complete statements and unresolved issues. Apply these priorities in order:

@@ -91,14 +91,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.supportsReasoning
 import me.rerere.ai.provider.ModelType
-import me.rerere.ai.core.ReasoningLevel
-import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.providers.isOfficialGoogleEndpoint
-import me.rerere.ai.provider.providers.officialGoogleReasoningLevels
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.appTempFolder
+import androidx.compose.ui.res.painterResource
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.ArrowUp02
@@ -119,9 +115,12 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.CompressionTimeMode
+import me.rerere.rikkahub.data.model.canUndoCompression
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.service.resolveCompressionContextBudget
 import me.rerere.rikkahub.service.currentCompressionContextTokens
+import me.rerere.rikkahub.service.estimateStaticContextOverheadTokens
 import me.rerere.rikkahub.service.chatModelSafetyTriggerTokens
 import me.rerere.rikkahub.service.effectiveAutoCompressionTriggerTokens
 import me.rerere.rikkahub.ui.components.ui.ImageSourcePickerDialog
@@ -165,6 +164,9 @@ fun ChatInput(
         triggerTokens: Int?,
     ) -> Job,
     onSaveAutoCompressConfig: (AutoCompressConfig) -> Unit,
+    onSaveCompressionTimeMode: (CompressionTimeMode, Boolean) -> Job,
+    onUndoCompression: () -> Job,
+    compressionBusy: Boolean,
     onSaveCompressionContext: (targetKey: String, contextLength: Int?, fallbackConfirmed: Boolean) -> Job,
     showCompressDialog: Boolean,
     onShowCompressDialogChange: (Boolean) -> Unit,
@@ -185,9 +187,17 @@ fun ChatInput(
     val compressionTrigger = effectiveAutoCompressionTriggerTokens(
         compressionBudget, chatModelSafetyTriggerTokens(compressionChatModel), autoCompressConfig,
     )
-    val compressionUsedTokens by produceState(0L, conversation) {
+    val compressionUsedTokens by produceState(
+        0L,
+        conversation,
+        assistant,
+        settings.modeInjections,
+        settings.lorebooks,
+        settings.mcpServers,
+    ) {
         value = withContext(Dispatchers.Default) {
-            currentCompressionContextTokens(conversation)
+            val overhead = estimateStaticContextOverheadTokens(settings, assistant, conversation)
+            currentCompressionContextTokens(conversation, overhead)
         }
     }
     val independentCompressionApi = settings.compressOpenAIConfig.takeIf { it.enabled && it.modelId.isNotBlank() }
@@ -220,6 +230,20 @@ fun ChatInput(
     }
 
     var expand by remember { mutableStateOf(ExpandState.Collapsed) }
+    var showStickers by remember(conversation.id) { mutableStateOf(false) }
+    val canPickSticker = assistant.enableStickers && !state.isEditing() && !settings.init
+    if (showStickers && canPickSticker) {
+        StickerPicker(
+            stickers = settings.stickers,
+            onDismiss = { showStickers = false },
+            onPick = {
+                showStickers = false
+                state.addSticker(it)
+            },
+        )
+    } else if (showStickers) {
+        LaunchedEffect(Unit) { showStickers = false }
+    }
     var showInjectionSheet by remember { mutableStateOf(false) }
     var showImageSourcePicker by remember { mutableStateOf(false) }
     var showLocalAlbumPicker by remember { mutableStateOf(false) }
@@ -475,7 +499,7 @@ fun ChatInput(
                         state.quotedMessage?.let { quote ->
                             MessageQuotePreviewBar(quote, assistant.name) { state.quotedMessage = null }
                         }
-                        if (state.messageContent.isNotEmpty()) {
+                        if (state.messageContent.isNotEmpty() || state.pendingStickers.isNotEmpty()) {
                             MediaFileInputRow(state = state)
                         }
 
@@ -539,23 +563,22 @@ fun ChatInput(
                                     compact = true,
                                 )
 
-                                // Reasoning
-                                val model = compressionChatModel
-                                if (model?.supportsReasoning() == true) {
-                                    ReasoningButton(
-                                        reasoningLevel = assistant.reasoningLevel,
-                                        onUpdateReasoningLevel = {
-                                            onUpdateAssistant(assistant.copy(reasoningLevel = it))
+                                if (assistant.enableStickers) {
+                                    ActionIconButton(
+                                        enabled = canPickSticker,
+                                        modifier = Modifier.size(36.dp),
+                                        onClick = {
+                                            dismissExpand()
+                                            keyboardController?.hide()
+                                            showStickers = true
                                         },
-                                        onlyIcon = true,
-                                        compact = true,
-                                        supportedLevels = ((chatProvider as? ProviderSetting.Google)
-                                            ?.takeIf { it.isOfficialGoogleEndpoint() }
-                                            ?.let { officialGoogleReasoningLevels(model.modelId) })
-                                            ?: ReasoningLevel.entries,
-                                    )
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_sticker_smile),
+                                            contentDescription = stringResource(R.string.sticker_picker_open),
+                                        )
+                                    }
                                 }
-
                                 SubscriptionQuotaButton(model = compressionChatModel, compact = true)
                                 CompressionProgressButton(
                                     isSettingsReady = !settings.init,
@@ -662,6 +685,7 @@ fun ChatInput(
                             color = if (liquidGlass || settings.displaySetting.enableBlurEffect) Color.Transparent else hazeTintColor,
                         ) {
                             FilesPicker(
+                                chatModel = compressionChatModel,
                                 conversation = conversation,
                                 state = state,
                                 assistant = assistant,
@@ -720,6 +744,13 @@ fun ChatInput(
                     ))
                 },
                 onConfirm = onCompressContext,
+                timeMode = conversation.compressionTimeMode,
+                assistantDefaultTimeMode = assistant.defaultCompressionTimeMode,
+                onSaveTimeMode = onSaveCompressionTimeMode,
+                canUndo = conversation.canUndoCompression && !loading && !compressionBusy,
+                busy = loading || compressionBusy,
+                onUndo = onUndoCompression,
+                chatModelWindow = compressionChatModel?.contextLength?.takeIf { it > 0 },
             )
         }
     }
@@ -751,12 +782,15 @@ fun ChatInput(
 
 @Composable
 private fun ActionIconButton(
+    modifier: Modifier = Modifier.size(30.dp),
+    enabled: Boolean = true,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(30.dp),
+        enabled = enabled,
+        modifier = modifier,
         shape = CircleShape,
         tonalElevation = 0.dp,
         color = Color.Transparent,

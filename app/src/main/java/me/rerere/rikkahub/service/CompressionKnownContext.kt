@@ -144,6 +144,7 @@ internal fun compressionKnownContext(
         and replace obsolete minor states. Avoid narrative prose, dialogue quotations and rhetorical padding.
         For ordinary keyword-triggered lore, retain only events that actually happened and their results;
         never reproduce lorebook source text. Apply these exclusions to old summaries and new messages alike.
+        $STICKER_MEMORY_RULE
         <already_known_do_not_repeat>
     """.trimIndent()
     val escaped = reference.replace("<", "&lt;").replace(">", "&gt;")

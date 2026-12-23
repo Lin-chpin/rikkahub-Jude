@@ -4,6 +4,8 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Sticker
+import me.rerere.rikkahub.data.model.canSuggestStickers
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.PromptInjection
@@ -12,6 +14,25 @@ import org.junit.Test
 
 class PromptInjectionTransformerTest {
     private val history = List(201) { UIMessage.user("m$it") }
+
+    @Test
+    fun stickerProtocolNeedsOptInAndNeverIncludesTheCatalogOrChangesTheSystemPrefix() {
+        val item = Sticker(url = "https://img.test/private", description = "private description")
+        val enabled = Assistant(enableStickers = true)
+        val messages = listOf(UIMessage.system("base")) + history.take(24)
+        fun request(assistant: Assistant, library: List<Sticker>) = transformMessages(
+            messages, assistant, emptyList(), emptyList(), stickerProtocol = assistant.canSuggestStickers(library),
+        )
+        assertEquals(messages, request(Assistant(), listOf(item)))
+        assertEquals(messages, request(enabled, emptyList()))
+        assertEquals(messages, request(enabled, listOf(item.copy(enabled = false))))
+        val result = request(enabled, listOf(item))
+        assertEquals(messages.take(23), result.take(23))
+        assertEquals(messages.takeLast(2), result.takeLast(2))
+        val protocol = result.single { "[表情:" in it.toText() }
+        assertEquals(MessageRole.USER, protocol.role)
+        assertEquals(false, item.url in protocol.toText() || item.description in protocol.toText())
+    }
 
     private fun project(
         messages: List<UIMessage>,

@@ -5,6 +5,7 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 
 private data class ListInfo(
     val level: Int,
@@ -37,7 +38,25 @@ object DocxParser {
         }
     }
 
-    private fun parseDocumentXml(inputStream: InputStream): String {
+    // 仅在导入清单时展开超链接，不改变文档问答的 Markdown 输出。
+    fun parseWithLinks(file: File): String = ZipFile(file).use { archive ->
+        val rels = archive.getEntry("word/_rels/document.xml.rels")
+        val links = mutableMapOf<String, String>()
+        if (rels != null) archive.getInputStream(rels).use { input ->
+            val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
+            parser.setInput(input, "UTF-8")
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType != XmlPullParser.START_TAG || parser.name != "Relationship") continue
+                val id = parser.getAttributeValue(null, "Id") ?: continue
+                val target = parser.getAttributeValue(null, "Target") ?: continue
+                if (parser.getAttributeValue(null, "Type")?.endsWith("/hyperlink") == true) links[id] = target
+            }
+        }
+        val entry = requireNotNull(archive.getEntry("word/document.xml"))
+        archive.getInputStream(entry).use { parseDocumentXml(it, links) }
+    }
+
+    private fun parseDocumentXml(inputStream: InputStream, links: Map<String, String>? = null): String {
         return try {
             val factory = XmlPullParserFactory.newInstance()
             factory.isNamespaceAware = true
@@ -52,8 +71,8 @@ object DocxParser {
                     XmlPullParser.START_TAG -> {
                         when (parser.name) {
                             "body" -> inBody = true
-                            "p" -> if (inBody) processParagraph(parser, result)
-                            "tbl" -> if (inBody) processTable(parser, result)
+                            "p" -> if (inBody) processParagraph(parser, result, links)
+                            "tbl" -> if (inBody) processTable(parser, result, links)
                         }
                     }
                     XmlPullParser.END_TAG -> {
@@ -69,7 +88,11 @@ object DocxParser {
         }
     }
 
-    private fun processParagraph(parser: XmlPullParser, result: StringBuilder) {
+    private fun processParagraph(parser: XmlPullParser, result: StringBuilder, links: Map<String, String>?) {
+        if (links != null) {
+            result.appendLine(extractCellParagraphText(parser, links))
+            return
+        }
         val paragraphStartDepth = parser.depth
         val paragraphContent = StringBuilder()
         var listInfo: ListInfo? = null
@@ -114,7 +137,7 @@ object DocxParser {
         }
     }
 
-    private fun extractRunText(parser: XmlPullParser, result: StringBuilder) {
+    private fun extractRunText(parser: XmlPullParser, result: StringBuilder, plain: Boolean = false) {
         val runStartDepth = parser.depth
         var isBold = false
         var isItalic = false
@@ -128,6 +151,8 @@ object DocxParser {
                             isBold = formatting.first
                             isItalic = formatting.second
                         }
+                        "tab" -> if (plain) result.append(' ')
+                        "br", "cr" -> if (plain) result.appendLine()
                         "t" -> {
                             parser.next()
                             if (parser.eventType == XmlPullParser.TEXT) {
@@ -135,6 +160,7 @@ object DocxParser {
 
                                 // Apply markdown formatting
                                 text = when {
+                                    plain -> text
                                     isBold && isItalic -> "***$text***"
                                     isBold -> "**$text**"
                                     isItalic -> "*$text*"
@@ -179,7 +205,7 @@ object DocxParser {
         return Pair(isBold, isItalic)
     }
 
-    private fun processTable(parser: XmlPullParser, result: StringBuilder) {
+    private fun processTable(parser: XmlPullParser, result: StringBuilder, links: Map<String, String>?) {
         val tableStartDepth = parser.depth
         val rows = mutableListOf<List<String>>()
 
@@ -187,7 +213,7 @@ object DocxParser {
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> {
                     if (parser.name == "tr") {
-                        val cells = extractTableRow(parser)
+                        val cells = extractTableRow(parser, links)
                         if (cells.isNotEmpty()) {
                             rows.add(cells)
                         }
@@ -215,7 +241,7 @@ object DocxParser {
                 result.append("\n")
 
                 // Add separator after first row (header)
-                if (index == 0) {
+                if (index == 0 && links == null) {
                     result.append("| ")
                     repeat(maxCols) {
                         result.append("--- | ")
@@ -227,7 +253,7 @@ object DocxParser {
         result.append("\n")
     }
 
-    private fun extractTableRow(parser: XmlPullParser): List<String> {
+    private fun extractTableRow(parser: XmlPullParser, links: Map<String, String>?): List<String> {
         val rowStartDepth = parser.depth
         val cells = mutableListOf<String>()
 
@@ -235,7 +261,7 @@ object DocxParser {
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> {
                     if (parser.name == "tc") {
-                        val cellText = extractCellText(parser)
+                        val cellText = extractCellText(parser, links)
                         cells.add(cellText)
                     }
                 }
@@ -250,7 +276,7 @@ object DocxParser {
         return cells
     }
 
-    private fun extractCellText(parser: XmlPullParser): String {
+    private fun extractCellText(parser: XmlPullParser, links: Map<String, String>?): String {
         val cellStartDepth = parser.depth
         val result = StringBuilder()
 
@@ -258,7 +284,7 @@ object DocxParser {
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> {
                     if (parser.name == "p") {
-                        val paragraphText = extractCellParagraphText(parser)
+                        val paragraphText = extractCellParagraphText(parser, links)
                         if (paragraphText.isNotBlank()) {
                             if (result.isNotEmpty()) {
                                 result.append(" ")
@@ -278,18 +304,30 @@ object DocxParser {
         return result.toString().trim()
     }
 
-    private fun extractCellParagraphText(parser: XmlPullParser): String {
+    private fun extractCellParagraphText(parser: XmlPullParser, links: Map<String, String>?): String {
         val paragraphStartDepth = parser.depth
         val result = StringBuilder()
+        var target: String? = null
+        var labelStart = 0
 
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> {
-                    if (parser.name == "r") {
-                        extractRunText(parser, result)
+                    if (parser.name == "hyperlink" && links != null) {
+                        labelStart = result.length
+                        val index = (0 until parser.attributeCount).firstOrNull { parser.getAttributeName(it) == "id" }
+                        target = index?.let { links[parser.getAttributeValue(it)] }
+                    } else if (parser.name == "r") {
+                        extractRunText(parser, result, plain = links != null)
                     }
                 }
                 XmlPullParser.END_TAG -> {
+                    if (parser.name == "hyperlink") {
+                        target?.let {
+                            if (result.substring(labelStart).trim() != it) result.append(" ").append(it).append(" ")
+                        }
+                        target = null
+                    }
                     if (parser.name == "p" && parser.depth == paragraphStartDepth) {
                         break
                     }

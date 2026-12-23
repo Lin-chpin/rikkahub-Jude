@@ -42,6 +42,8 @@ object PromptInjectionTransformer : InputMessageTransformer {
             conversationId = ctx.conversationId,
             hasActiveConversationSystemPrompt = ctx.hasActiveConversationSystemPrompt,
             continuationTailCount = ctx.atDepthContinuationTailCount,
+            recalledEntryIds = ctx.recalledEntryIds,
+            stickerProtocol = ctx.stickerProtocol,
         )
     }
 }
@@ -60,6 +62,8 @@ internal fun transformMessages(
     conversationId: Uuid? = null,
     hasActiveConversationSystemPrompt: Boolean = false,
     continuationTailCount: Int = 0,
+    recalledEntryIds: Set<Uuid> = emptySet(),
+    stickerProtocol: Boolean = false,
 ): List<UIMessage> {
     // 收集所有需要注入的内容
     val injections = collectInjections(
@@ -72,6 +76,8 @@ internal fun transformMessages(
         modelId = modelId,
         conversationId = conversationId,
         hasActiveConversationSystemPrompt = hasActiveConversationSystemPrompt,
+        recalledEntryIds = recalledEntryIds,
+        stickerProtocol = stickerProtocol,
     )
 
     if (injections.isEmpty()) {
@@ -100,8 +106,15 @@ internal fun collectInjections(
     modelId: String? = null,
     conversationId: Uuid? = null,
     hasActiveConversationSystemPrompt: Boolean = false,
+    recalledEntryIds: Set<Uuid> = emptySet(),
+    stickerProtocol: Boolean = false,
 ): List<PromptInjection> {
     val injections = mutableListOf<PromptInjection>()
+    if (stickerProtocol) injections.add(PromptInjection.ModeInjection(
+        position = InjectionPosition.AT_DEPTH, injectDepth = 2,
+        content = "情绪合适时可在回复中输出 [表情:情绪词]，如 [表情:得意]、[表情:撒娇]，只写简短情绪或动作，不描述人物和画面，不需要则不输出。",
+    ))
+    val seen = mutableSetOf<Uuid>()
     val effectiveModeInjectionIds = if (assistant.allowConversationPromptInjection) {
         conversationModeInjectionIds
     } else {
@@ -128,10 +141,16 @@ internal fun collectInjections(
             lorebook.entries
                 .filter { entry ->
                     val context = extractContextForMatching(nonSystemMessages, entry.scanDepth)
-                    entry.isTriggered(context, modelId)
+                    entry.isTriggered(context, modelId) ||
+                        (lorebook.emergentMemoryOwnerKey != null && assistant.enableEmergentMemory &&
+                            entry.id in recalledEntryIds && entry.copy(constantActive = true).isTriggered("", modelId))
                 }
+                .filter { lorebook.emergentMemoryOwnerKey == null || seen.add(it.id) }
                 .forEach { entry ->
                     injections.add(if (lorebook.emergentMemoryOwnerKey == null) entry else entry.copy(
+                        position = InjectionPosition.AT_DEPTH,
+                        injectDepth = 2,
+                        preserveRole = false,
                         content = buildString {
                             appendLine("[相关回忆浮现 · 非用户当前发言，仅作背景参考]")
                             if (entry.name.isNotBlank()) appendLine("事件：${entry.name}")

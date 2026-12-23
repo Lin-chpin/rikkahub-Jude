@@ -973,6 +973,16 @@ fun <T> List<T>.migrateToolNodes(
 @Serializable
 sealed class UIMessageAnnotation {
     @Serializable
+    @SerialName("sticker")
+    data class Sticker(
+        val stickerId: String,
+        val url: String,
+        val label: String,
+        val source: String,
+        val ordinal: Int,
+    ) : UIMessageAnnotation()
+
+    @Serializable
     @SerialName("stream_output_stopped")
     data object StreamOutputStopped : UIMessageAnnotation()
 

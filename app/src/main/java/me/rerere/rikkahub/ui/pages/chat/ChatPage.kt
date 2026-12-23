@@ -81,6 +81,7 @@ import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.hugeicons.stroke.Voice
+import me.rerere.rikkahub.ui.components.ai.InitialCompressionTimeModeDialog
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -177,6 +178,10 @@ fun ChatPage(
             }
             handled()
         }
+    }
+
+    if (!isInitializing && !conversation.compressionTimeModeConfirmed) {
+        InitialCompressionTimeModeDialog(onConfirm = { mode -> vm.saveCompressionTimeMode(mode, true) })
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -503,6 +508,7 @@ private fun ChatPageContent(
                         },
                         onToggleCompressedMessages = {
                             showCompressedMessages = !showCompressedMessages
+                            chatListState.requestScrollToItem(Int.MAX_VALUE)
                         },
                         onToggleThinkingAndToolCards = {
                             vm.toggleAssistantChatThinkingAndToolCards(assistant.id)
@@ -565,10 +571,15 @@ private fun ChatPageContent(
                         if (inputState.isEditing()) {
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
+                                stickers = inputState.pendingStickers,
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
-                            vm.handleMessageSend(inputState.getContents(), quote = inputState.quotedMessage)
+                            vm.handleMessageSend(
+                                content = inputState.getContents(),
+                                quote = inputState.quotedMessage,
+                                stickers = inputState.pendingStickers,
+                            )
                             scope.launch {
                                 chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
                             }
@@ -579,10 +590,16 @@ private fun ChatPageContent(
                         if (inputState.isEditing()) {
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
+                                stickers = inputState.pendingStickers,
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
-                            vm.handleMessageSend(content = inputState.getContents(), answer = false, quote = inputState.quotedMessage)
+                            vm.handleMessageSend(
+                                content = inputState.getContents(),
+                                answer = false,
+                                quote = inputState.quotedMessage,
+                                stickers = inputState.pendingStickers,
+                            )
                             scope.launch {
                                 chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
                             }
@@ -647,6 +664,9 @@ private fun ChatPageContent(
                         vm.saveAutoCompressConfig(it)
                     },
                     onSaveCompressionContext = vm::saveCompressionContext,
+                    onSaveCompressionTimeMode = vm::saveCompressionTimeMode,
+                    onUndoCompression = vm::undoLastCompression,
+                    compressionBusy = vm.cleaningCompressedSummary,
                     showCompressDialog = showCompressDialog,
                     onShowCompressDialogChange = { showCompressDialog = it },
                     onOpenCompressDialog = {
@@ -686,8 +706,7 @@ private fun ChatPageContent(
                     vm.regenerateAtMessage(it)
                 },
                 onEdit = {
-                    inputState.editingMessage = it.id
-                    inputState.setContents(it.parts)
+                    inputState.edit(it)
                 },
                 onForkMessage = {
                     scope.launch {

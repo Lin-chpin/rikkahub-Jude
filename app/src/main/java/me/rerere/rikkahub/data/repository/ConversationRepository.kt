@@ -21,6 +21,8 @@ import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.CompressionTimeMode
+import me.rerere.rikkahub.data.model.CompressionUndoSnapshot
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.utils.JsonInstant
 import java.time.Instant
@@ -193,6 +195,9 @@ class ConversationRepository(
                 conversationSummaryToConversation(entity)
             }
         }
+
+    internal suspend fun getMemoryOwnerConversation(uuid: Uuid): Conversation? =
+        conversationDAO.getConversationById(uuid.toString())?.let { conversationEntityToConversation(it, emptyList()) }
 
     suspend fun getConversationById(uuid: Uuid): Conversation? {
         val entity = conversationDAO.getConversationById(uuid.toString())
@@ -385,6 +390,9 @@ class ConversationRepository(
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
             compressedSummary = conversation.compressedSummary ?: "",
             compressedSummaryStateJson = conversation.compressedSummaryStateJson,
+            compressionTimeMode = conversation.compressionTimeMode.name,
+            compressionTimeModeConfirmed = conversation.compressionTimeModeConfirmed,
+            compressionUndoSnapshot = conversation.compressionUndoSnapshot?.let(JsonInstant::encodeToString),
             compressedMessageNodeIds = JsonInstant.encodeToString(conversation.compressedMessageNodeIds),
             autoCompressConfig = conversation.autoCompressConfig?.let(JsonInstant::encodeToString) ?: "",
         )
@@ -407,6 +415,11 @@ class ConversationRepository(
             lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
             compressedSummary = conversationEntity.compressedSummary.ifEmpty { null },
             compressedSummaryStateJson = conversationEntity.compressedSummaryStateJson,
+            compressionTimeMode = runCatching { CompressionTimeMode.valueOf(conversationEntity.compressionTimeMode) }
+                .getOrDefault(CompressionTimeMode.REAL_TIME),
+            compressionTimeModeConfirmed = conversationEntity.compressionTimeModeConfirmed,
+            compressionUndoSnapshot = conversationEntity.compressionUndoSnapshot
+                ?.let { runCatching { JsonInstant.decodeFromString<CompressionUndoSnapshot>(it) }.getOrNull() },
             compressedMessageNodeIds = JsonInstant.decodeFromString(conversationEntity.compressedMessageNodeIds),
             autoCompressConfig = conversationEntity.autoCompressConfig
                 .takeIf { it.isNotBlank() }

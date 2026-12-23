@@ -69,6 +69,16 @@ internal class CompressionTextGenerator(
             params = TextGenerationParams(model = compressionModel, maxTokens = null),
         ).choices.firstOrNull()?.message?.toText()
     }
+
+    suspend fun generateRecallPrompt(prompt: String): String? = providerHandler.generateText(
+        providerSetting = compressionProvider,
+        messages = listOf(UIMessage.user(prompt)),
+        params = TextGenerationParams(
+            model = compressionModel,
+            reasoningLevel = me.rerere.ai.core.ReasoningLevel.OFF,
+            suppressContentLogs = true,
+        ),
+    ).choices.firstOrNull()?.message?.toText()
 }
 
 @PublishedApi

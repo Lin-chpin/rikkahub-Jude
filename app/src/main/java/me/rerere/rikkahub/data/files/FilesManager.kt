@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.files
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import me.rerere.rikkahub.data.images.normalizePhoto
 import android.net.Uri
 import android.util.Log
 import androidx.core.net.toFile
@@ -151,6 +152,7 @@ class FilesManager(
 
     private fun createChatFilesByContents(
         uris: List<Uri>,
+        normalizeImages: Boolean = false,
         onFileCopied: (File, String, String) -> Unit,
     ): List<Uri> {
         val newUris = mutableListOf<Uri>()
@@ -165,7 +167,7 @@ class FilesManager(
                 val sourceName = getFileNameFromUri(uri) ?: uri.lastPathSegment ?: "file"
                 val sourceMime = getFileMimeType(uri)
                 val fileName = buildUuidFileName(displayName = sourceName, mimeType = sourceMime)
-                val file = dir.resolve(fileName).also { copiedFile = it }
+                var file = dir.resolve(fileName).also { copiedFile = it }
                 if (!file.exists()) {
                     createdFile = file.createNewFile()
                 }
@@ -176,15 +178,23 @@ class FilesManager(
                         input.copyTo(output)
                     }
                 }
-                val guessedMime = sourceMime ?: guessMimeType(file, sourceName)
+                var guessedMime = sourceMime ?: guessMimeType(file, sourceName)
+                var displayName = sourceName
                 if (shouldCacheChatPhotoMimeType(guessedMime)) {
+                    val normalized = if (normalizeImages) normalizePhoto(file) else file
+                    if (normalized != file) {
+                        copiedFile = normalized
+                        file = normalized
+                        guessedMime = "image/jpeg"
+                        displayName = sourceName.substringBeforeLast('.') + ".jpg"
+                    }
                     val localUri = file.toUri().toString()
                     // The synchronous import helper has callers on the UI thread, so bounds reads stay on IO.
                     appScope.launch(Dispatchers.IO) {
                         ChatPhotoAspectRatioCache.getOrRead(context, localUri)
                     }
                 }
-                onFileCopied(file, sourceName, guessedMime)
+                onFileCopied(file, displayName, guessedMime)
                 newUris.add(file.toUri())
             }.onFailure {
                 if (createdFile) copiedFile?.delete()
@@ -204,7 +214,7 @@ class FilesManager(
         val trackingJobs = mutableListOf<Job>()
         return try {
             withContext(Dispatchers.IO) {
-                createChatFilesByContents(uris) { file, displayName, mimeType ->
+                createChatFilesByContents(uris, normalizeImages = true) { file, displayName, mimeType ->
                     copiedRelativePaths.add(buildRelativePath(FileFolders.UPLOAD, file))
                     trackingJobs.add(trackManagedFile(FileFolders.UPLOAD, file, displayName, mimeType))
                 }
@@ -426,18 +436,10 @@ class FilesManager(
             val source = checkNotNull(context.contentResolver.openInputStream(uri))
             source.use { input ->
                 target.outputStream().use { output ->
-                    if (extension != null) {
-                        check(input.copyTo(output) > 0)
-                    } else {
-                        val bitmap = checkNotNull(BitmapFactory.decodeStream(input))
-                        try {
-                            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output))
-                        } finally {
-                            bitmap.recycle()
-                        }
-                    }
+                    check(input.copyTo(output) > 0)
                 }
             }
+            normalizePhoto(target, forceJpeg = extension == null)
         }.absolutePath
     }
 

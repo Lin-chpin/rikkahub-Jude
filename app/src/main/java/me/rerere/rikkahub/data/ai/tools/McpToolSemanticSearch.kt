@@ -135,26 +135,28 @@ internal class McpToolSemanticSearch(
         return listOf(queryVector) + resolved
     }
 
-    private suspend fun embed(
-        provider: Provider<ProviderSetting.OpenAI>,
-        target: McpToolSemanticTarget,
-        inputs: List<String>,
-    ): List<List<Float>> = inputs.chunked(EMBEDDING_BATCH_SIZE).flatMap { batch ->
-        provider.generateEmbedding(
-            providerSetting = target.providerSetting,
-            params = EmbeddingGenerationParams(
-                model = target.model,
-                input = batch,
-                suppressContentLogs = true,
-            ),
-        ).embeddings.also { require(it.size == batch.size) }
-    }
+    internal companion object {
+        suspend fun embed(
+            provider: Provider<ProviderSetting.OpenAI>,
+            target: McpToolSemanticTarget,
+            inputs: List<String>,
+        ): List<List<Float>> = inputs.chunked(EMBEDDING_BATCH_SIZE).flatMap { batch ->
+            provider.generateEmbedding(
+                providerSetting = target.providerSetting,
+                params = EmbeddingGenerationParams(
+                    model = target.model,
+                    input = batch,
+                    suppressContentLogs = true,
+                ),
+            ).embeddings.also { require(it.size == batch.size) }
+        }
 
-    private fun McpToolSemanticTarget.cacheRouteKey(): String = listOf(
-        providerSetting.baseUrl.trimEnd('/'),
-        model.modelId,
-        providerSetting.apiKey,
-    ).joinToString("") { "${it.length}:$it" }.embeddingHash()
+        fun McpToolSemanticTarget.cacheRouteKey(): String = listOf(
+            providerSetting.baseUrl.trimEnd('/'),
+            model.modelId,
+            providerSetting.apiKey,
+        ).joinToString("") { "${it.length}:$it" }.embeddingHash()
+    }
 
     private fun embeddingText(document: ToolSearchDocument): String = listOf(
         document.toolName,
@@ -187,7 +189,7 @@ internal fun rankEmbeddedTools(
         .toList()
 }
 
-private fun vectorNorm(vector: List<Float>): Double? {
+internal fun vectorNorm(vector: List<Float>): Double? {
     if (vector.any { !it.isFinite() }) return null
     return sqrt(vector.sumOf { it.toDouble() * it }).takeIf { it > 0 }
 }

@@ -35,7 +35,11 @@ internal object ChatPhotoAspectRatioCache {
                 null -> BitmapFactory.decodeFile(File(url).absolutePath, options)
                 else -> return null
             }
-            record(url, options.outWidth, options.outHeight)
+            val orientation = readOrientation {
+                if (uri.scheme == null) File(url).inputStream() else context.contentResolver.openInputStream(uri)
+            }
+            val (width, height) = orientedSize(options.outWidth, options.outHeight, orientation)
+            record(url, width, height)
         } catch (_: Exception) {
             null
         }

@@ -10,7 +10,6 @@ import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.catch
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -28,7 +27,6 @@ import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationHandler
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
-import me.rerere.rikkahub.data.ai.tools.buildAssistantMemoryTools
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.ai.tools.REQUEST_VOICE_CALL_TOOL_NAME
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
@@ -79,7 +77,6 @@ class HeartbeatGenerationWorkflow(
     private val templateTransformer: TemplateTransformer by inject()
     private val chatToolFactory: ChatToolFactory by inject()
     private val chatService: ChatService by inject()
-    private val json: Json by inject()
     private val deliveryGuard by lazy { HeartbeatDeliveryGuard(context, chatService, conversationRepository) }
 
     suspend fun run(
@@ -183,11 +180,8 @@ class HeartbeatGenerationWorkflow(
             val toolConversation = storedConversation ?: Conversation(
                 id = conversationId, assistantId = assistant.id, messageNodes = emptyList(),
             )
-            val allAvailableTools = buildAssistantMemoryTools(json, assistant, memoryRepository) + chatToolFactory.createConversationTools(
+            val allAvailableTools = chatToolFactory.createConversationTools(
                 settings = settings, assistant = assistant, model = model, conversation = toolConversation,
-                onBindConversationLorebook = { bookId ->
-                    chatService.bindEmergentMemoryLorebook(toolConversation, assistant, bookId)
-                },
             ) +
                 listOfNotNull(sentinelTool)
             val invitation = VoiceCallInviteDeadlines.latest(context, conversationId.toString())
@@ -220,7 +214,6 @@ class HeartbeatGenerationWorkflow(
                 emptyList()
             }
             val generationAssistant = assistant.copy(
-                enableMemory = false,
                 streamOutput = false,
             )
             var generatedMessages: List<UIMessage> = requestMessages

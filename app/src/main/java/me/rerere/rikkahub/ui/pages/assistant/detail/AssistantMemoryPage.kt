@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.model.CompressionTimeMode
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -202,19 +203,20 @@ private fun AssistantMemoryContent(
                 }
             )
             item(
-                headlineContent = { Text(stringResource(R.string.assistant_page_time_reminder)) },
+                headlineContent = { Text(stringResource(R.string.compression_time_assistant_default)) },
                 supportingContent = {
                     Text(
-                        text = stringResource(R.string.assistant_page_time_reminder_desc),
+                        text = stringResource(R.string.compression_time_assistant_default_hint),
                     )
                 },
                 trailingContent = {
                     Switch(
-                        checked = assistant.enableTimeReminder,
+                        checked = assistant.defaultCompressionTimeMode?.let { it == CompressionTimeMode.REAL_TIME } ?: assistant.enableTimeReminder,
                         onCheckedChange = {
                             onUpdateAssistant(
                                 assistant.copy(
-                                    enableTimeReminder = it
+                                    enableTimeReminder = it,
+                                    defaultCompressionTimeMode = if (it) CompressionTimeMode.REAL_TIME else CompressionTimeMode.STORY_TIME,
                                 )
                             )
                         }

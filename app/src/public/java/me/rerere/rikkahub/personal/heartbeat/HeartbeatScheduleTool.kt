@@ -25,6 +25,9 @@ class HeartbeatScheduleTool(
         name = NAME,
         description = """
             Control when the private heartbeat wakes up. The same scheduling tool is available in chat and live heartbeat requests.
+            Proactive trigger rule: whenever the user mentions a future todo at a specific time, a periodic/recurring reminder
+            (such as changing pillowcases, taking medicine, interviews, or bedtime reminders), or an agreed-upon time to check in
+            or reach back out, PROACTIVELY call this tool to set a one-time or recurring alarm without waiting for an explicit command.
             Use action=set to replace the current plan, action=status to inspect it, or action=cancel to clear it.
             Set trigger_type=once for a one-time plan. For mode=at provide an ISO timestamp in at. For
             mode=interval provide interval_minutes; count creates that many one-time future wakes. For

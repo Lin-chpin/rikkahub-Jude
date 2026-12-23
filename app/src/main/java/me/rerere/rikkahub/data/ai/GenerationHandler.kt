@@ -67,9 +67,10 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.canSuggestStickers
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.ai.tools.buildAssistantMemoryTools
+import me.rerere.rikkahub.data.ai.tools.EmergentRecall
 import me.rerere.rikkahub.data.ai.transformers.resolveEffectiveLorebookIds
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -187,6 +188,7 @@ class GenerationHandler(
 ) {
     private val diagnosticConversationTags = DiagnosticConversationTags(context)
     private val requestContextDiagnostics = RequestContextDiagnostics()
+    private val recall by lazy { EmergentRecall(context, providerManager) }
 
     internal val maintenance = GenerationMaintenanceGate()
 
@@ -259,8 +261,15 @@ class GenerationHandler(
         var messages: List<UIMessage> = initialMessages
         var startNewAssistantMessagePending = startNewAssistantMessage
         val repetitionGuard = if (assistant.streamOutput) StreamRepetitionGuard() else null
-        val memoryTools = buildAssistantMemoryTools(json, assistant, memoryRepo)
-        val allToolDefinitions = memoryTools + tools
+        val allToolDefinitions = tools.filterNot { it.name == "memory_tool" || it.name == "emergent_memory" }
+        val activeMemories = if (assistant.enableMemory && includeMemoriesInPrompt) {
+            memories ?: memoryRepo.getMemories(me.rerere.rikkahub.data.model.MemoryScope.assistant(assistant.id))
+        } else emptyList()
+        // 工具续轮复用同一组 ID，避免重复请求并保持历史注入位置稳定。
+        val recalled = if (requestSource == "Normal" && assistant.enableEmergentMemory) {
+            recall.select(settings, model, assistant, initialMessages, conversationId, conversationLorebookIds,
+                assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank())
+        } else emptySet()
         val dynamicSession = if ((requestSource.equals("Normal", ignoreCase = true) ||
                 requestSource.equals("Heartbeat", ignoreCase = true)) && voiceCallTiming == null) {
             val plan = toolCatalog.createPlan(
@@ -333,6 +342,10 @@ class GenerationHandler(
             val atDepthContinuationTailCount = contextMessages.drop(stablePrefix.size)
                 .count { it.role != MessageRole.SYSTEM }
             val requestContextMessages = (projectedHistory?.messages ?: contextMessages)
+                .map { message ->
+                    if (message.annotations.none { it is UIMessageAnnotation.Sticker }) message
+                    else message.copy(annotations = message.annotations.filterNot { it is UIMessageAnnotation.Sticker })
+                }
                 .withoutUnavailableHeartbeatSentinelHistory(
                     availableToolNames = toolsInternal.mapTo(mutableSetOf()) { it.name },
                     requestSource = requestSource,
@@ -389,8 +402,9 @@ class GenerationHandler(
                         provider = provider,
                         tools = toolsInternal,
                         builtInToolsEnabled = stepLimit.allowsTools(stepIndex),
-                        memories = memories ?: emptyList(),
-                        includeMemoriesInPrompt = includeMemoriesInPrompt,
+                        memories = activeMemories,
+                        includeMemoriesInPrompt = assistant.enableMemory && includeMemoriesInPrompt,
+                        recalledEntryIds = recalled,
                         stream = assistant.streamOutput,
                         processingStatus = processingStatus,
                         onInputWarning = onInputWarning,
@@ -733,6 +747,7 @@ class GenerationHandler(
         voiceCallTiming: GenerationTimingTrace?,
         repetitionGuard: StreamRepetitionGuard?,
         atDepthContinuationTailCount: Int = 0,
+        recalledEntryIds: Set<Uuid> = emptySet(),
     ): Boolean {
         val configuredSystemPrompt =
             if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
@@ -820,6 +835,8 @@ class GenerationHandler(
             conversationId = conversationId,
             hasActiveConversationSystemPrompt = hasActiveConversationSystemPrompt,
             atDepthContinuationTailCount = atDepthContinuationTailCount,
+            recalledEntryIds = recalledEntryIds,
+            stickerProtocol = requestSource == "Normal" && assistant.canSuggestStickers(settings.stickers),
             processingStatus = processingStatus,
             onWarning = onInputWarning,
         ).withRequestMessageParts(requestMessageParts)

@@ -58,13 +58,26 @@ class MidTurnCompressionPlanTest {
         assertEquals(2, midTurnCompressionPlan(conversation, config.copy(keepRecentMessages = 1), budget, executedToolsInStep = listOf(tool))?.keepRecentMessages)
     }
 
-    @Test fun largeModelMidTurnUsesDefault128kOrCustomTrigger() {
+    @Test fun largeModelMidTurnUsesResolvedCapacityOrCustomTrigger() {
         val million = budget.copy(modelContextTokens = 1_000_000, autoCompressTriggerTokens = 850_000)
         // tool name "search" adds 2 estimated tokens when prompt usage snapshot is present.
-        val (below128k, tool1) = history(0, usage = TokenUsage(promptTokens = 127_997))
-        assertNull(midTurnCompressionPlan(below128k, config, million, executedToolsInStep = listOf(tool1)))
-        val (at128k, tool2) = history(0, usage = TokenUsage(promptTokens = 127_998))
-        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(at128k, config, million, executedToolsInStep = listOf(tool2)))
-        assertNull(midTurnCompressionPlan(at128k, config.copy(triggerTokens = 200_000), million, executedToolsInStep = listOf(tool2)))
+        val (belowDefault, tool1) = history(0, usage = TokenUsage(promptTokens = 849_997))
+        assertNull(midTurnCompressionPlan(belowDefault, config, million, executedToolsInStep = listOf(tool1)))
+        val (atDefault, tool2) = history(0, usage = TokenUsage(promptTokens = 849_998))
+        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(atDefault, config, million, executedToolsInStep = listOf(tool2)))
+        assertNull(midTurnCompressionPlan(atDefault, config.copy(triggerTokens = 950_000), million, executedToolsInStep = listOf(tool2)))
     }
+    @Test fun explicitTriggerIsHonoredBeforeToolEmergencyChecks() {
+        val custom = config.copy(triggerTokens = 200_000)
+        val small = budget.copy(modelContextTokens = 128_000, autoCompressTriggerTokens = 108_800)
+        val (below, tool) = history(0, usage = TokenUsage(promptTokens = 199_997))
+        assertNull(midTurnCompressionPlan(below, custom, small,
+            chatModelSafetyTriggerTokens = 48_000, chatModelWindowTokens = 64_000,
+            executedToolsInStep = listOf(tool)))
+        val (atTrigger, nextTool) = history(0, usage = TokenUsage(promptTokens = 199_998))
+        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(atTrigger, custom, small,
+            chatModelSafetyTriggerTokens = 48_000, chatModelWindowTokens = 64_000,
+            executedToolsInStep = listOf(nextTool)))
+    }
+
 }

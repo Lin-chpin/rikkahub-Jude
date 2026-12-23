@@ -43,7 +43,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import me.rerere.ai.provider.supportsReasoning
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.providers.isOfficialGoogleEndpoint
+import me.rerere.ai.provider.providers.officialGoogleReasoningLevels
+import me.rerere.ai.provider.Model
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Camera01
 import me.rerere.hugeicons.stroke.Files02
@@ -72,6 +79,7 @@ internal val LocalWorkspaceGlass = staticCompositionLocalOf { false }
 
 @Composable
 internal fun FilesPicker(
+    chatModel: Model?,
     conversation: Conversation,
     assistant: Assistant,
     state: ChatInputState,
@@ -95,6 +103,7 @@ internal fun FilesPicker(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             FlowRow(
@@ -167,6 +176,17 @@ internal fun FilesPicker(
                         onShowInjectionSheetChange(true)
                     },
             )
+
+            if (chatModel?.supportsReasoning() == true) {
+                val google = chatModel.findProvider(settings.providers) as? ProviderSetting.Google
+                ReasoningButton(
+                    reasoningLevel = assistant.reasoningLevel,
+                    onUpdateReasoningLevel = { onUpdateAssistant(assistant.copy(reasoningLevel = it)) },
+                    supportedLevels = google?.takeIf { it.isOfficialGoogleEndpoint() }
+                        ?.let { officialGoogleReasoningLevels(chatModel.modelId) } ?: ReasoningLevel.entries,
+                    workspaceItem = true,
+                )
+            }
 
             // Compress History Button
             ListItem(

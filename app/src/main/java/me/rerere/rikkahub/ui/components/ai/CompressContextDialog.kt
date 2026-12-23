@@ -37,6 +37,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.model.CompressionTimeMode
+import me.rerere.rikkahub.service.compressionTriggerExceedsChatWindow
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.service.CompressionContextBudget
 import me.rerere.rikkahub.ui.components.ui.RabbitLoadingIndicator
@@ -50,6 +52,13 @@ internal fun CompressContextDialog(
     manualContextLength: Int?,
     suggestedContextTokens: Int? = null,
     forceShowManualContextField: Boolean = false,
+    timeMode: CompressionTimeMode,
+    assistantDefaultTimeMode: CompressionTimeMode? = null,
+    onSaveTimeMode: (CompressionTimeMode, Boolean) -> Job,
+    canUndo: Boolean,
+    busy: Boolean,
+    onUndo: () -> Job,
+    chatModelWindow: Int?,
     onDismiss: () -> Unit,
     onSaveModelContext: (contextLength: Int?, fallbackConfirmed: Boolean) -> Job,
     onSaveConfig: (
@@ -62,6 +71,8 @@ internal fun CompressContextDialog(
     ) -> Job,
 ) {
     val scope = rememberCoroutineScope()
+    var selectedTimeMode by remember { mutableStateOf(timeMode) }
+    var rememberTimeMode by remember { mutableStateOf(assistantDefaultTimeMode == timeMode) }
     var keepRecentMessages by remember { mutableStateOf(autoCompressConfig?.keepRecentMessages?.toString().orEmpty()) }
     var triggerTokensK by remember {
         mutableStateOf(autoCompressConfig?.triggerTokens?.takeIf { it > 0 }?.let { (it / 1000).toString() }.orEmpty())
@@ -74,6 +85,7 @@ internal fun CompressContextDialog(
     var currentJob by remember { mutableStateOf<Job?>(null) }
     var showErrors by remember { mutableStateOf(false) }
     val isLoading = currentJob?.isActive == true
+    val isBusy = isLoading || busy
     val validation = validateCompressionForm(
         keepRecentMessages = keepRecentMessages,
         manualContextTokensK = manualContextTokensK,
@@ -95,6 +107,7 @@ internal fun CompressContextDialog(
         )
         if (!result.isValid) return
         currentJob = scope.launch {
+            awaitCompressionDialogJob(onSaveTimeMode(selectedTimeMode, rememberTimeMode))
             // Saving the selected model window must finish before a manual compression reads settings.
             if (showManualContextField) {
                 awaitCompressionDialogJob(onSaveModelContext(result.manualContextTokens, result.manualContextTokens == null))
@@ -118,7 +131,7 @@ internal fun CompressContextDialog(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!isLoading) onDismiss() },
+        onDismissRequest = { if (!isBusy) onDismiss() },
         modifier = Modifier.inputDialogInsets(),
         properties = InputDialogProperties,
         title = { Text(stringResource(R.string.chat_page_compress_context_title)) },
@@ -153,9 +166,25 @@ internal fun CompressContextDialog(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                         RabbitLoadingIndicator(Modifier.size(32.dp))
                         Spacer(Modifier.width(12.dp))
-                        Text(stringResource(R.string.chat_page_compressing))
+                        Text(stringResource(R.string.compression_operation_in_progress))
                     }
                 } else {
+                    CompressionTimeModeDropdown(
+                        selected = selectedTimeMode,
+                        enabled = !busy,
+                        onSelect = {
+                            selectedTimeMode = it
+                            rememberTimeMode = assistantDefaultTimeMode == it
+                        },
+                    )
+                    Text(stringResource(R.string.compression_time_existing_hint), style = MaterialTheme.typography.bodySmall)
+                    RememberCompressionTimeMode(rememberTimeMode, enabled = !busy, onChange = { rememberTimeMode = it })
+                    TextButton(enabled = canUndo && !isBusy, onClick = {
+                        currentJob = scope.launch { awaitCompressionDialogJob(onUndo()) }
+                    }) { Text(stringResource(R.string.compression_undo_last)) }
+                    if (!canUndo && !busy) {
+                        Text(stringResource(R.string.compression_undo_no_record), style = MaterialTheme.typography.bodySmall)
+                    }
                     if (showManualContextField) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -200,7 +229,7 @@ internal fun CompressContextDialog(
                         onValueChange = { triggerTokensK = it },
                         label = { Text(stringResource(R.string.compression_context_trigger_label)) },
                         suffix = { Text("k") },
-                        placeholder = { Text("128") },
+                        placeholder = { Text((triggerTokens / 1000).toString()) },
                         supportingText = {
                             Text(stringResource(
                                 if (showErrors && validation.triggerTokensError) R.string.compression_context_trigger_error
@@ -212,6 +241,10 @@ internal fun CompressContextDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (compressionTriggerExceedsChatWindow(validation.triggerTokens, chatModelWindow)) {
+                        Text(stringResource(R.string.compression_trigger_window_warning), color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     OutlinedTextField(
                         value = keepRecentMessages,
                         onValueChange = { keepRecentMessages = it },
@@ -237,8 +270,8 @@ internal fun CompressContextDialog(
                 TextButton(onClick = { currentJob?.cancel(); currentJob = null }) { Text(stringResource(R.string.cancel)) }
             } else {
                 Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { submit(false) }) { Text(stringResource(R.string.chat_page_save)) }
-                    TextButton(onClick = { submit(true) }) { Text(stringResource(R.string.confirm)) }
+                    TextButton(enabled = !busy, onClick = { submit(false) }) { Text(stringResource(R.string.chat_page_save)) }
+                    TextButton(enabled = !busy, onClick = { submit(true) }) { Text(stringResource(R.string.confirm)) }
                 }
             }
         },

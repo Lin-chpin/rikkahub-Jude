@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.data.model.CompressionTimeMode
 import me.rerere.rikkahub.data.model.CompressedSummaryState
 import me.rerere.rikkahub.data.model.EntryAdd
 import me.rerere.rikkahub.data.model.EntryDelete
@@ -15,6 +16,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SummaryStateReducerTest {
+    @Test fun storyBootstrapAndIncrementalAddsRejectDifferentEventsWithTheSameTopic() {
+        val mode = CompressionTimeMode.STORY_TIME
+        val before = EntryAdd(Section.RECENT_EVENTS, "酒馆", "宴会前 酒馆：初遇", "宴会前")
+        val after = EntryAdd(Section.RECENT_EVENTS, "酒馆", "宴会次日 酒馆：重逢", "宴会次日")
+        assertThrows(IllegalArgumentException::class.java) {
+            SummaryStateReducer.bootstrap(listOf(before, after), today = null, timeMode = mode)
+        }
+        val state = SummaryStateReducer.bootstrap(listOf(before), today = null, timeMode = mode)
+        assertThrows(IllegalArgumentException::class.java) {
+            SummaryStateReducer.apply(state, SummaryPatch(adds = listOf(after)), today = null, timeMode = mode)
+        }
+        val updated = SummaryStateReducer.apply(state, SummaryPatch(adds = listOf(after.copy(topic = "酒馆重逢"))),
+            today = null, timeMode = mode).state
+        assertEquals(listOf("宴会前", "宴会次日"), updated.recentEvents.map { it.eventDate })
+        assertEquals(listOf("初遇", "重逢"), updated.recentEvents.map { it.content.substringAfter("：") })
+    }
+
+    @Test fun storyMergesCannotLoseDifferentDatesOrMoveDatedEventsIntoUndatedSections() {
+        val mode = CompressionTimeMode.STORY_TIME
+        val state = SummaryStateReducer.bootstrap(listOf(
+            EntryAdd(Section.RECENT_EVENTS, "初遇", "在酒馆初遇", "宴会前"),
+            EntryAdd(Section.RECENT_EVENTS, "重逢", "在酒馆重逢", "宴会次日"),
+        ), today = null, timeMode = mode)
+        for (target in listOf(Section.RECENT_EVENTS, Section.STABLE_FACTS)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                SummaryStateReducer.apply(state, SummaryPatch(merges = listOf(
+                    EntryMerge(listOf("E1", "E2"), target, topic = "酒馆", content = "初遇并重逢"))),
+                    today = null, timeMode = mode)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SummaryStateReducer.apply(state, SummaryPatch(merges = listOf(
+                EntryMerge(listOf("E1"), Section.STABLE_FACTS, topic = "相识", content = "已结识"))),
+                today = null, timeMode = mode)
+        }
+        val retained = SummaryStateReducer.apply(state, SummaryPatch(merges = listOf(
+            EntryMerge(listOf("E1"), Section.RECENT_EVENTS, topic = "初遇精简", content = "酒馆结识"))),
+            today = null, timeMode = mode).state
+        assertEquals(setOf("宴会前", "宴会次日"), retained.recentEvents.map { it.eventDate }.toSet())
+    }
+
     private val today = LocalDate(2027, 1, 2)
     private val state = CompressedSummaryState(
         compressionEpoch = 3,
@@ -304,5 +346,22 @@ class SummaryStateReducerTest {
         assertTrue(rendered.contains("\n- 12-16 面试：通过一面"))
         assertFalse(rendered.contains("12-16 12-16"))
         assertTrue(rendered.contains("\n- 12-16：全天复盘"))
+    }
+
+    @Test fun entryUpdateCanAdvanceRecentEventDateAndStripsDuplicatePrefix() {
+        val initial = CompressedSummaryState(
+            compressionEpoch = 1,
+            recentEvents = listOf(SummaryEntry("E1", "电热毯猜想", "19日便秘", 0, 1, "2026-12-19")),
+        )
+        val updated = SummaryStateReducer.apply(
+            initial,
+            SummaryPatch(
+                updates = listOf(EntryUpdate("E1", "2026-12-20 电热毯与B2", "12-20 尿液变荧光色", "2026-12-20")),
+            ),
+            today = today,
+        ).state.recentEvents.single()
+        assertEquals("2026-12-20", updated.eventDate)
+        assertEquals("电热毯与B2", updated.topic)
+        assertEquals("尿液变荧光色", updated.content)
     }
 }

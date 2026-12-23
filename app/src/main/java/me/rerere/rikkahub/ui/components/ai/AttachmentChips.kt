@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
 import androidx.core.net.toUri
 import coil3.compose.AsyncImage
+import me.rerere.rikkahub.ui.components.ui.StickerImage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
@@ -70,6 +71,13 @@ internal fun MediaFileInputRow(
             .padding(horizontal = 6.dp, vertical = 6.dp)
             .horizontalScroll(rememberScrollState())
     ) {
+        state.pendingStickers.forEachIndexed { index, sticker ->
+            AttachmentChip(
+                title = sticker.description,
+                leading = { StickerImage(sticker.url, null, Modifier.size(34.dp)) },
+                onRemove = { state.removeSticker(index) },
+            )
+        }
         state.messageContent.fastForEach { part ->
             when (part) {
                 is UIMessagePart.Image -> {

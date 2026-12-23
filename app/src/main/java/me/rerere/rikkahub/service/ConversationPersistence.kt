@@ -29,6 +29,9 @@ internal fun Conversation.rollbackSummarySave(attempt: Conversation, previous: C
         compressedSummary = previous.compressedSummary,
         compressedSummaryStateJson = previous.compressedSummaryStateJson,
         compressedMessageNodeIds = previous.compressedMessageNodeIds,
+        compressionUndoSnapshot = if (compressionUndoSnapshot == attempt.compressionUndoSnapshot) previous.compressionUndoSnapshot else compressionUndoSnapshot,
+        compressionTimeMode = if (compressionTimeMode == attempt.compressionTimeMode) previous.compressionTimeMode else compressionTimeMode,
+        compressionTimeModeConfirmed = if (compressionTimeModeConfirmed == attempt.compressionTimeModeConfirmed) previous.compressionTimeModeConfirmed else compressionTimeModeConfirmed,
         autoCompressConfig = if (autoCompressConfig == attempt.autoCompressConfig) previous.autoCompressConfig else autoCompressConfig,
     ).normalizeCompressionState()
 }
@@ -136,7 +139,10 @@ internal class ConversationPersistence(
                         if (updated.messageNodes === previous.messageNodes &&
                             (updated.compressedSummary != previous.compressedSummary ||
                                 updated.compressedSummaryStateJson != previous.compressedSummaryStateJson ||
-                                updated.compressedMessageNodeIds != previous.compressedMessageNodeIds)
+                                updated.compressedMessageNodeIds != previous.compressedMessageNodeIds ||
+                                updated.compressionUndoSnapshot != previous.compressionUndoSnapshot ||
+                                updated.compressionTimeMode != previous.compressionTimeMode ||
+                                updated.compressionTimeModeConfirmed != previous.compressionTimeModeConfirmed)
                         ) {
                             session.updateInitializedState { it.rollbackSummarySave(updated, previous) }
                         }
@@ -189,7 +195,7 @@ internal class ConversationPersistence(
                 if (!createIfMissing && !repository.existsConversationById(conversationId)) return@withPersistence false
                 session.initializeState {
                     loadPersistedConversation(session)
-                        ?: Conversation.ofId(conversationId, assistant.id).copy(title = assistant.name.ifBlank { "AI" })
+                        ?: newExternalConversation(conversationId, assistant)
                 }
                 if (session.isGenerating || !canAppend()) return@withPersistence false
                 val updated = session.updateState { current ->

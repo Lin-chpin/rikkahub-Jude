@@ -130,7 +130,7 @@
   <string name="assistant_page_max_tokens_no_token_limit">No token limit</string>
   <string name="assistant_page_memory">Long-term Memory</string>
   <string name="assistant_page_memory_count">Memory: %d</string>
-  <string name="assistant_page_memory_desc">Always included in conversation context to remember names, preferences, and long-term details</string>
+  <string name="assistant_page_memory_desc">The app writes memories during compression. The chat model does not call memory tools.</string>
   <string name="assistant_page_message_template">Message Content Template</string>
   <string name="assistant_page_message_template_desc">Controls the content format of chat messages before being sent to the LLM, usually no need to modify</string>
   <string name="assistant_page_message_template_missing_message">Template does not contain {{ message }}, user messages will not be sent</string>
@@ -1394,7 +1394,7 @@
   <string name="chat_page_compress_keep_help">Choose based on message length and actual context tokens. Short roleplay messages may need 30–60 messages for continuity; long replies or many tools may need fewer.</string>
   <string name="chat_page_compress_keep_error">Enter a positive whole number of recent messages to keep.</string>
   <string name="assistant_page_emergent_memory">Emergent Memory</string>
-  <string name="assistant_page_emergent_memory_desc">AI stores specific events in a lorebook and recalls them when related keywords appear</string>
+  <string name="assistant_page_emergent_memory_desc">The app writes memories during compression. The chat model does not call memory tools.</string>
     <string name="quote_reply">Reply with quote</string>
     <string name="quote_user">You</string>
     <string name="quote_self">Yourself</string>
@@ -1407,5 +1407,22 @@
     <string name="reply_stopped_safety">The model provider stopped this reply for safety reasons (%1$s)</string>
     <string name="reply_stopped_limit">The reply reached the model’s length limit (%1$s)</string>
     <string name="reply_stopped_server">The model provider interrupted this reply (%1$s)</string>
+  <string name="compression_time_mode">Time mode</string>
+  <string name="compression_time_real">Real time</string>
+  <string name="compression_time_story">Story time</string>
+  <string name="compression_time_real_hint">Enables time reminders. Chat and compression share the user messages\' actual timestamps.</string>
+  <string name="compression_time_story_hint">Disables time reminders and automatic dates. Preserve story events, outcomes and sequence without expiring them by date or compression round.</string>
+  <string name="compression_time_remember">Use for this assistant\'s new conversations</string>
+  <string name="compression_time_first_title">Choose a time mode</string>
+  <string name="compression_time_first_hint">This choice becomes this assistant\'s default for new conversations. Existing conversations keep their mode. You can change it in the compression dialog.</string>
+  <string name="compression_undo_last">Undo last compression</string>
+  <string name="compression_undo_no_record">No undo record. After a successful compression or deduplication in this version, you can undo it once.</string>
+  <string name="compression_undo_unavailable">No usable undo record, or the relevant history has changed.</string>
+  <string name="compression_trigger_window_warning">The trigger reaches or exceeds the chat model capacity. Lower it or choose another model. Your entered trigger will still be respected.</string>
+  <string name="compression_undo_busy">Wait for the current response to finish before undoing compression.</string>
+  <string name="compression_time_assistant_default_hint">Set the time mode for new conversations. On uses real time and off uses story time. Change existing conversations in their compression dialog.</string>
+  <string name="compression_time_existing_hint">Switching changes time handling for subsequent requests and does not automatically rewrite the saved summary.</string>
+  <string name="compression_time_assistant_default">Time reminders for new conversations</string>
+  <string name="compression_operation_in_progress">Working…</string>
 </resources>
 

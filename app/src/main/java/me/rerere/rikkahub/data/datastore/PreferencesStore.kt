@@ -44,6 +44,7 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV2Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Sticker
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
@@ -76,6 +77,7 @@ private val Context.settingsStore by preferencesDataStore(
             PreferenceStoreV2Migration(),
             PreferenceStoreV3Migration(),
             AssistantChatStyleMigration,
+            AssistantStickerMigration,
             VoiceWorldbookMigration,
         )
     }
@@ -111,6 +113,8 @@ class SettingsStore(
         val SUGGESTION_MODEL = stringPreferencesKey("suggestion_model")
         val IMAGE_GENERATION_MODEL = stringPreferencesKey("image_generation_model")
         val IMAGE_REFERENCE_CONFIG = stringPreferencesKey("image_reference_config")
+        val STICKERS = stringPreferencesKey("stickers")
+        val STICKERS_ENABLED = booleanPreferencesKey("stickers_enabled")
         val IMAGE_GENERATION_OPENAI_CONFIG = stringPreferencesKey("image_generation_openai_config")
         val TITLE_PROMPT = stringPreferencesKey("title_prompt")
         val TRANSLATION_PROMPT = stringPreferencesKey("translation_prompt")
@@ -206,6 +210,7 @@ class SettingsStore(
                 suggestionModelId = preferences[SUGGESTION_MODEL]?.let { Uuid.parse(it) }
                     ?: DEFAULT_AUTO_MODEL_ID,
                 imageGenerationModelId = preferences[IMAGE_GENERATION_MODEL]?.let { Uuid.parse(it) } ?: Uuid.random(),
+                stickers = preferences[STICKERS]?.let { JsonInstant.decodeFromString<List<Sticker>>(it) }.orEmpty(),
                 imageReferenceConfig = preferences[IMAGE_REFERENCE_CONFIG]?.let {
                     JsonInstant.decodeFromString<ImageReferenceConfig>(it)
                 } ?: ImageReferenceConfig(),
@@ -589,6 +594,23 @@ private fun MutablePreferences.writeChatStyleSettings(display: DisplaySetting, a
     this[SettingsStore.ASSISTANTS] = JsonInstant.encodeToString(migrated)
 }
 
+// 旧全局开关仅对升级时已有的助手生效。写入助手列表和移除旧键须在同一事务完成。
+internal object AssistantStickerMigration : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences) = currentData[SettingsStore.STICKERS_ENABLED] != null
+
+    override suspend fun migrate(currentData: Preferences): Preferences = currentData.toMutablePreferences().apply {
+        if (remove(SettingsStore.STICKERS_ENABLED) == true) {
+            val assistants = JsonInstant.decodeFromString<List<Assistant>>(this[SettingsStore.ASSISTANTS] ?: "[]")
+            this[SettingsStore.ASSISTANTS] = JsonInstant.encodeToString(assistants.withLegacyStickerAccess(true))
+        }
+    }
+
+    override suspend fun cleanUp() = Unit
+}
+
+internal fun List<Assistant>.withLegacyStickerAccess(enabled: Boolean): List<Assistant> =
+    if (enabled) ifEmpty { DEFAULT_ASSISTANTS }.map { it.copy(enableStickers = true) } else this
+
 private fun persistSettings(preferences: MutablePreferences, settings: Settings) {
         preferences[SettingsStore.DYNAMIC_COLOR] = settings.dynamicColor
         preferences[SettingsStore.THEME_ID] = settings.themeId
@@ -599,7 +621,7 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.LIQUID_GLASS_WORKSPACE_BLUR] = settings.liquidGlassWorkspaceBlur.coerceIn(0, 60)
         preferences[SettingsStore.CUSTOM_THEMES] = JsonInstant.encodeToString(settings.customThemes)
         preferences[SettingsStore.DEVELOPER_MODE] = settings.developerMode
-        preferences.writeChatStyleSettings(settings.displaySetting, settings.assistants)
+        preferences.writeChatStyleSettings(settings.displaySetting, settings.assistants.withLegacyStickerAccess(settings.stickersEnabled))
 
         preferences[SettingsStore.ENABLE_WEB_SEARCH] = settings.enableWebSearch
         preferences[SettingsStore.SEND_SESSION_ID_FOR_API_KEY] = settings.sendSessionIdForApiKey
@@ -610,6 +632,8 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.SUGGESTION_MODEL] = settings.suggestionModelId.toString()
         preferences[SettingsStore.IMAGE_GENERATION_MODEL] = settings.imageGenerationModelId.toString()
         preferences[SettingsStore.IMAGE_REFERENCE_CONFIG] = JsonInstant.encodeToString(settings.imageReferenceConfig)
+        preferences[SettingsStore.STICKERS] = JsonInstant.encodeToString(settings.stickers)
+        preferences.remove(SettingsStore.STICKERS_ENABLED)
         preferences[SettingsStore.IMAGE_GENERATION_OPENAI_CONFIG] =
             JsonInstant.encodeToString(settings.imageGenerationOpenAIConfig)
         preferences[SettingsStore.TITLE_PROMPT] = settings.titlePrompt
@@ -737,6 +761,9 @@ data class Settings(
     val usageReminderState: UsageReminderState = UsageReminderState(),
     val sponsorAlertDismissedAt: Int = 0,
     val sendSessionIdForApiKey: Boolean = false,
+    val stickers: List<Sticker> = emptyList(),
+    // 仅用于读取旧版完整设置备份，运行时开关随助手保存。
+    val stickersEnabled: Boolean = false,
 ) {
     companion object {
         // 构造一个用于初始化的settings, 但它不能用于保存，防止使用初始值存储

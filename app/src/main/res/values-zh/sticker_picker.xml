@@ -1,0 +1,12 @@
+<resources>
+    <string name="sticker_picker_title">表情包</string>
+    <string name="sticker_picker_open">打开表情包</string>
+    <string name="sticker_picker_empty">还没有表情包，请到「设置 → 通用设置 → 表情包」添加或导入。</string>
+    <string name="sticker_picker_send">添加到待发送区</string>
+    <string name="sticker_picker_preview">预览表情包</string>
+    <string name="workspace_reasoning">思考推理</string>
+    <string name="sticker_picker_search">搜索描述或分组</string>
+    <string name="sticker_picker_all">全部</string>
+    <string name="sticker_picker_ungrouped">未分组</string>
+    <string name="sticker_picker_no_matches">没有匹配的表情包</string>
+</resources>

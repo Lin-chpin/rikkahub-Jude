@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
+import me.rerere.rikkahub.data.model.undoLastCompression
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.PersistedConversationNodes
 import java.util.concurrent.atomic.AtomicInteger
@@ -165,6 +166,16 @@ class ConversationSession(
             }
         }
         job?.start()
+    }
+
+    internal fun undoCompressionState(
+        current: Conversation,
+        busyMessage: String,
+        unavailableMessage: String,
+    ): Conversation = synchronized(stateLock) {
+        // The persistence callback already owns this lock, also used when registering a new reply.
+        check(getJob()?.isCompleted != false) { busyMessage }
+        checkNotNull(current.undoLastCompression()) { unavailableMessage }
     }
 
     fun getJob(): Job? = _generationJob.value

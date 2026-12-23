@@ -166,6 +166,12 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                         headlineContent = { Text(stringResource(R.string.setting_page_preferences)) },
                     )
                     item(
+                        onClick = { navController.navigate(Screen.Stickers) },
+                        leadingContent = { Text("🙂") },
+                        headlineContent = { Text(stringResource(R.string.stickers_title)) },
+                        supportingContent = { Text(stringResource(R.string.stickers_summary, settings.stickers.size)) },
+                    )
+                    item(
                         onClick = { navController.navigate(Screen.SettingImageReference) },
                         leadingContent = { Icon(HugeIcons.ImageUpload, null) },
                         headlineContent = { Text(stringResource(R.string.image_reference_title)) },

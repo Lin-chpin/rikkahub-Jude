@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.MessageQuote
+import me.rerere.rikkahub.data.model.Sticker
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.ai.util.GenerationTimingTrace
@@ -44,6 +45,9 @@ import me.rerere.rikkahub.data.voice.VoiceCallCompletion
 import me.rerere.rikkahub.data.voice.VoiceCallVisualSendStatus
 import me.rerere.rikkahub.data.voice.withStandaloneVoiceCallSummary
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.CompressionTimeMode
+import me.rerere.rikkahub.service.withCompressionTimeMode
+import me.rerere.rikkahub.service.updateAssistantCompressionTimeDefault
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
@@ -261,12 +265,14 @@ class ChatVM(
         onVoiceCallVisualSendStatus: ((VoiceCallVisualSendStatus) -> Unit)? = null,
         voiceCallInputTiming: GenerationTimingTrace? = null,
         quote: MessageQuote? = null,
+        stickers: List<Sticker> = emptyList(),
     ) {
-        if (content.isEmptyInputMessage()) return
+        if (stickers.isEmpty() && content.isEmptyInputMessage()) return
         analytics.logEvent("ai_send_message", null)
 
         chatService.sendMessage(
             quote = quote,
+            stickers = stickers,
             conversationId = _conversationId,
             content = content,
             answer = answer,
@@ -280,12 +286,37 @@ class ChatVM(
         )
     }
 
-    fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
-        if (parts.isEmptyInputMessage()) return
+    fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid, stickers: List<Sticker> = emptyList()) {
+        if (stickers.isEmpty() && parts.isEmptyInputMessage()) return
         analytics.logEvent("ai_edit_message", null)
 
         viewModelScope.launch {
-            chatService.editMessage(_conversationId, messageId, parts)
+            chatService.editMessage(_conversationId, messageId, parts, stickers)
+        }
+    }
+
+    fun saveCompressionTimeMode(mode: CompressionTimeMode, rememberForAssistant: Boolean): Job =
+        viewModelScope.launch {
+            try {
+                val assistantId = conversation.value.assistantId
+                settingsStore.update {
+                    it.updateAssistantCompressionTimeDefault(assistantId, mode, rememberForAssistant)
+                }
+                chatService.mutateConversation(_conversationId) { current ->
+                    current.withCompressionTimeMode(mode)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                chatService.addError(error, _conversationId)
+                throw CancellationException("Could not save compression time mode", error)
+            }
+        }
+
+    fun undoLastCompression(): Job = viewModelScope.launch {
+        chatService.undoLastCompression(_conversationId).onFailure {
+            chatService.addError(it, _conversationId)
+            throw CancellationException("Could not undo compression", it)
         }
     }
 

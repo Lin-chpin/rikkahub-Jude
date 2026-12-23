@@ -38,6 +38,9 @@ data class Conversation(
     @Transient
     val newConversation: Boolean = false,
     val compressedSummaryStateJson: String? = null,
+    val compressionTimeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
+    val compressionTimeModeConfirmed: Boolean = true,
+    val compressionUndoSnapshot: CompressionUndoSnapshot? = null,
 ) {
     val files: List<Uri>
         get() {
@@ -164,8 +167,9 @@ data class Conversation(
         expectedMessages: Map<Uuid, UIMessage> = emptyMap(),
         expectedSummaryStateJson: String? = null,
         newSummaryStateJson: String? = null,
+        expectedTimeMode: CompressionTimeMode? = null,
     ): Conversation? {
-        if (newSummary.isNullOrBlank()) return null
+        if (newSummary.isNullOrBlank() || (expectedTimeMode != null && compressionTimeMode != expectedTimeMode)) return null
 
         val normalized = normalizeCompressionState()
         if (
@@ -198,7 +202,7 @@ data class Conversation(
             compressedSummaryStateJson = newSummaryStateJson,
             compressedMessageNodeIds = normalized.activeCompressedMessageNodeIds + applicableNodeIds,
             autoCompressConfig = newAutoCompressConfig ?: normalized.autoCompressConfig,
-        ).normalizeCompressionState()
+        ).normalizeCompressionState().withCompressionUndoSnapshotFrom(normalized)
     }
 
     /**

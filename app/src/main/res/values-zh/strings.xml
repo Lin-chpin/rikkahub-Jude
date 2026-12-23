@@ -124,7 +124,7 @@
   <string name="assistant_page_max_tokens_no_token_limit">无Token限制</string>
   <string name="assistant_page_memory">长期记忆</string>
   <string name="assistant_page_memory_count">记忆: %d</string>
-  <string name="assistant_page_memory_desc">常驻对话上下文，用于记住称呼、偏好与长期设定</string>
+  <string name="assistant_page_memory_desc">压缩时由 APP 统一编写，模型不调用</string>
   <string name="assistant_page_message_template">聊天内容模板</string>
   <string name="assistant_page_message_template_desc">控制聊天消息在发送给LLM之前的内容格式，通常不需要修改</string>
   <string name="assistant_page_message_template_missing_message">模板不包含 {{ message }}，用户消息将不会被发送</string>
@@ -1358,7 +1358,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_compress_keep_help">请根据平时消息长短和实际上下文 token 数填写。短消息角色聊天可保留 30–60 条保持连贯，长回复或多工具场景可适当减少。</string>
   <string name="chat_page_compress_keep_error">请填写要保留的最近消息条数，必须为大于 0 的整数。</string>
   <string name="assistant_page_emergent_memory">浮现记忆</string>
-  <string name="assistant_page_emergent_memory_desc">AI 将具体事件写入世界书，聊到相关关键词时自动浮现</string>
+  <string name="assistant_page_emergent_memory_desc">压缩时由 APP 统一编写，模型不调用</string>
     <string name="quote_reply">引用回复</string>
     <string name="quote_user">你</string>
     <string name="quote_self">自己</string>
@@ -1371,4 +1371,21 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="reply_stopped_safety">回复被模型服务端安全策略中断 (%1$s)</string>
     <string name="reply_stopped_limit">回复达到模型长度上限，已中断 (%1$s)</string>
     <string name="reply_stopped_server">回复被模型服务端中断 (%1$s)</string>
+  <string name="compression_time_mode">时间模式</string>
+  <string name="compression_time_real">真实时间</string>
+  <string name="compression_time_story">剧情时间</string>
+  <string name="compression_time_real_hint">自动开启时间提醒，聊天和压缩共用用户消息的真实时间。</string>
+  <string name="compression_time_story_hint">自动关闭时间提醒，不补现实日期；保留剧情事件、结果与顺序，不按时间或轮次过期。</string>
+  <string name="compression_time_remember">设为此助手的新会话默认值</string>
+  <string name="compression_time_first_title">选择时间模式</string>
+  <string name="compression_time_first_hint">本次选择将记为此助手的默认值，以后新会话自动沿用。已有会话不受影响，可在压缩弹窗修改。</string>
+  <string name="compression_undo_last">撤销上一次压缩</string>
+  <string name="compression_undo_no_record">暂无可撤销记录。升级后首次成功压缩或去重后可撤销一次。</string>
+  <string name="compression_undo_unavailable">暂无可用的撤销记录，或相关历史已经改变。</string>
+  <string name="compression_trigger_window_warning">触发上限达到或超过聊天模型容量，请降低上限或更换模型；当前设置仍会按填写值触发。</string>
+  <string name="compression_undo_busy">请等待当前回复结束后再撤销压缩。</string>
+  <string name="compression_time_assistant_default_hint">设置新会话的默认时间模式。开启为真实时间，关闭为剧情时间。已有会话请在压缩弹窗修改。</string>
+  <string name="compression_time_existing_hint">切换只影响后续请求的时间处理，不会自动重写已有摘要。</string>
+  <string name="compression_time_assistant_default">新会话时间提醒</string>
+  <string name="compression_operation_in_progress">正在处理…</string>
 </resources>

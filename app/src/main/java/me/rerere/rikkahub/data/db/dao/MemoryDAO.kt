@@ -3,12 +3,27 @@ package me.rerere.rikkahub.data.db.dao
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
 
 @Dao
 interface MemoryDAO {
+    // A user edit during the merge request invalidates the model's comparison, even on insert.
+    @Transaction
+    suspend fun commitCompressionMemory(scopeId: String, expected: Set<MemoryEntity>, value: MemoryEntity): Boolean {
+        if (value.assistantId != scopeId || getMemoriesOfAssistant(scopeId).toSet() != expected) return false
+        if (expected.any { it.content.trim() == value.content.trim() }) return false
+        if (value.id == 0) {
+            insertMemory(value)
+        } else {
+            if (expected.none { it.id == value.id }) return false
+            updateMemory(value)
+        }
+        return true
+    }
+
     @Query("SELECT * FROM memoryentity WHERE assistant_id = :assistantId")
     fun getMemoriesOfAssistantFlow(assistantId: String): Flow<List<MemoryEntity>>
 

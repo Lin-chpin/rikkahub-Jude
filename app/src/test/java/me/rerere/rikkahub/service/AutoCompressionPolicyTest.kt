@@ -9,6 +9,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.withResponseUsage
 import me.rerere.rikkahub.data.ai.compressionUsageContextVersion
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -59,7 +61,7 @@ class AutoCompressionPolicyTest {
         assertNull(legacy.triggerTokens)
         assertEquals(true, plan(conversation(TokenUsage(promptTokens = 5000)), legacy)?.compressVisibleNodes)
         assertEquals(true, plan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = 0))?.compressVisibleNodes)
-        assertEquals(true, plan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = Int.MAX_VALUE))?.compressVisibleNodes)
+        assertNull(plan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = Int.MAX_VALUE)))
     }
 
     @Test
@@ -170,16 +172,16 @@ class AutoCompressionPolicyTest {
         assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), defaultTrigger, largeBudget, chatTrigger)?.compressVisibleNodes)
         assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 16_000)), defaultTrigger, largeBudget))
         assertEquals(1_000, effectiveAutoCompressionTriggerTokens(largeBudget, 200_000, config))
-        assertEquals(108_800, effectiveAutoCompressionTriggerTokens(largeBudget, 200_000))
+        assertEquals(200_000, effectiveAutoCompressionTriggerTokens(largeBudget, 200_000))
     }
 
     @Test
-    fun `large model defaults to 128k trigger and respects custom trigger capped by safety ceiling`() {
+    fun `large model defaults to chat capacity and explicit triggers are never capped`() {
         val millionBudget = budget.copy(modelContextTokens = 1_000_000, autoCompressTriggerTokens = 850_000)
-        assertEquals(128_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, null))
-        assertEquals(128_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, AutoCompressConfig(triggerTokens = null)))
-        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 127_999)), AutoCompressConfig(keepRecentMessages = 1), millionBudget, 850_000))
-        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 128_000)), AutoCompressConfig(keepRecentMessages = 1), millionBudget, 850_000)?.compressVisibleNodes)
+        assertEquals(850_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, null))
+        assertEquals(850_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, AutoCompressConfig(triggerTokens = null)))
+        assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = 849_999)), AutoCompressConfig(keepRecentMessages = 1), millionBudget, 850_000))
+        assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 850_000)), AutoCompressConfig(keepRecentMessages = 1), millionBudget, 850_000)?.compressVisibleNodes)
 
         val custom200k = AutoCompressConfig(keepRecentMessages = 1, triggerTokens = 200_000)
         assertEquals(200_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, custom200k))
@@ -187,8 +189,31 @@ class AutoCompressionPolicyTest {
         assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 200_000)), custom200k, millionBudget, 850_000)?.compressVisibleNodes)
 
         val custom950k = AutoCompressConfig(keepRecentMessages = 1, triggerTokens = 950_000)
-        assertEquals(850_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, custom950k))
-        assertEquals(48_000, effectiveAutoCompressionTriggerTokens(millionBudget, 48_000, custom200k))
+        assertEquals(950_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, custom950k))
+        assertEquals(200_000, effectiveAutoCompressionTriggerTokens(millionBudget, 48_000, custom200k))
+    }
+
+    @Test
+    fun `explicit threshold survives a smaller compression model and chat window`() {
+        val small = budget.copy(modelContextTokens = 128_000, autoCompressTriggerTokens = 108_800)
+        val custom = config.copy(triggerTokens = 200_000)
+        for (usage in listOf(108_800, 128_000, 199_999)) {
+            assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = usage)), custom, small, 48_000))
+        }
+        assertEquals(AutoCompressionPlan(1, true),
+            autoCompressionPlan(conversation(TokenUsage(promptTokens = 200_000)), custom, small, 48_000))
+        assertEquals(850_000, effectiveAutoCompressionTriggerTokens(small, 850_000))
+        assertEquals(108_800, effectiveAutoCompressionTriggerTokens(small, null))
+    }
+
+    @Test
+    fun `chat window warning does not silently change a saved trigger`() {
+        assertFalse(compressionTriggerExceedsChatWindow(null, 128_000))
+        assertFalse(compressionTriggerExceedsChatWindow(200_000, null))
+        assertFalse(compressionTriggerExceedsChatWindow(127_999, 128_000))
+        assertTrue(compressionTriggerExceedsChatWindow(128_000, 128_000))
+        assertTrue(compressionTriggerExceedsChatWindow(200_000, 128_000))
+        assertFalse(compressionTriggerExceedsChatWindow(0, 128_000))
     }
 
     @Test
@@ -219,5 +244,38 @@ class AutoCompressionPolicyTest {
         )
         val estimated = currentCompressionContextTokens(conv)
         assertTrue("Expected compact estimate without reasoning/metadata bloat, got $estimated", estimated < 100L)
+    }
+
+    @Test
+    fun `fallback estimation includes static prompt and tool overhead without double counting real usage`() {
+        val convWithoutUsage = Conversation(
+            assistantId = Uuid.random(),
+            messageNodes = listOf(MessageNode.of(UIMessage.user("你好"))),
+            compressedSummary = "摘要",
+        )
+        val baseEstimate = currentCompressionContextTokens(convWithoutUsage)
+        val assistant = Assistant(
+            systemPrompt = "系统设定".repeat(200),
+            webSearchEnabled = true,
+            enableMemory = true,
+            enableEmergentMemory = true,
+        )
+        val overhead = estimateStaticContextOverheadTokens(Settings(assistants = listOf(assistant)), assistant, convWithoutUsage)
+        assertTrue("Expected positive static overhead, got $overhead", overhead > 1000L)
+        val disabled = assistant.copy(enableMemory = false, enableEmergentMemory = false)
+        val custom = assistant.copy(allowConversationSystemPrompt = true)
+        assertEquals(overhead, estimateStaticContextOverheadTokens(Settings(assistants = listOf(custom)), custom, convWithoutUsage.copy(customSystemPrompt = null)))
+        assertEquals(overhead, estimateStaticContextOverheadTokens(Settings(assistants = listOf(disabled)), disabled, convWithoutUsage))
+        assertEquals(baseEstimate + overhead, currentCompressionContextTokens(convWithoutUsage, overhead))
+
+        val version = compressionUsageContextVersion(convWithoutUsage.compressedSummary, convWithoutUsage.activeCompressedMessageNodeIds)
+        val convWithUsage = convWithoutUsage.copy(
+            messageNodes = convWithoutUsage.messageNodes + MessageNode.of(
+                UIMessage.assistant("好的").copy(
+                    usage = TokenUsage(promptTokens = 26_000, completionTokens = 200, promptTokensReported = true, contextVersion = version),
+                ),
+            ),
+        )
+        assertEquals(26_200L, currentCompressionContextTokens(convWithUsage, overhead))
     }
 }

@@ -522,7 +522,12 @@ internal fun MessagePartsBlock(
         }
         (heartbeatTools + orderedParts).groupMessageParts()
     }
-    val assistantBubblePlans = remember(groupedParts, momentsAssistant) {
+    val stickerParts = remember(groupedParts, annotations, role) {
+        if (role == MessageRole.ASSISTANT || role == MessageRole.USER) {
+            projectStickers(groupedParts, annotations)
+        } else emptyMap()
+    }
+    val assistantBubblePlans = remember(groupedParts, momentsAssistant, stickerParts) {
         var remaining = MAX_ASSISTANT_TEXT_BUBBLES
         if (!momentsAssistant) {
             emptyMap()
@@ -530,6 +535,7 @@ internal fun MessagePartsBlock(
             buildMap {
                 groupedParts.filterIsInstance<MessagePartBlock.ContentBlock>().forEach { block ->
                     val text = block.part as? UIMessagePart.Text ?: return@forEach
+                    if (block.index in stickerParts) return@forEach
                     val segments = text.text.splitAssistantTextSegments(remaining)
                     remaining -= segments.size
                     put(block.index, AssistantBubblePlan(text.text, segments))
@@ -591,7 +597,9 @@ internal fun MessagePartsBlock(
             is MessagePartBlock.ContentBlock -> key(block.index) {
                 when (val part = block.part) {
                     is UIMessagePart.Text -> {
-                        if (role == MessageRole.USER) {
+                        if (role == MessageRole.USER && block.index in stickerParts) {
+                            StickerContent(stickerParts.getValue(block.index)) { text -> Text(text) }
+                        } else if (role == MessageRole.USER) {
                             val userContent = part.text.replaceRegexes(
                                 assistant = assistant,
                                 scope = AssistantAffectScope.USER,
@@ -641,6 +649,21 @@ internal fun MessagePartsBlock(
                                         userTextContent()
                                     }
                                 }
+                            }
+                        } else if (block.index in stickerParts) {
+                            StickerContent(stickerParts.getValue(block.index)) { text ->
+                                AssistantTextContent(
+                                    content = if (momentsAssistant) text else text.replaceRegexes(
+                                        assistant, AssistantAffectScope.ASSISTANT, visual = true, lorebooks = settings.lorebooks,
+                                    ),
+                                    onClickCitation = handleClickCitation,
+                                    selectionEnabled = !loading && onQuote == null,
+                                    showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
+                                    showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
+                                    paragraphBubbleMode = momentsAssistant,
+                                    onTtsSpeak = onTtsSpeak,
+                                    renderScriptedHtml = assistant?.hasScriptedLorebookHtml(settings.lorebooks) == true,
+                                )
                             }
                         } else {
                             val bubblePlan = assistantBubblePlans[block.index]

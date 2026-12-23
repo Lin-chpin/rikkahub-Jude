@@ -9,6 +9,8 @@ import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.prompts.VOICE_CALL_SUMMARY_FORMAT
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.CompressionTimeMode
+import me.rerere.rikkahub.data.model.instructions
 import kotlin.time.Clock
 
 internal suspend fun ProviderManager.generateVoiceCallSummary(
@@ -17,23 +19,25 @@ internal suspend fun ProviderManager.generateVoiceCallSummary(
     speakers: CompressionSpeakers,
     known: CompressionKnownContextData,
     chatModel: Model?,
+    timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
 ): String {
     val generator = CompressionTextGenerator(this, settings, speakers, chatModel)
-    return compressVoiceCall(messages, speakers, known, generator::generatePrompt)
+    return compressVoiceCall(messages, speakers, known, timeMode, generator::generatePrompt)
 }
 
 internal suspend fun compressVoiceCall(
     messages: List<UIMessage>,
     speakers: CompressionSpeakers,
     known: CompressionKnownContextData,
+    timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
     generate: suspend (String) -> String?,
 ): String {
     val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
-    val transcript = renderConversationCompressionMessages(messages, today, speakers, ::VoiceTranscriptEntry)
+    val transcript = renderConversationCompressionMessages(messages, today, speakers, timeMode, ::VoiceTranscriptEntry)
     check(transcript.isNotEmpty()) { "通话记录没有可压缩的对话内容" }
 
     fun prompt(content: String, instructions: String) =
-        renderVoiceCallCompressionPrompt(speakers, content, known.promptSection, instructions)
+        renderVoiceCallCompressionPrompt(speakers, content, known.promptSection, listOf(instructions, timeMode.instructions()).filter(String::isNotBlank).joinToString("\n\n"))
 
     suspend fun summarize(content: String, task: String): String {
         val result = generate(prompt(content, "$task\n$VOICE_CALL_SUMMARY_FORMAT"))

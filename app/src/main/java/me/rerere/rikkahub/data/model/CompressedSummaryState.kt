@@ -55,7 +55,11 @@ data class CompressedSummaryState(
         }
     }
 
-    fun isStale(entry: SummaryEntry, today: LocalDate? = null): Boolean {
+    fun isStale(
+        entry: SummaryEntry, today: LocalDate? = null,
+        timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
+    ): Boolean {
+        if (timeMode == CompressionTimeMode.STORY_TIME) return false
         if (!entry.id.startsWith(Section.RECENT_EVENTS.prefix)) return false
         val date = today?.let { parseEventLocalDate(entry.eventDate, it) }
         return if (date != null && today != null) date.daysUntil(today) >= STALE_EVENT_AGE_DAYS
@@ -88,8 +92,10 @@ data class CompressedSummaryState(
         }
     }
 
-    fun renderForPatch(today: LocalDate? = null): String = buildJsonObject {
-        put("compressionEpoch", compressionEpoch)
+    fun renderForPatch(
+        today: LocalDate? = null, timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
+    ): String = buildJsonObject {
+        if (timeMode == CompressionTimeMode.REAL_TIME) put("compressionEpoch", compressionEpoch)
         for (section in Section.entries) {
             put(section.name, buildJsonArray {
                 for (entry in entries(section)) {
@@ -98,11 +104,11 @@ data class CompressedSummaryState(
                         put("topic", entry.topic)
                         put("content", entry.content)
                         entry.eventDate?.let { put("eventDate", it) }
-                        put("age", compressionEpoch - entry.updatedEpoch)
-                        if (section == Section.RECENT_EVENTS && today != null) {
+                        if (timeMode == CompressionTimeMode.REAL_TIME) put("age", compressionEpoch - entry.updatedEpoch)
+                        if (timeMode == CompressionTimeMode.REAL_TIME && section == Section.RECENT_EVENTS && today != null) {
                             parseEventLocalDate(entry.eventDate, today)?.let { put("daysAgo", it.daysUntil(today)) }
                         }
-                        if (isStale(entry, today)) put("status", "[stale_candidate]")
+                        if (isStale(entry, today, timeMode)) put("status", "[stale_candidate]")
                     })
                 }
             })
@@ -119,7 +125,12 @@ data class SummaryPatch(
 )
 
 @Serializable
-data class EntryUpdate(val id: String, val topic: String? = null, val content: String)
+data class EntryUpdate(
+    val id: String,
+    val topic: String? = null,
+    val content: String,
+    val eventDate: String? = null,
+)
 
 @Serializable
 data class EntryMerge(

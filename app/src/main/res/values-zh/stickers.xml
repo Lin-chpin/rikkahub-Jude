@@ -1,0 +1,26 @@
+<resources>
+    <string name="stickers_title">表情包</string>
+    <string name="stickers_summary">共 %1$d 张 · 添加或批量导入</string>
+    <string name="stickers_failure">操作失败，请检查文件格式或存储空间</string>
+    <string name="stickers_report">新增 %1$d 张 / 重复跳过 %2$d 张 / 无效行 %3$d 条</string>
+    <string name="stickers_chat">在聊天中使用表情包</string>
+    <string name="stickers_add">手动添加</string>
+    <string name="stickers_import">批量导入</string>
+    <string name="stickers_hint">支持 DOC、DOCX、TXT 和 JSON。每行一个图片网址和描述，顺序不限。点击图片可编辑，再点可全屏预览。</string>
+    <string name="stickers_conflict">网址重复或表情包已删除</string>
+    <string name="stickers_delete">删除表情包？</string>
+    <string name="stickers_label">画面或情绪描述</string>
+    <string name="stickers_group">分组（可选）</string>
+    <string name="stickers_enabled">允许 AI 使用此表情包</string>
+    <string name="stickers_manage">批量管理</string>
+    <string name="stickers_selected">已选 %1$d 张</string>
+    <string name="stickers_select_all">全选</string>
+    <string name="stickers_clear">取消全选</string>
+    <string name="stickers_enable">启用</string>
+    <string name="stickers_disable">停用</string>
+    <string name="stickers_reload">重新加载</string>
+    <string name="stickers_delete_many">删除选中的 %1$d 张表情包？</string>
+    <string name="stickers_none">未启用</string>
+    <string name="stickers_all_assistants">全部助手</string>
+    <string name="stickers_selected_assistants">已选 %1$d 个助手：%2$s</string>
+</resources>

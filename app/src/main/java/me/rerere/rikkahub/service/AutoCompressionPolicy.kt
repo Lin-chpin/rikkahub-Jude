@@ -8,11 +8,11 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.compressionUsageContextVersion
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
 
 internal const val DEFAULT_FALLBACK_MODEL_CONTEXT_TOKENS = 128_000
-internal const val DEFAULT_AUTO_COMPRESS_TRIGGER_TOKENS = 128_000
 internal const val DEFAULT_AUTO_COMPRESS_KEEP_RECENT = 32
 private const val AUTO_COMPRESS_SAFETY_RATIO = 0.85
 private const val MIN_RESERVED_HEADROOM_TOKENS = 16_000
@@ -84,9 +84,19 @@ internal fun effectiveAutoCompressionTriggerTokens(
     chatModelSafetyTriggerTokens: Int?,
     config: AutoCompressConfig? = null,
 ): Int {
-    val safetyCeiling = minOf(budget.autoCompressTriggerTokens, chatModelSafetyTriggerTokens ?: budget.autoCompressTriggerTokens)
-    val desiredTrigger = config?.triggerTokens?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_TRIGGER_TOKENS
-    return minOf(desiredTrigger, safetyCeiling)
+    // The compression model can split its input. Its capacity must not override a user's trigger.
+    return config?.triggerTokens?.takeIf { it > 0 }
+        ?: chatModelSafetyTriggerTokens?.takeIf { it > 0 }
+        ?: budget.autoCompressTriggerTokens
+}
+
+internal fun compressionTriggerExceedsChatWindow(
+    triggerTokens: Int?,
+    chatModelWindowTokens: Int?,
+): Boolean {
+    val trigger = triggerTokens?.takeIf { it > 0 } ?: return false
+    val window = chatModelWindowTokens?.takeIf { it > 0 } ?: return false
+    return trigger >= window
 }
 
 internal data class AutoCompressionPlan(val keepRecentMessages: Int, val compressVisibleNodes: Boolean)
@@ -96,17 +106,85 @@ internal fun autoCompressionPlan(
     config: AutoCompressConfig?,
     budget: CompressionContextBudget,
     chatModelSafetyTriggerTokens: Int? = null,
+    fixedOverheadTokens: Long = 0L,
 ): AutoCompressionPlan? {
     val needsRecovery = conversation.compressedSummary.isNullOrBlank() &&
         conversation.activeCompressedMessageNodeIds.isNotEmpty()
     val keep = config?.keepRecentMessages?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_KEEP_RECENT
     val threshold = effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)
-    val triggered = conversation.visibleMessageNodes.size > keep && currentCompressionContextTokens(conversation) >= threshold
+    val triggered = conversation.visibleMessageNodes.size > keep &&
+        currentCompressionContextTokens(conversation, fixedOverheadTokens) >= threshold
     if (!triggered && !needsRecovery) return null
     return AutoCompressionPlan(keep, compressVisibleNodes = triggered)
 }
 
-internal fun currentCompressionContextTokens(conversation: Conversation): Long {
+internal fun estimateStaticContextOverheadTokens(
+    settings: Settings,
+    assistant: Assistant,
+    conversation: Conversation,
+): Long {
+    var total = 0L
+    val systemPrompt = if (assistant.allowConversationSystemPrompt && !conversation.customSystemPrompt.isNullOrBlank()) {
+        conversation.customSystemPrompt
+    } else {
+        assistant.systemPrompt
+    }
+    if (systemPrompt.isNotBlank()) total += estimateCompressionTokens(systemPrompt)
+    total += assistant.presetMessages.sumOf { estimateContextMessageTokens(it).toLong() }
+
+    val activeModeIds = if (assistant.allowConversationPromptInjection && conversation.modeInjectionIds.isNotEmpty()) {
+        conversation.modeInjectionIds
+    } else {
+        assistant.modeInjectionIds
+    }
+    settings.modeInjections
+        .filter { it.enabled && it.id in activeModeIds && it.content.isNotBlank() }
+        .forEach { total += estimateCompressionTokens(it.content) }
+
+    val activeLorebookIds = if (assistant.allowConversationPromptInjection && conversation.lorebookIds.isNotEmpty()) {
+        conversation.lorebookIds
+    } else {
+        assistant.lorebookIds
+    }
+    settings.lorebooks
+        .filter { it.enabled && it.id in activeLorebookIds }
+        .forEach { book ->
+            book.entries
+                .filter { it.enabled && it.constantActive && it.content.isNotBlank() }
+                .forEach { total += estimateCompressionTokens(it.content) }
+        }
+
+    // Tool definitions and built-in feature prompts sent alongside every request.
+    total += assistant.localTools.size * 250L
+    if (assistant.webSearchEnabled) total += 400L
+    if (assistant.momentsEnabled) total += 450L
+    if (assistant.anonymousQuestionBoxEnabled) total += 350L
+    if (assistant.enabledSkills.isNotEmpty()) total += 250L + assistant.enabledSkills.size * 120L
+
+    settings.mcpServers
+        .filter { it.id in assistant.mcpServers && it.commonOptions.enable }
+        .forEach { server ->
+            if (server.commonOptions.usageGuide.isNotBlank()) {
+                total += estimateCompressionTokens(server.commonOptions.usageGuide)
+            }
+            server.commonOptions.tools
+                .filter { it.enable }
+                .forEach { tool ->
+                    val toolText = buildString {
+                        append(tool.name)
+                        tool.description?.let { append(' ').append(it) }
+                        tool.inputSchema?.let { append(' ').append(it.toString()) }
+                    }
+                    total += estimateCompressionTokens(toolText)
+                }
+        }
+    return total
+}
+
+internal fun currentCompressionContextTokens(
+    conversation: Conversation,
+    fixedOverheadTokens: Long = 0L,
+): Long {
     val messages = conversation.visibleMessageNodes.map { it.currentMessage }
     val contextVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.activeCompressedMessageNodeIds)
     val lastUsageIndex = messages.indexOfLast { message ->
@@ -120,7 +198,8 @@ internal fun currentCompressionContextTokens(conversation: Conversation): Long {
         return usage.promptTokens.coerceAtLeast(0).toLong() + usage.completionTokens.coerceAtLeast(0) +
             messages.drop(lastUsageIndex + 1).sumOf { estimateContextMessageTokens(it).toLong() }
     }
-    return messages.sumOf { estimateContextMessageTokens(it).toLong() } +
+    return fixedOverheadTokens.coerceAtLeast(0L) +
+        messages.sumOf { estimateContextMessageTokens(it).toLong() } +
         conversation.compressedSummary?.takeIf { it.isNotBlank() }?.let(::estimateCompressionTokens).orZero()
 }
 
@@ -137,6 +216,7 @@ internal fun midTurnCompressionPlan(
     chatModelSafetyTriggerTokens: Int? = null,
     chatModelWindowTokens: Int? = null,
     executedToolsInStep: List<UIMessagePart.Tool>,
+    fixedOverheadTokens: Long = 0L,
 ): AutoCompressionPlan? {
     val visibleCount = conversation.visibleMessageNodes.size
     if (visibleCount <= 2) return null
@@ -148,7 +228,7 @@ internal fun midTurnCompressionPlan(
     // already reads the completed parts, so adding them a second time would overestimate.
     val hasCurrentUsage = latest?.role == MessageRole.ASSISTANT &&
         latestUsage?.promptTokensReported == true && latestUsage.contextVersion == contextVersion
-    val estimated = currentCompressionContextTokens(conversation) +
+    val estimated = currentCompressionContextTokens(conversation, fixedOverheadTokens) +
         if (hasCurrentUsage) estimateToolOutputsTokens(executedToolsInStep) else 0L
     if (estimated < effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)) return null
     if (visibleCount > keep) return AutoCompressionPlan(keep, compressVisibleNodes = true)

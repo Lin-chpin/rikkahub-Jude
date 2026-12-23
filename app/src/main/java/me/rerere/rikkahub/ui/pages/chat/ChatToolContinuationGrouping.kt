@@ -8,6 +8,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.buildUserQuote
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.rikkahub.service.stickerMarker
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.voice.chatVoiceReply
 import me.rerere.rikkahub.data.voice.voiceCallRecord
@@ -81,7 +83,7 @@ internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessa
                         part is UIMessagePart.Text && part.text.isBlank()
                     }
                 },
-                annotations = messages.flatMap { it.annotations }.distinct(),
+                annotations = messages.groupedAnnotations(),
                 createdAt = firstMessage.createdAt,
                 finishedAt = lastMessage.finishedAt,
                 usage = messages.aggregateUsage(),
@@ -104,6 +106,21 @@ internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessa
         }
     }
     return result
+}
+
+private fun List<UIMessage>.groupedAnnotations(): List<UIMessageAnnotation> {
+    if (none { message -> message.annotations.any { it is UIMessageAnnotation.Sticker } }) {
+        return flatMap { it.annotations }.distinct()
+    }
+    // 合并后的序号按所有文本标签计算，未匹配到图片的标签也占一个位置。
+    var offset = 0
+    return flatMap { message ->
+        val adjusted = message.annotations.map {
+            if (it is UIMessageAnnotation.Sticker) it.copy(ordinal = offset + it.ordinal) else it
+        }
+        offset += message.parts.filterIsInstance<UIMessagePart.Text>().sumOf { stickerMarker.findAll(it.text).count() }
+        adjusted
+    }.distinct()
 }
 
 private fun List<UIMessage>.aggregateUsage(): TokenUsage? {
@@ -168,7 +185,10 @@ internal fun resolveGroupedNodeUpdate(
             .withEditedChatVoiceReplySegments(editedSegments)
             .copy(id = editedDisplayMessage.id)
     } else {
-        editedDisplayMessage
+        editedDisplayMessage.copy(
+            annotations = editedDisplayMessage.annotations.filterNot { it is UIMessageAnnotation.Sticker } +
+                targetNode.currentMessage.annotations.filterIsInstance<UIMessageAnnotation.Sticker>()
+        )
     }
     return targetNode.copy(
         messages = targetNode.messages + editedTargetMessage,

@@ -349,7 +349,7 @@ class ConversationCompressionWorkflowTest {
     }
 
     @Test
-    fun `projection folds tools groups days and leaves normal chat messages intact`() {
+    fun `projection folds tools uses user time anchors and leaves normal chat messages intact`() {
         val tool = UIMessagePart.Tool("id", "search_web", "{}",
             output = listOf(UIMessagePart.Text("{\"payload\":\"" + "x".repeat(9000) + "\"}")))
         val messages = listOf(
@@ -360,9 +360,12 @@ class ConversationCompressionWorkflowTest {
         )
         val original = messages.toList()
         val projected = renderConversationCompressionInput(messages, LocalDate.parse("2026-12-09"))
-        assertTrue(projected.contains("[3天前 2026-12-06]"))
-        assertTrue(projected.contains("[昨天 2026-12-08]"))
-        assertTrue(projected.contains("[今天 2026-12-09]"))
+        assertTrue(projected.contains("2026-12-06 09:00:00"))
+        assertFalse(projected.contains("2026-12-08"))
+        assertTrue(projected.contains("2026-12-09 09:00:00"))
+        assertFalse(projected.contains("[3天前"))
+        assertFalse(projected.contains("[昨天"))
+        assertFalse(projected.contains("[今天"))
         assertTrue(projected.contains("[Tool: search_web -> 已调用，结果已折叠]"))
         assertFalse(projected.contains("payload"))
         assertFalse(projected.contains("x".repeat(20)))
