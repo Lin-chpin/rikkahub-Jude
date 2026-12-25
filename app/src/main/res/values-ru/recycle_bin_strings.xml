@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recycle_bin_title">Корзина</string>
+    <string name="recycle_bin_move_title">Переместить в корзину</string>
+    <string name="recycle_bin_move_description">Связанные записи избранного (%1$d) также будут перемещены. Их можно восстановить вместе с беседой.</string>
+    <string name="recycle_bin_count_loading">Проверка связанных записей…</string>
+    <string name="recycle_bin_operation_failed">Не удалось выполнить действие.</string>
+    <string name="recycle_bin_restore_failed">Не удалось восстановить или удалить запись. Для отдельно удалённого избранного сначала восстановите исходную беседу.</string>
+    <string name="recycle_bin_empty">Корзина пуста.</string>
+    <string name="recycle_bin_kind_conversation">Беседа</string>
+    <string name="recycle_bin_restore">Восстановить</string>
+    <string name="recycle_bin_delete_permanently">Удалить навсегда</string>
+    <string name="recycle_bin_permanent_description">После окончательного удаления восстановление невозможно.</string>
+</resources>

@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.dao.MessageFtsPendingDAO
 import me.rerere.rikkahub.data.db.dao.MomentDAO
 import me.rerere.rikkahub.data.db.dao.AnonymousQuestionDAO
+import me.rerere.rikkahub.data.db.dao.RecycleBinDAO
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.FavoriteEntity
@@ -29,13 +30,14 @@ import me.rerere.rikkahub.data.db.entity.MomentProfileEntity
 import me.rerere.rikkahub.data.db.entity.AnonymousQuestionEntity
 import me.rerere.rikkahub.data.db.entity.AnonymousQuestionReplyEntity
 import me.rerere.rikkahub.data.db.entity.AnonymousQuestionProfileEntity
+import me.rerere.rikkahub.data.db.entity.RecycleBinEntity
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.db.migrations.Migration_26_27
 import me.rerere.rikkahub.data.db.migrations.Migration_16_17
 import me.rerere.rikkahub.data.db.migrations.Migration_8_9
 import me.rerere.rikkahub.utils.JsonInstant
 
-const val APP_DATABASE_VERSION = 30
+const val APP_DATABASE_VERSION = 31
 
 @Database(
     entities = [
@@ -46,6 +48,7 @@ const val APP_DATABASE_VERSION = 30
         MessageFtsPendingEntity::class,
         ManagedFileEntity::class,
         FavoriteEntity::class,
+        RecycleBinEntity::class,
         WorkspaceEntity::class,
         MomentEntity::class,
         MomentCommentEntity::class,
@@ -76,6 +79,7 @@ const val APP_DATABASE_VERSION = 30
         AutoMigration(from = 27, to = 28),
         AutoMigration(from = 28, to = 29),
         AutoMigration(from = 29, to = 30),
+        AutoMigration(from = 30, to = 31),
     ]
 )
 @TypeConverters(TokenUsageConverter::class)
@@ -93,6 +97,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun managedFileDao(): ManagedFileDAO
 
     abstract fun favoriteDao(): FavoriteDAO
+
+    abstract fun recycleBinDao(): RecycleBinDAO
 
     abstract fun momentDao(): MomentDAO
 

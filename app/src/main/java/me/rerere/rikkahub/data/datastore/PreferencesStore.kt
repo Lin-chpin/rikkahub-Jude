@@ -45,6 +45,7 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Sticker
+import me.rerere.rikkahub.data.model.normalizeStickerGroups
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
@@ -114,6 +115,7 @@ class SettingsStore(
         val IMAGE_GENERATION_MODEL = stringPreferencesKey("image_generation_model")
         val IMAGE_REFERENCE_CONFIG = stringPreferencesKey("image_reference_config")
         val STICKERS = stringPreferencesKey("stickers")
+        val STICKER_GROUPS = stringPreferencesKey("sticker_groups")
         val STICKERS_ENABLED = booleanPreferencesKey("stickers_enabled")
         val IMAGE_GENERATION_OPENAI_CONFIG = stringPreferencesKey("image_generation_openai_config")
         val TITLE_PROMPT = stringPreferencesKey("title_prompt")
@@ -211,6 +213,9 @@ class SettingsStore(
                     ?: DEFAULT_AUTO_MODEL_ID,
                 imageGenerationModelId = preferences[IMAGE_GENERATION_MODEL]?.let { Uuid.parse(it) } ?: Uuid.random(),
                 stickers = preferences[STICKERS]?.let { JsonInstant.decodeFromString<List<Sticker>>(it) }.orEmpty(),
+                stickerGroups = normalizeStickerGroups(
+                    preferences[STICKER_GROUPS]?.let { JsonInstant.decodeFromString<List<String>>(it) }.orEmpty(),
+                ),
                 imageReferenceConfig = preferences[IMAGE_REFERENCE_CONFIG]?.let {
                     JsonInstant.decodeFromString<ImageReferenceConfig>(it)
                 } ?: ImageReferenceConfig(),
@@ -414,10 +419,19 @@ class SettingsStore(
     internal suspend fun cleanupSnapshot(): Settings = checkedSnapshot(dataStore.data.first())
 
     // Hold settings writes while the Room writer verifies references and unlinks files.
-    internal suspend fun <T : Any> withCleanupSnapshot(block: suspend (Settings) -> T): T {
+    internal suspend fun <T : Any> withCleanupSnapshot(block: suspend (Settings) -> T): T =
+        withSettingsSnapshot(::checkedSnapshot, block)
+
+    internal suspend fun <T : Any> withCurrentSettings(block: suspend (Settings) -> T): T =
+        withSettingsSnapshot(snapshotCache::read, block)
+
+    private suspend fun <T : Any> withSettingsSnapshot(
+        read: suspend (Preferences) -> Settings,
+        block: suspend (Settings) -> T,
+    ): T {
         var result: T? = null
         dataStore.updateData { current ->
-            result = block(checkedSnapshot(current))
+            result = block(read(current))
             current
         }
         return checkNotNull(result)
@@ -641,6 +655,7 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.IMAGE_GENERATION_MODEL] = settings.imageGenerationModelId.toString()
         preferences[SettingsStore.IMAGE_REFERENCE_CONFIG] = JsonInstant.encodeToString(settings.imageReferenceConfig)
         preferences[SettingsStore.STICKERS] = JsonInstant.encodeToString(settings.stickers)
+        preferences[SettingsStore.STICKER_GROUPS] = JsonInstant.encodeToString(normalizeStickerGroups(settings.stickerGroups))
         preferences.remove(SettingsStore.STICKERS_ENABLED)
         preferences[SettingsStore.IMAGE_GENERATION_OPENAI_CONFIG] =
             JsonInstant.encodeToString(settings.imageGenerationOpenAIConfig)
@@ -770,6 +785,7 @@ data class Settings(
     val sponsorAlertDismissedAt: Int = 0,
     val sendSessionIdForApiKey: Boolean = false,
     val stickers: List<Sticker> = emptyList(),
+    val stickerGroups: List<String> = emptyList(),
     // 仅用于读取旧版完整设置备份，运行时开关随助手保存。
     val stickersEnabled: Boolean = false,
 ) {
@@ -878,6 +894,7 @@ data class DisplaySetting(
     val chatCustomFontName: String = "",
     val enableVolumeKeyScroll: Boolean = false,
     val volumeKeyScrollRatio: Float = 1.0f,
+    val dismissImmersiveChatTip: Boolean = false,
 )
 
 @Serializable

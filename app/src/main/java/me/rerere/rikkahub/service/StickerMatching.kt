@@ -46,11 +46,60 @@ private val emotions = listOf(
 )
 
 private val genericWords = setOf("一只", "一个", "一张", "表情", "的猫", "小狗", "小猫")
+private val faceHoldingTerms = listOf("托腮", "托脸", "托着脸", "托下巴", "托着下巴", "撑着下巴", "捧脸", "捧着脸")
+private val floatingHeartTerms = listOf("冒爱心", "冒出爱心", "冒出小爱心", "冒出心心", "冒心心", "飘出爱心", "眼冒爱心")
+private val actionAliases = listOf(
+    faceHoldingTerms,
+    floatingHeartTerms,
+    listOf("探头", "探出头", "伸出头", "探出脑袋"),
+    listOf("挥手", "挥挥手", "挥手打招呼"),
+    listOf("竖大拇指", "竖起大拇指", "竖拇指", "比赞"),
+    listOf("趴桌", "趴在桌上", "趴在桌子上", "趴桌子"),
+    listOf("蜷缩", "蜷成一团", "缩成一团"),
+)
+private val negativePrefixes = listOf("不", "没", "没有", "不是")
+private val wordSeparators = Regex("\\s+")
+private const val LOCAL_STICKER_SCORE_WINDOW = 8
+private const val LOCAL_STICKER_MOOD_SCORE = 100
+private const val SEMANTIC_STICKER_MIN_SIMILARITY = 0.42
+private const val SEMANTIC_STICKER_SCORE_WINDOW = 0.05
 
 private fun String.terms() = lowercase().filter { it.isLetterOrDigit() }
 
+private fun String.hasPositiveTerm(term: String): Boolean =
+    term in this && negativePrefixes.none { prefix -> prefix + term in this }
+
 private fun String.moods() = emotions.indices.filter { i ->
-    emotions[i].any { it in this && "不$it" !in this }
+    emotions[i].any(this::hasPositiveTerm)
+}
+
+private fun String.visualAliases(): Set<String> = buildSet {
+    for (aliases in actionAliases) {
+        if (aliases.any(this@visualAliases::hasPositiveTerm)) addAll(aliases)
+    }
+    // 单个动作不会自动变成情绪。托脸和冒爱心同时出现才加心动别名。
+    if (faceHoldingTerms.any(this@visualAliases::hasPositiveTerm) &&
+        floatingHeartTerms.any(this@visualAliases::hasPositiveTerm)
+    ) {
+        add("心动")
+        add("花痴")
+    }
+}
+
+internal fun stickerDescriptionMatchesQuery(
+    description: String,
+    query: String,
+    emotionTags: List<String> = emptyList(),
+): Boolean {
+    val text = description.terms()
+    val key = query.terms()
+    if (key.isEmpty()) return false
+    val tags = emotionTags.map { it.terms() }.filter { it.isNotEmpty() }
+    val aliases = text.visualAliases() + (text.moods() + tags.flatMap { it.moods() }).flatMap { emotions[it] }
+    fun matches(term: String) = text.hasPositiveTerm(term) || term in aliases || tags.any { it.hasPositiveTerm(term) }
+    if (matches(key)) return true
+    val words = query.trim().split(wordSeparators).map { it.terms() }
+    return words.size > 1 && words.all { it.isNotEmpty() && matches(it) }
 }
 
 internal fun localStickerMatches(query: String, library: List<Sticker>): List<Sticker> {
@@ -62,20 +111,27 @@ internal fun localStickerMatches(query: String, library: List<Sticker>): List<St
         .windowed(2).distinct().filterNot { it in genericWords }
     val scored = library.asSequence().filter { it.enabled }.map { item ->
         val text = item.description.terms()
+        val tags = item.emotionTags.map { it.terms() }.filter { it.isNotEmpty() }
         val score = when {
-            text.isEmpty() -> 0
-            key == text -> 10000
-            "不$key" in text || "不$text" in key -> 0
-            key in text || text in key -> 1000 + minOf(key.length, text.length)
+            text.isNotEmpty() && key == text -> 10000
+            text.isNotEmpty() && ("不$key" in text || "不$text" in key) -> 0
+            text.isNotEmpty() && (key in text || text in key) -> 1000 + minOf(key.length, text.length)
             else -> {
-                val shared = moods.count { i -> emotions[i].any { it in text && "不$it" !in text } }
-                shared * 100 + words.count { it in text }
+                val sharedMoods = moods.count { i ->
+                    emotions[i].any { term -> text.hasPositiveTerm(term) || tags.any { it.hasPositiveTerm(term) } }
+                }
+                val visualMatch = text.visualAliases().any(key::hasPositiveTerm)
+                val tagMatch = tags.any { key == it || (it.length >= 2 && key.hasPositiveTerm(it)) }
+                sharedMoods * LOCAL_STICKER_MOOD_SCORE + (if (visualMatch) 300 else 0) +
+                    (if (tagMatch) 500 else 0) + words.count { it in text }
             }
         }
         item to score
     }.filter { it.second > 0 }.toList()
     val best = scored.maxOfOrNull { it.second } ?: return emptyList()
-    return scored.filter { it.second == best }.map { it.first }
+    // Similar reliable matches can rotate; a weak character overlap keeps the original best-score rule.
+    val window = if (best >= LOCAL_STICKER_MOOD_SCORE) LOCAL_STICKER_SCORE_WINDOW else 0
+    return scored.filter { it.second >= best - window }.map { it.first }
 }
 
 private val stickerVectors = object : LinkedHashMap<String, List<Float>>(128, .75f, true) {
@@ -188,8 +244,12 @@ internal suspend fun rankStickerDescriptions(
                 text to similarity
             }
             val best = scores.maxOfOrNull { it.second } ?: continue
-            if (best < 0.42) continue
-            put(label, scores.filter { it.second == best }.flatMap { descriptions.getValue(it.first) }.mapTo(hashSetOf()) { it.id })
+            if (best < SEMANTIC_STICKER_MIN_SIMILARITY) continue
+            val cutoff = maxOf(SEMANTIC_STICKER_MIN_SIMILARITY, best - SEMANTIC_STICKER_SCORE_WINDOW)
+            val candidates = scores.asSequence().filter { it.second >= cutoff }
+                .flatMap { descriptions.getValue(it.first) }
+                .mapTo(hashSetOf()) { it.id }
+            put(label, candidates)
         }
     }
 }

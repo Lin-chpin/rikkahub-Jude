@@ -35,10 +35,10 @@ android {
     productFlavors {
         create("public") {
             dimension = "distribution"
-            versionCode = 180
-            versionName = "2.2.0"
-            buildConfigField("String", "VERSION_NAME", "\"2.2.0\"")
-            buildConfigField("String", "VERSION_CODE", "\"180\"")
+            versionCode = 181
+            versionName = "2.2.1"
+            buildConfigField("String", "VERSION_NAME", "\"2.2.1\"")
+            buildConfigField("String", "VERSION_CODE", "\"181\"")
         }
         create("personal") {
             dimension = "distribution"

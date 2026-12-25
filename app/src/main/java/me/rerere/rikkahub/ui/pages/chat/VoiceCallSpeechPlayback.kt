@@ -356,6 +356,7 @@ internal fun BindVoiceCallSpeechPlayback(
                 flushCalled = flushCalled,
                 chunked = false,
                 emotion = null,
+                preferStreaming = true,
                 onTiming = input.timing?.let { timing ->
                     { stage -> timing.markOnce(stage.logName, messageId) }
                 },

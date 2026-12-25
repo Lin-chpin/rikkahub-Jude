@@ -41,6 +41,10 @@ data class Conversation(
     val compressionTimeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
     val compressionTimeModeConfirmed: Boolean = true,
     val compressionUndoSnapshot: CompressionUndoSnapshot? = null,
+    @Transient
+    val hasUnloadedCompressedNodes: Boolean = false,
+    @Transient
+    val unloadedCompressedNodeCount: Int = 0,
 ) {
     val files: List<Uri>
         get() {
@@ -92,7 +96,7 @@ data class Conversation(
         }
 
     val hasCompressedMessages: Boolean
-        get() = activeCompressedMessageNodeIds.isNotEmpty()
+        get() = hasUnloadedCompressedNodes || activeCompressedMessageNodeIds.isNotEmpty()
 
     val activeCompressedMessageNodeIds: Set<Uuid>
         get() {
@@ -109,6 +113,7 @@ data class Conversation(
         }
 
     fun normalizeCompressionState(): Conversation {
+        if (hasUnloadedCompressedNodes) return this
         val activeIds = activeCompressedMessageNodeIds
         return if (activeIds == compressedMessageNodeIds) {
             this
@@ -169,6 +174,7 @@ data class Conversation(
         newSummaryStateJson: String? = null,
         expectedTimeMode: CompressionTimeMode? = null,
     ): Conversation? {
+        if (compressionUndoSnapshot?.memoryRollbackPending == true) return null
         if (newSummary.isNullOrBlank() || (expectedTimeMode != null && compressionTimeMode != expectedTimeMode)) return null
 
         val normalized = normalizeCompressionState()

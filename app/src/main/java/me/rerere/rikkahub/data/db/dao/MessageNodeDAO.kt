@@ -22,6 +22,9 @@ interface MessageNodeDAO {
     @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId AND id IN (:nodeIds)")
     suspend fun getNodesByIds(conversationId: String, nodeIds: List<String>): List<MessageNodeEntity>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM message_node WHERE conversation_id = :conversationId AND id = :nodeId)")
+    suspend fun existsInConversation(conversationId: String, nodeId: String): Boolean
+
     @Query("SELECT * FROM message_node WHERE instr(messages, 'sentinel-') > 0 AND instr(messages, 'images') > 0")
     suspend fun getLegacySentinelImageCandidates(): List<MessageNodeEntity>
 
@@ -53,6 +56,7 @@ interface MessageNodeDAO {
         SELECT EXISTS (
             SELECT 1 FROM message_node WHERE instr(messages, :encodedName) > 0 OR instr(messages, :name) > 0
             UNION ALL SELECT 1 FROM favorites WHERE instr(snapshot_json, :encodedName) > 0 OR instr(snapshot_json, :name) > 0
+            UNION ALL SELECT 1 FROM recycle_bin WHERE instr(snapshot_json, :encodedName) > 0 OR instr(snapshot_json, :name) > 0
             UNION ALL SELECT 1 FROM moments WHERE instr(images, :encodedName) > 0 OR instr(images, :name) > 0
             UNION ALL SELECT 1 FROM GenMediaEntity
                 WHERE instr(path, :encodedName) > 0 OR instr(path, :name) > 0
@@ -61,6 +65,12 @@ interface MessageNodeDAO {
         """
     )
     suspend fun hasAttachmentReference(encodedName: String, name: String): Boolean
+
+    @Query(
+        "SELECT id, node_index AS nodeIndex FROM message_node " +
+            "WHERE conversation_id = :conversationId ORDER BY node_index ASC"
+    )
+    suspend fun getNodeMetaOfConversation(conversationId: String): List<MessageNodeMetaRow>
 
     @Query(
         "SELECT * FROM message_node WHERE conversation_id = :conversationId " +
@@ -103,6 +113,11 @@ interface MessageNodeDAO {
     @RawQuery
     suspend fun getMessageCountPerDayRaw(query: SupportSQLiteQuery): List<MessageDayCount>
 }
+
+data class MessageNodeMetaRow(
+    val id: String,
+    val nodeIndex: Int,
+)
 
 data class AssistantAlbumMessageRow(
     val nodeId: String,

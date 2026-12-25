@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stickers_ai_emotion_action">AI 补情绪词</string>
+    <string name="stickers_ai_emotion_model">使用模型：%1$s</string>
+    <string name="stickers_ai_emotion_preview_note">只发送现有描述。请确认后保存，原描述和已有标签会保留。</string>
+    <string name="stickers_ai_emotion_progress">已处理 %1$d / %2$d 张</string>
+    <string name="stickers_ai_emotion_retry">重试失败项（%1$d）</string>
+    <string name="stickers_ai_emotion_failed">这张图没有收到有效结果</string>
+    <string name="stickers_ai_emotion_tags">待补标签，用逗号分隔</string>
+    <string name="stickers_ai_emotion_invalid_tags">请填 2–4 个不同的短标签，或留空。</string>
+    <string name="stickers_ai_emotion_save">保存已选标签</string>
+    <string name="stickers_ai_emotion_missing_model">没有可用的压缩模型或聊天模型。</string>
+    <string name="stickers_ai_emotion_skipped">有 %1$d 张表情包已修改或删除，已跳过。</string>
+    <string name="stickers_ai_emotion_save_error">未能保存标签，请重试。</string>
+</resources>

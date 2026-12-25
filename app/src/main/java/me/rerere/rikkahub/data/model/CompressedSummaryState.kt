@@ -62,7 +62,7 @@ data class CompressedSummaryState(
         if (timeMode == CompressionTimeMode.STORY_TIME) return false
         if (!entry.id.startsWith(Section.RECENT_EVENTS.prefix)) return false
         val date = today?.let { parseEventLocalDate(entry.eventDate, it) }
-        return if (date != null && today != null) date.daysUntil(today) >= STALE_EVENT_AGE_DAYS
+        return if (date != null && today != null) date.isExpiredSummaryEvent(today)
         else compressionEpoch - entry.updatedEpoch >= 2
     }
 
@@ -73,6 +73,7 @@ data class CompressedSummaryState(
 
     internal fun renderForPromptBeforeRanges(): String = renderPrompt(legacy = false, recognizeRanges = false)
 
+    // Use the stored order so older state still compares exactly to its saved summary.
     private fun renderPrompt(legacy: Boolean, recognizeRanges: Boolean): String = buildString {
         append("[前情摘要]")
         for (section in Section.entries) {
@@ -158,6 +159,9 @@ private val EVENT_DATE_PREFIX_SEPARATORS = setOf(':', '：', '-', '–', '—', 
 
 internal const val STALE_EVENT_AGE_DAYS = 7
 private val EVENT_DATE_SUFFIXES = setOf('点', '时', '分', '秒', '日', '号', '年', '月', '至', '到', '~', '～')
+
+internal fun LocalDate.isExpiredSummaryEvent(today: LocalDate): Boolean =
+    daysUntil(today) >= STALE_EVENT_AGE_DAYS
 
 internal fun parseEventLocalDate(eventDate: String?, today: LocalDate): LocalDate? {
     val date = eventDate?.trim() ?: return null

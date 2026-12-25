@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.db.entity.RecycleBinEntry
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -102,6 +103,7 @@ internal class ConversationPersistence(
                 session.initializeState {
                     loadPersistedConversation(session) ?: session.state.value
                 }
+                hydrateIfNeeded(session)
                 var previous = session.state.value
                 var appendBaseline: PersistedConversationNodes? = null
                 val updated = session.updateState { current ->
@@ -163,6 +165,7 @@ internal class ConversationPersistence(
                 session.initializeState {
                     loadPersistedConversation(session) ?: session.state.value
                 }
+                hydrateIfNeeded(session)
                 persistConversationSnapshot(session, session.state.value)
             }
         }
@@ -175,6 +178,7 @@ internal class ConversationPersistence(
                 // An auxiliary request must not recreate a conversation deleted while it was running.
                 if (session.deleted || !repository.existsConversationById(conversationId)) return@withPersistence
                 session.initializeState { requireNotNull(loadPersistedConversation(session)) }
+                hydrateIfNeeded(session)
                 val updated = session.updateState { update(it).normalizeCompressionState() }
                 persistConversationSnapshot(session, updated)
             }
@@ -197,6 +201,7 @@ internal class ConversationPersistence(
                     loadPersistedConversation(session)
                         ?: newExternalConversation(conversationId, assistant)
                 }
+                hydrateIfNeeded(session)
                 if (session.isGenerating || !canAppend()) return@withPersistence false
                 val updated = session.updateState { current ->
                     if (session.isGenerating || current.assistantId != assistant.id) current else current.copy(
@@ -210,13 +215,38 @@ internal class ConversationPersistence(
         }
     }
 
-    internal suspend fun deleteOwnedConversation(id: Uuid, owner: String, preserve: suspend () -> Unit): Int {
+    internal suspend fun deleteOwnedConversation(id: Uuid, owner: String): Int {
         val session = sessionFor(id)
         return session.withRefSuspend {
             session.withPersistence {
-                val count = repository.deleteOwnedConversation(id.toString(), owner, preserve)
+                val count = repository.deleteOwnedConversation(id.toString(), owner)
                 session.markDeleted()
                 count
+            }
+        }
+    }
+
+    suspend fun trashConversation(conversation: Conversation, fallbackTitle: String): RecycleBinEntry? {
+        val session = sessionFor(conversation.id)
+        return session.withRefSuspend {
+            session.withPersistence {
+                val entry = repository.trashConversation(conversation.id, fallbackTitle)
+                if (entry != null) session.markDeleted()
+                entry
+            }
+        }
+    }
+
+    suspend fun restoreTrashedConversation(id: String, restore: suspend () -> Conversation?): Boolean {
+        val entry = repository.recycleBinEntry(id) ?: return false
+        val conversationId = entry.conversationId?.let(Uuid::parse) ?: return false
+        val session = sessionFor(conversationId)
+        return session.withRefSuspend {
+            session.withPersistence {
+                val conversation = restore() ?: return@withPersistence false
+                val persisted = repository.getPersistedConversation(conversationId)
+                session.restoreState(persisted?.first ?: conversation, persisted?.second)
+                true
             }
         }
     }
@@ -249,27 +279,70 @@ internal class ConversationPersistence(
         session.withRefSuspend {
             session.withPersistence {
                 if (!repository.existsConversationById(conversation.id)) {
-                    filesManager.deleteChatFiles(conversation.files)
+                    repository.deleteUnreferencedChatFiles(conversation.files)
                 }
             }
         }
     }
 
-    internal suspend fun loadPersistedConversation(session: ConversationSession): Conversation? {
-        val (conversation, baseline) = repository.getPersistedConversation(session.id) ?: return null
+    internal suspend fun loadPersistedConversation(
+        session: ConversationSession,
+        allowPartial: Boolean = false,
+    ): Conversation? {
+        val (conversation, baseline) = if (allowPartial) {
+            repository.getPersistedConversationVisibleOnly(session.id)
+        } else {
+            repository.getPersistedConversation(session.id)
+        } ?: return null
         session.recordPersistedNodes(baseline)
         return conversation
     }
 
+    internal suspend fun ensureFullHistoryLoaded(conversationId: Uuid) {
+        val session = sessionFor(conversationId)
+        session.withRefSuspend {
+            session.withPersistence {
+                if (session.deleted) return@withPersistence
+                hydrateIfNeeded(session)
+            }
+        }
+    }
+
+    private suspend fun hydrateIfNeeded(session: ConversationSession): Conversation {
+        val current = session.state.value
+        if (!current.hasUnloadedCompressedNodes) return current
+        val (full, _) = repository.getPersistedConversation(session.id) ?: return current
+        return session.updateState { live ->
+            if (!live.hasUnloadedCompressedNodes) return@updateState live
+            val liveById = live.messageNodes.associateBy { it.id }
+            val merged = mutableListOf<MessageNode>()
+            val seen = hashSetOf<Uuid>()
+            for (node in full.messageNodes) {
+                merged += liveById[node.id] ?: node
+                seen += node.id
+            }
+            for (node in live.messageNodes) {
+                if (node.id !in seen) merged += node
+            }
+            session.recordPersistedNodes(null)
+            live.copy(
+                messageNodes = merged,
+                hasUnloadedCompressedNodes = false,
+                unloadedCompressedNodeCount = 0,
+            ).normalizeCompressionState()
+        }
+    }
+
     private suspend fun persistConversationSnapshot(session: ConversationSession, conversation: Conversation) {
-        val exists = repository.existsConversationById(conversation.id)
-        if (!exists && conversation.title.isBlank() && conversation.messageNodes.isEmpty()) return
-        val baseline = if (exists) repository.updateConversation(conversation, session.persistedNodes())
-        else repository.insertConversation(conversation)
+        val toSave = if (conversation.hasUnloadedCompressedNodes) hydrateIfNeeded(session) else conversation
+        val exists = repository.existsConversationById(toSave.id)
+        if (!exists && toSave.title.isBlank() && toSave.messageNodes.isEmpty()) return
+        val baseline = if (exists) repository.updateConversation(toSave, session.persistedNodes())
+        else repository.insertConversation(toSave)
         session.recordPersistedNodes(baseline)
     }
 
-    private fun checkFilesDelete(newConversation: Conversation, oldConversation: Conversation) {
+    private suspend fun checkFilesDelete(newConversation: Conversation, oldConversation: Conversation) {
         if (newConversation.messageNodes === oldConversation.messageNodes) return
         val newFiles = newConversation.files
         val oldFiles = oldConversation.files
@@ -277,7 +350,7 @@ internal class ConversationPersistence(
             newFiles.none { it == file }
         }
         if (deletedFiles.isNotEmpty()) {
-            filesManager.deleteChatFiles(deletedFiles)
+            repository.deleteUnreferencedChatFiles(deletedFiles)
         }
     }
 
@@ -286,7 +359,8 @@ internal class ConversationPersistence(
         session.withRefSuspend {
             session.withPersistence {
                 if (!session.deleted && session.getJob() === expectedJob) {
-                    persistConversationSnapshot(session, session.state.value)
+                    val toSave = hydrateIfNeeded(session)
+                    persistConversationSnapshot(session, toSave)
                 }
             }
         }

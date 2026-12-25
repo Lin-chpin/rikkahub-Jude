@@ -2,9 +2,11 @@ package me.rerere.rikkahub.data.ai.tools
 
 import android.graphics.BitmapFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
@@ -38,19 +41,32 @@ import me.rerere.rikkahub.data.ai.formatRateLimitRetryHint
 import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.data.files.LocalAlbumImageSource
+import me.rerere.rikkahub.data.files.resolveLocalAlbumImageSource
 import me.rerere.rikkahub.data.model.Assistant
+import java.io.File
+import java.io.IOException
 import java.util.Base64
 
 internal const val IMAGE_GENERATION_TOOL_NAME = "generate_image"
 internal const val MAX_IMAGE_GENERATION_SLOTS = 4
+private const val MAX_CHAT_IMAGE_REFERENCES = 3
+internal const val CHAT_IMAGE_REFERENCE_MISSING = "chat_image_reference_missing"
 private const val ASSISTANT_IMAGE_REFERENCE_RULE =
     "Whenever the image shows the assistant's human form (even if the face is partially turned, partially obscured, or a mirror selfie), reference_subjects MUST include [\"assistant\"] to maintain visual identity and hair consistency."
+private const val CHAT_IMAGE_REFERENCE_RULE =
+    "When the user asks to edit an image already in this chat, replace its background, change its style, or use it as a clothing or composition reference, set source_image_indices for that slot. Count chat images from newest to oldest, including user uploads and generated images: 1 is the newest, 2 is the second newest. Use at most 3 images in the order you want them attached. Omit the field or use [] for no chat images. You can combine this field with reference_subjects when identity references are needed."
+
+internal class ChatImageReferenceMissingException(index: Int) :
+    IllegalStateException("找不到聊天里的第 ${index} 张参考图，请重新选择或发送原图。")
 
 internal data class ImageGenerationSlot(
     val prompt: String,
     val aspectRatio: ImageAspectRatio,
     val referenceSubjects: Set<ImageReferenceSubject>,
     val referenceSkippedReason: String? = null,
+    val sourceImageIndices: List<Int> = emptyList(),
 )
 
 internal data class ImageGenerationSlotCallResult<T>(
@@ -84,6 +100,7 @@ internal data class StoredImageGenerationSlot(
             error == null -> null
             requestFailure != null -> "image_generation_request_failed"
             execution != null -> "image_generation_image_save_failed"
+            error is ChatImageReferenceMissingException -> CHAT_IMAGE_REFERENCE_MISSING
             error is ImageReferenceUnavailableException -> "image_reference_missing"
             error is ImageReferenceUnsupportedException -> "image_reference_unsupported"
             error is ImageGenerationUnavailableException -> "image_generation_unavailable"
@@ -98,6 +115,7 @@ internal data class StoredImageGenerationSlot(
                 rateLimitTiming?.let { formatRateLimitRetryHint(it.retryAfterSeconds, it.quotaResetAt) },
             )
             "image_generation_image_save_failed" -> "图片已生成，但保存失败。"
+            CHAT_IMAGE_REFERENCE_MISSING -> error?.message
             "image_reference_missing" -> "生图参考图不可用。"
             "image_reference_unsupported" -> "所选生图模型不支持参考图。"
             "image_generation_unavailable" -> "生图服务未配置或不可用。"
@@ -151,6 +169,15 @@ internal fun imageGenerationToolParameters(): InputSchema.Obj {
                     "Required. $ASSISTANT_IMAGE_REFERENCE_RULE Include user only when the user's face should be clearly visible. Use [] when no assistant appears and the user's face should not be clearly visible, such as first-person/object views, body-part-only views, covered user faces, landscapes, food, or still life.",
                 )
             })
+            put("source_image_indices", buildJsonObject {
+                put("type", "array")
+                put("maxItems", MAX_CHAT_IMAGE_REFERENCES)
+                put("items", buildJsonObject {
+                    put("type", "integer")
+                    put("minimum", 1)
+                })
+                put("description", CHAT_IMAGE_REFERENCE_RULE)
+            })
         })
         put("required", buildJsonArray {
             add("prompt")
@@ -182,6 +209,7 @@ internal fun parseImageGenerationSlots(arguments: JsonObject): List<ImageGenerat
                 prompt = prompt,
                 aspectRatio = parseImageAspectRatio(arguments["aspect_ratio"]),
                 referenceSubjects = parseImageReferenceSubjects(arguments["reference_subjects"], prompt),
+                sourceImageIndices = parseSourceImageIndices(arguments["source_image_indices"]),
             ),
         )
     }
@@ -204,6 +232,7 @@ internal fun parseImageGenerationSlots(arguments: JsonObject): List<ImageGenerat
             prompt = prompt,
             aspectRatio = parseImageAspectRatio(image["aspect_ratio"]),
             referenceSubjects = parseImageReferenceSubjects(referenceSubjects, prompt),
+            sourceImageIndices = parseSourceImageIndices(image["source_image_indices"]),
         )
     }
 }
@@ -212,6 +241,7 @@ private fun imageGenerationSlot(
     prompt: String,
     aspectRatio: ImageAspectRatio,
     referenceSubjects: Set<ImageReferenceSubject>,
+    sourceImageIndices: List<Int>,
 ): ImageGenerationSlot {
     val guardedSubjects = guardImageReferenceSubjects(prompt, referenceSubjects)
     return ImageGenerationSlot(
@@ -219,13 +249,55 @@ private fun imageGenerationSlot(
         aspectRatio = aspectRatio,
         referenceSubjects = guardedSubjects.referenceSubjects,
         referenceSkippedReason = guardedSubjects.skippedReason,
+        sourceImageIndices = sourceImageIndices,
     )
 }
 
-internal fun ImageGenerationSlot.toParams(target: ImageGenerationTarget): ImageGenerationParams =
+private fun parseSourceImageIndices(element: JsonElement?): List<Int> {
+    if (element == null) return emptyList()
+    val indices = (element as? JsonArray)?.takeIf { it.size <= MAX_CHAT_IMAGE_REFERENCES }
+        ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
+    return indices.map {
+        (it as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.intOrNull
+            ?: throw ToolExecutionException("argument_parsing", "invalid_arguments")
+    }
+}
+
+internal fun resolveChatImagePaths(
+    indices: List<Int>,
+    imageUrls: List<String>,
+    appFilesDir: File,
+): List<String> {
+    if (indices.isEmpty()) return emptyList()
+    val attachmentDirs = listOf(FileFolders.UPLOAD, FileFolders.IMAGES).map {
+        appFilesDir.resolve(it).canonicalFile
+    }
+    return indices.map { index ->
+        val url = index.takeIf { it > 0 }?.let { imageUrls.getOrNull(it - 1) }
+            ?: throw ChatImageReferenceMissingException(index)
+        // Resolve each requested position before checking availability so missing files don't shift the indices.
+        val source = resolveLocalAlbumImageSource(url) as? LocalAlbumImageSource.LocalFile
+        val file = try {
+            source?.file?.canonicalFile?.takeIf {
+                it.parentFile in attachmentDirs && it.isFile && it.canRead() && it.length() > 0L
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        file?.absolutePath ?: throw ChatImageReferenceMissingException(index)
+    }
+}
+
+internal fun ImageGenerationSlot.toParams(
+    target: ImageGenerationTarget,
+    chatImagePaths: List<String> = emptyList(),
+): ImageGenerationParams =
     ImageGenerationParams(
         model = target.model,
         prompt = prompt,
+        referenceImages = chatImagePaths,
         numOfImages = 1,
         aspectRatio = aspectRatio,
         customHeaders = target.model.customHeaders,
@@ -252,8 +324,15 @@ internal suspend fun <T, R> generateImageSlotsConcurrently(
 internal fun ensureAnyImageSlotSucceeded(slots: List<StoredImageGenerationSlot>) {
     if (slots.any(StoredImageGenerationSlot::succeeded)) return
 
-    val firstError = slots.firstNotNullOfOrNull(StoredImageGenerationSlot::error)
+    val firstError = slots.firstOrNull { it.error is ChatImageReferenceMissingException }?.error
+        ?: slots.firstNotNullOfOrNull(StoredImageGenerationSlot::error)
     when (firstError) {
+        is ChatImageReferenceMissingException -> throw ToolExecutionException(
+            "configuration",
+            CHAT_IMAGE_REFERENCE_MISSING,
+            firstError,
+        )
+
         is ImageReferenceUnavailableException -> throw ToolExecutionException(
             "configuration",
             "image_reference_missing",
@@ -281,13 +360,14 @@ internal fun createImageGenerationTool(
     assistant: Assistant,
     imageGenerationService: ImageGenerationService,
     filesManager: FilesManager,
+    readChatImageUrls: () -> List<String> = { emptyList() },
 ): Tool = Tool(
     name = IMAGE_GENERATION_TOOL_NAME,
-    description = "Generate 1 to 4 independent photos in one call by filling one images slot per photo. Never combine multiple photos, panels, storyboards, or a collage in a single slot. $ASSISTANT_IMAGE_REFERENCE_RULE Include user only when the user's face should be clearly visible. For multiple photos, vary pose, head angle, expression, gaze, and framing unless the user requests a uniform set.",
+    description = "Generate or edit 1 to 4 independent photos in one call by filling one images slot per photo. Never combine multiple photos, panels, storyboards, or a collage in a single slot. $ASSISTANT_IMAGE_REFERENCE_RULE Include user only when the user's face should be clearly visible. For multiple photos, vary pose, head angle, expression, gaze, and framing unless the user requests a uniform set. $CHAT_IMAGE_REFERENCE_RULE",
     parameters = { imageGenerationToolParameters() },
     systemPrompt = { _, _ ->
         """
-            When the user explicitly asks for N photos (1 to 4), call `$IMAGE_GENERATION_TOOL_NAME` once with N entries in `images`; do not split one request into multiple tool calls. Each entry must describe exactly one standalone photo. Never put multiple photos, panels, storyboards, a split screen, or a top/bottom collage into one slot. Set `reference_subjects` independently for every slot. $ASSISTANT_IMAGE_REFERENCE_RULE Include "user" only when the user's face should be clearly visible, such as a face-visible selfie, portrait, or group photo. Use [] when no assistant appears and the user's face should not be clearly visible, including first-person POV looking down at hands or objects; hand, collarbone, back, feet, or other body-part-only framing; a user face hidden or covered by a phone or arm; and landscapes, food, or still life. Those no-reference examples do not override the assistant rule when the assistant's human form appears. For multiple photos, vary pose, head angle, expression, gaze, and framing unless the user requests a uniform set. Do not reproduce the reference image's pose, expression, or framing unless requested. Do not call this tool to analyze or describe an existing image. If generation fails, tell the user clearly and do not claim an image was created.
+            When the user explicitly asks for N photos (1 to 4), call `$IMAGE_GENERATION_TOOL_NAME` once with N entries in `images`; do not split one request into multiple tool calls. Each entry must describe exactly one standalone photo. Never put multiple photos, panels, storyboards, a split screen, or a top/bottom collage into one slot. Set `reference_subjects` independently for every slot. $ASSISTANT_IMAGE_REFERENCE_RULE Include "user" only when the user's face should be clearly visible, such as a face-visible selfie, portrait, or group photo. Use [] when no assistant appears and the user's face should not be clearly visible, including first-person POV looking down at hands or objects; hand, collarbone, back, feet, or other body-part-only framing; a user face hidden or covered by a phone or arm; and landscapes, food, or still life. Those no-reference examples do not override the assistant rule when the assistant's human form appears. For multiple photos, vary pose, head angle, expression, gaze, and framing unless the user requests a uniform set. Do not reproduce the reference image's pose, expression, or framing unless requested. $CHAT_IMAGE_REFERENCE_RULE Do not call this tool to analyze or describe an existing image. If generation fails, tell the user clearly and do not claim an image was created.
         """.trimIndent()
     },
     execute = { arguments ->
@@ -296,10 +376,18 @@ internal fun createImageGenerationTool(
         try {
             val settings = readSettings()
             val target = resolveImageGenerationTarget(settings)
+            val chatImageUrls = if (slots.any { it.sourceImageIndices.isNotEmpty() }) {
+                readChatImageUrls()
+            } else {
+                emptyList()
+            }
             val generatedSlots = generateImageSlotsConcurrently(slots) { _, slot ->
+                val chatImagePaths = if (slot.sourceImageIndices.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
+                    resolveChatImagePaths(slot.sourceImageIndices, chatImageUrls, filesManager.appFilesDir)
+                }
                 imageGenerationService.generate(
                     target = target,
-                    params = slot.toParams(target),
+                    params = slot.toParams(target, chatImagePaths),
                     settings = settings,
                     assistant = assistant,
                     referenceSubjects = slot.referenceSubjects,

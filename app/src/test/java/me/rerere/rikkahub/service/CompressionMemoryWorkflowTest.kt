@@ -63,10 +63,10 @@ class CompressionMemoryWorkflowTest {
     fun stickerIsToneOnlyUnlessThereIsAnExplicitCodeAgreement() = runBlocking {
         val pipeline = CompressionMemoryWorkflow { prompt ->
             assertTrue(STICKER_MEMORY_RULE in prompt)
-            """{"items":[{"kind":"long","content":"[表情:得意]"},{"kind":"long","content":"双方约定眨眼代表报平安"}]}"""
+            """{"operations":[{"action":"add","memory":{"kind":"long","content":"[表情:得意]"}},{"action":"add","memory":{"kind":"long","content":"双方约定眨眼代表报平安"}}]}"""
         }
-        val result = pipeline.extract("约定暗号", assistant.copy(enableMemory = true), CompressionSpeakers("甲", "乙"))
-        assertEquals(listOf("双方约定眨眼代表报平安"), result.map { it.content })
+        val result = pipeline.plan("约定暗号", assistant.copy(enableMemory = true), CompressionSpeakers("甲", "乙"), emptyList())
+        assertEquals(listOf("双方约定眨眼代表报平安"), result.map { it.memory.content })
     }
 
     @Test
@@ -79,27 +79,59 @@ class CompressionMemoryWorkflowTest {
 
     @Test
     fun filtersDisabledDestinationAndBadTriggers() = runBlocking {
+        var calls = 0
         val pipeline = CompressionMemoryWorkflow {
-            """{"items":[{"kind":"long","content":"不吃辣"},
-                {"kind":"event","title":"聚会","content":"吃饭","keywords":["杭州","今天"]},
-                {"kind":"event","title":"聚会","content":"吃饭","keywords":["杭州","西.*"]},
-                {"kind":"event","title":"西湖之约","content":"约定在西湖碰面","keywords":["西湖","杭州"]}]}"""
+            calls++
+            """{"operations":[{"action":"add","memory":{"kind":"long","content":"不吃辣"}},
+                {"action":"add","memory":{"kind":"event","title":"聚会","content":"吃饭","keywords":["杭州","今天"]}},
+                {"action":"add","memory":{"kind":"event","title":"聚会","content":"吃饭","keywords":["杭州","西.*"]}},
+                {"action":"update","id":"old","memory":{"kind":"event","title":"西湖之约","content":"约定在西湖碰面","keywords":["西湖","开心","杭州","西.*"]}}]}"""
         }
-        assertEquals(listOf(fact), pipeline.extract("见面吧", assistant, CompressionSpeakers("甲","乙")))
+        val old = listOf(ComparedMemory("old", fact.copy(content = "约好见面")))
+        assertEquals(listOf(CompressionMemoryOperation("old", fact)),
+            pipeline.plan("见面吧", assistant, CompressionSpeakers("甲","乙"), old))
+        assertEquals(1, calls)
     }
 
     @Test
     fun onlyOffersNearestFiveAndRejectsForeignUpdate() = runBlocking {
-        val old = (1..6).map { ComparedMemory("id$it", fact.copy(content = "西湖$it")) } +
+        val old = (1..61).map { ComparedMemory("id$it", fact.copy(content = "西湖$it")) } +
             ComparedMemory("foreign", CompressionMemory("long", "西湖"))
-        var seen = ""
+        val prompts = mutableListOf<String>()
         val pipeline = CompressionMemoryWorkflow {
-            seen = it
-            """{"action":"update","id":"foreign","merged":{"kind":"event","title":"湖","content":"杭州","keywords":["西湖","杭州"]}}"""
+            prompts += it
+            if (prompts.size == 1) {
+                """{"items":[{"kind":"event","title":"湖","content":"湖边见","keywords":["西湖","杭州"]},
+                    {"kind":"event","title":"夜游","content":"夜里乘船","keywords":["西湖","画舫"]}]}"""
+            } else {
+                """{"decisions":[{"candidateIndex":0,"action":"update","id":"foreign","merged":{"kind":"event","title":"湖","content":"杭州","keywords":["西湖","杭州"]}},
+                    {"candidateIndex":1,"action":"add"}]}"""
+            }
         }
-        pipeline.merge(fact, old) { _, _ -> fail() }
-        assertFalse(seen.contains("foreign"))
-        assertEquals(5, Regex("id[1-6]").findAll(seen).count())
+        val result = pipeline.plan("西湖碰面和夜游", assistant.copy(enableMemory = true), CompressionSpeakers("甲","乙"), old)
+        assertEquals(2, prompts.size)
+        assertFalse(prompts.last().contains("foreign"))
+        assertEquals(5, Regex("id[0-9]+").findAll(prompts.last()).map { it.value }.toSet().size)
+        assertEquals(listOf("夜里乘船"), result.map { it.memory.content })
+    }
+
+    @Test
+    fun directPlanRejectsDuplicateAndCrossTypeUpdatesWhileKeepingIndependentAdditions() = runBlocking {
+        var calls = 0
+        val old = ComparedMemory("known", CompressionMemory("long", "原偏好"))
+        val pipeline = CompressionMemoryWorkflow {
+            calls++
+            """{"operations":[
+                {"action":"update","id":"known","memory":{"kind":"event","title":"跨类","keywords":["清晨","校园"],"content":"见面"}},
+                {"action":"update","id":"known","memory":{"kind":"long","content":"新偏好"}},
+                {"action":"update","id":"known","memory":{"kind":"long","content":"重复更新"}},
+                {"action":"add","memory":{"kind":"long","content":"原偏好"}},
+                {"action":"add","memory":{"kind":"long","content":"可靠的新事实"}}]}"""
+        }
+        val result = pipeline.plan("新的可靠事实与偏好", assistant.copy(enableMemory = true), CompressionSpeakers("甲", "乙"), listOf(old))
+        assertEquals(1, calls)
+        assertEquals(listOf("known", null), result.map { it.id })
+        assertEquals(listOf("新偏好", "可靠的新事实"), result.map { it.memory.content })
     }
 
     @Test
@@ -119,5 +151,67 @@ class CompressionMemoryWorkflowTest {
         val shared = conversation.copy(customSystemPrompt = null)
         val result = settings.commitEventMemory(shared, shared.emergentMemoryTarget(assistant), null, null, fact) {}
         assertEquals(setOf(result.lorebooks.single().id), result.assistants.single().lorebookIds)
+    }
+
+    @Test
+    fun planExpiredEntriesPreMatchesBlocksDuplicateIndexAndCrossKindWrite() = runBlocking {
+        val existing = listOf(
+            ComparedMemory(
+                id = "ev-tsinghua",
+                memory = CompressionMemory(
+                    kind = "event",
+                    title = "清华哥关系与分寸",
+                    keywords = listOf("清华哥", "高中同桌"),
+                    content = "清华哥是高中同桌，说话理智有问必答。",
+                ),
+            ),
+        )
+        val entries = listOf(
+            SummaryEntry("E1", "清华哥社交方式", "用户接受了清华哥这种只聊技术不提供情绪价值的相处模式。", 1, 1, "2026-12-17"),
+            SummaryEntry("E2", "退出人机恋圈子", "用户最终决定退出人机恋圈子，专注求职与出国规划。", 1, 1, "2026-12-18"),
+        )
+        var capturedPrompt = ""
+        val pipeline = CompressionMemoryWorkflow { prompt ->
+            capturedPrompt = prompt
+            """{"decisions":[
+                {"inputIndex":0,"action":"event_update","id":"ev-tsinghua","title":"清华哥关系与分寸","keywords":["清华哥","信息接口"],"content":"清华哥是高中同桌，用户已接受他只聊技术不提供情绪价值的相处方式。"},
+                {"inputIndex":0,"action":"long_add","content":"用户接受了清华哥这种只聊技术不提供情绪价值的相处模式。"},
+                {"inputIndex":1,"action":"long_add","content":"用户已决定退出人机恋圈子，专注求职与出国规划。"}
+            ]}"""
+        }
+        val ops = pipeline.planExpiredEntries(
+            entries = entries,
+            assistant = assistant.copy(enableMemory = true),
+            speakers = CompressionSpeakers("用户", "助手"),
+            existing = existing,
+        )
+        assertTrue(capturedPrompt.contains("\"matchedEventIds\":[\"ev-tsinghua\"]"))
+        assertEquals(2, ops.size)
+        assertEquals("ev-tsinghua", ops[0].id)
+        assertEquals("event", ops[0].memory.kind)
+        assertNull(ops[1].id)
+        assertEquals("long", ops[1].memory.kind)
+    }
+
+    @Test
+    fun planExpiredEntriesSuppressesCrossKindDuplicateBetweenLongAndEvent() = runBlocking {
+        val entries = listOf(
+            SummaryEntry("E1", "退出圈子A", "用户决定退出人机恋圈子并专注求职与出国读书。", 1, 1, "2026-12-18"),
+            SummaryEntry("E2", "退出圈子B", "用户决定退出人机恋圈子并专注求职与出国读书。", 1, 1, "2026-12-18"),
+        )
+        val pipeline = CompressionMemoryWorkflow {
+            """{"decisions":[
+                {"inputIndex":0,"action":"long_add","content":"用户决定退出人机恋圈子并专注求职与出国读书。"},
+                {"inputIndex":1,"action":"event_add","title":"退出圈子","keywords":["人机恋","退出圈子"],"content":"用户决定退出人机恋圈子并专注求职与出国读书。"}
+            ]}"""
+        }
+        val ops = pipeline.planExpiredEntries(
+            entries = entries,
+            assistant = assistant.copy(enableMemory = true),
+            speakers = CompressionSpeakers("用户", "助手"),
+            existing = emptyList(),
+        )
+        assertEquals(1, ops.size)
+        assertEquals("long", ops.single().memory.kind)
     }
 }

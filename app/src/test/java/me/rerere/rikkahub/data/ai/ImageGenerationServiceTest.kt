@@ -168,6 +168,60 @@ class ImageGenerationServiceTest {
     }
 
     @Test
+    fun `first person edit keeps the chat image when identity references are skipped`() {
+        val prompt = "First-person perspective, edit the background around my hands."
+        val params = ImageGenerationParams(model = image, prompt = prompt, referenceImages = listOf("chat.jpg"))
+        val plan = createImageGenerationRequestPlan(
+            target = ImageGenerationTarget(provider, image),
+            params = params,
+            settings = settings,
+            guardedSubjects = guardImageReferenceSubjects(prompt, emptySet()),
+            resolvedReference = null,
+        )
+
+        assertEquals("images/edits", plan.endpoint)
+        assertEquals(1, plan.referenceCount)
+        assertEquals(listOf("chat.jpg"), plan.params.referenceImages)
+        assertTrue(plan.params.prompt.startsWith("Reference image 1 is a source image from this chat."))
+        assertTrue(plan.params.prompt.endsWith(prompt))
+        assertTrue(plan.referenceSubjectsUsed.isEmpty())
+    }
+
+    @Test
+    fun `assistant identity is numbered before chat sources on both image providers`() {
+        val config = ImageReferenceConfig(
+            enabled = true,
+            assistantRefs = listOf(AssistantImageReference("assistant-id", "assistant.png")),
+        )
+        val subjects = setOf(ImageReferenceSubject.ASSISTANT)
+        val prompt = "Edit the background of this assistant portrait."
+        val resolvedReference = resolveImageReference(config, "assistant-id", "Rikka", subjects)
+        val targets = listOf(
+            ImageGenerationTarget(provider, image) to "images/edits",
+            ImageGenerationTarget(
+                ProviderSetting.Google(),
+                Model(modelId = "gemini-test-image", type = ModelType.IMAGE),
+            ) to "generateContent",
+        )
+        targets.forEach { (target, endpoint) ->
+            val plan = createImageGenerationRequestPlan(
+                target = target,
+                params = ImageGenerationParams(model = target.model, prompt = prompt, referenceImages = listOf("chat.jpg")),
+                settings = settings.copy(imageReferenceConfig = config),
+                guardedSubjects = guardImageReferenceSubjects(prompt, subjects),
+                resolvedReference = resolvedReference,
+            )
+
+            assertEquals(endpoint, plan.endpoint)
+            assertEquals(listOf("assistant.png", "chat.jpg"), plan.params.referenceImages)
+            assertEquals(subjects, plan.referenceSubjectsUsed)
+            assertEquals(2, plan.referenceCount)
+            assertTrue(plan.params.prompt.startsWith("Reference image 1 is Rikka."))
+            assertTrue(plan.params.prompt.contains("\n\nReference image 2 is a source image from this chat."))
+        }
+    }
+
+    @Test
     fun `face visible assistant selfie keeps identity reference edits`() {
         val assistantId = "assistant-id"
         val prompt = "A clear front-facing selfie of the assistant with her face clearly visible."

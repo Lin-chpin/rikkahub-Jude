@@ -164,22 +164,26 @@ class StructuredSummaryWorkflowTest {
 
     private suspend fun StructuredSummaryWorkflow.compressOversized(
         context: CompressionKnownContextData = known,
-    ) = compress(
-        listOf("raw"), oversized.renderForPrompt(), Json.encodeToString(oversized),
-        "today", 2000, "", context, today = LocalDate(2027, 1, 2),
+    ) = deduplicate(
+        oversized.renderForPrompt(), Json.encodeToString(oversized), context, today = LocalDate(2027, 1, 2),
     )
 
     @Test fun oversizedPatchShortensOnceEvenIfStillAboveSoftLimit() = runBlocking {
         var calls = 0
         val shorter = "水彩".repeat(4_000)
         val result = workflow { prompt ->
-            assertTrue("\"daysAgo\":7" in prompt && "\"status\":\"[stale_candidate]\"" in prompt)
-            if (++calls == 1) """{"updates":[]}"""
-            else """{"updates":[{"id":"F1","content":"$shorter"}],"deletes":[{"id":"E1","reason":"已结束"}]}"""
+            if (++calls == 1) {
+                assertTrue("\"daysAgo\":7" in prompt && "\"status\":\"[stale_candidate]\"" in prompt)
+                """{"updates":[]}"""
+            } else {
+                val suppliedState = prompt.substringAfter("Current state (data):").substringBefore('\n')
+                assertFalse("\"id\":\"E1\"" in suppliedState)
+                """{"updates":[{"id":"F1","content":"$shorter"}]}"""
+            }
         }.compressOversized()
         assertEquals(2, calls)
         assertEquals(2, result.calls)
-        assertTrue(result.refined)
+        assertTrue(result.shortenOutcome, result.refined)
         assertTrue(estimateCompressionTokens(result.summary) > 3000)
         val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
         assertEquals(4, saved.compressionEpoch)
@@ -201,7 +205,7 @@ class StructuredSummaryWorkflowTest {
             Triple("""{"merges":[{"sourceIds":["F1","T1"],"targetId":"F1","targetSection":"STABLE_FACTS",
                 "topic":"画稿","content":"已寄"}],"deletes":[{"id":"F1","reason":"删"}]}""", 3, "validation_failed"),
             Triple("""{"updates":[{"id":"F1","content":"喜欢喝无糖抹茶拿铁"}]}""", 2, "overlap_increased"),
-            Triple("""{"deletes":[{"id":"F1","reason":"删"},{"id":"T1","reason":"删"}]}""", 2, "over_deletion"),
+            Triple("""{"deletes":[{"id":"F1","reason":"删"},{"id":"T1","reason":"删"}]}""", 2, "empty"),
             Triple("""{"updates":[{"id":"F1","content":"短"}],"adds":[{"section":"STABLE_FACTS","topic":"新","content":"新增"}]}""", 3, "validation_failed"),
             Triple("""{"updates":[{"id":"T1","content":"补充更多未完成的细节"}]}""", 3, "no_reduction"),
         )) {
@@ -210,10 +214,10 @@ class StructuredSummaryWorkflowTest {
                 if (++calls == 1) """{"updates":[{"id":"T1","content":"明天寄画"}]}""" else response
             }.compressOversized(context)
             assertEquals(expectedCalls, calls)
-            assertTrue(result.shortenOutcome.startsWith("rejected:$reason"))
+            assertTrue("Expected $reason, got ${result.shortenOutcome}", result.shortenOutcome.startsWith("rejected:$reason"))
             assertTrue(result.shortenOutcome in result.diagnosticDetails())
-            assertFalse(result.refined)
-            assertEquals(0, result.removedCount)
+            assertTrue(result.refined)
+            assertEquals(1, result.removedCount)
             assertEquals(0, result.overlapHitsAfter)
             val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
             assertEquals(oversized.stableFacts, saved.stableFacts)
@@ -283,7 +287,7 @@ class StructuredSummaryWorkflowTest {
             if (++calls == 1) """{"updates":[]}"""
             else """{"merges":[{"sourceIds":["F1","F2","F3","F4"],"targetSection":"STABLE_FACTS",
                 "targetId":"F1","topic":"画风","content":"水彩"}]}"""
-        }.compressNew(listOf("raw"), duplicates)
+        }.deduplicate(duplicates.renderForPrompt(), Json.encodeToString(duplicates), known)
         assertEquals(2, calls)
         assertEquals(3, result.removedCount)
         assertEquals(1, result.mergedCount)
@@ -528,25 +532,25 @@ class StructuredSummaryWorkflowTest {
                 ),
             ),
         )
+        val withOverlap = state.copy(
+            stableFacts = state.stableFacts + SummaryEntry("F2", "饮品", "喜欢喝无糖抹茶拿铁", 3, 3),
+            recentEvents = state.recentEvents.map { it.copy(updatedEpoch = 3) },
+        )
         val prompts = mutableListOf<String>()
         val result = workflow { prompt ->
             prompts += prompt
             when (prompts.size) {
-                1 -> """{"adds":[{"section":"STABLE_FACTS","topic":"饮品","content":"喜欢喝无糖抹茶拿铁"}]}"""
+                1 -> """{"updates":[]}"""
                 2 -> """{"deletes":[{"id":"F2","reason":"covered by memory"}]}"""
                 else -> error("Unexpected extra call")
             }
-        }.compress(
-            listOf("raw"),
-            state.renderForPrompt(),
-            Json.encodeToString(state),
-            "today",
-            2000,
-            "",
+        }.deduplicate(
+            withOverlap.renderForPrompt(),
+            Json.encodeToString(withOverlap),
             overlapKnown,
         )
         assertEquals(2, result.calls)
-        assertTrue(prompts[0].contains("Keep each topic in one section"))
+        assertTrue(prompts[0].contains("Audit all sections together"))
         assertTrue(prompts[1].contains("<audit_hits>"))
         assertTrue(result.refined)
         assertEquals(0, result.overlapHitsAfter)
@@ -598,26 +602,25 @@ class StructuredSummaryWorkflowTest {
                 ),
             ),
         )
+        val withOverlap = state.copy(
+            stableFacts = state.stableFacts + SummaryEntry("F2", "饮品", "喜欢喝无糖抹茶拿铁", 3, 3),
+            recentEvents = state.recentEvents.map { it.copy(updatedEpoch = 3) },
+        )
         val prompts = mutableListOf<String>()
         val result = workflow { prompt ->
             prompts += prompt
             when (prompts.size) {
-                1 -> """{"adds":[{"section":"STABLE_FACTS","topic":"饮品","content":"喜欢喝无糖抹茶拿铁"}]}"""
+                1 -> """{"updates":[]}"""
                 2 -> """{"deletes":[{"id":"F1","reason":"bad delete"},{"id":"F2","reason":"covered by memory"}]}"""
                 else -> error("Unexpected extra call")
             }
-        }.compress(
-            listOf("raw"),
-            state.renderForPrompt(),
-            Json.encodeToString(state),
-            "today",
-            2000,
-            "",
+        }.deduplicate(
+            withOverlap.renderForPrompt(),
+            Json.encodeToString(withOverlap),
             overlapKnown,
         )
 
         assertEquals(2, result.calls)
-        assertFalse(result.refined)
         assertEquals(1, result.overlapHitsAfter)
         assertTrue(result.summary.contains("水彩"))
         assertTrue(result.summary.contains("抹茶"))
@@ -654,6 +657,35 @@ class StructuredSummaryWorkflowTest {
         assertEquals(setOf("2026-12-20", "2026-12-21"), dates)
     }
 
+    @Test fun expiredActivityIsNotBackfilledAndSmallCleanPatchSkipsShortening() = runBlocking {
+        val date = LocalDate(2027, 1, 10)
+        val original = CompressedSummaryState(
+            stableFacts = listOf(SummaryEntry("F1", "长期资料", "长".repeat(180), 0, 0)),
+            recentEvents = listOf(SummaryEntry("E1", "过期记录", "看了电影", 0, 0, "2027-01-03")),
+        )
+        val messages = List(30) { "<current_time>2027-01-03 12:00:00</current_time> 旧聊天" }
+        val result = workflow {
+            assertFalse("<missing_dates>" in it)
+            """{"updates":[]}"""
+        }.compress(messages, original.renderForPrompt(), Json.encodeToString(original), "today", 2000, "", known, today = date)
+        assertEquals(1, result.calls)
+        assertEquals(1, result.removedCount)
+        assertTrue(Json.decodeFromString<CompressedSummaryState>(result.stateJson!!).recentEvents.isEmpty())
+        assertEquals(listOf("2027-01-04"), missingHighActivityDates(
+            mapOf("2027-01-03" to 30, "2027-01-04" to 30), CompressedSummaryState(), date,
+        ))
+    }
+
+    @Test fun firstCompressionAlsoExpiresDatedAdditions() = runBlocking {
+        val result = workflow {
+            """{"adds":[
+                {"section":"RECENT_EVENTS","topic":"过期琐事","content":"看了电影","eventDate":"2027-01-03"},
+                {"section":"RECENT_EVENTS","topic":"新进度","content":"开始剪辑","eventDate":"2027-01-04"}]}"""
+        }.compress(listOf("过去和近况"), null, null, "unknown", 2000, "", known, today = LocalDate(2027, 1, 10))
+        assertEquals(1, result.calls)
+        assertEquals(listOf("新进度"), Json.decodeFromString<CompressedSummaryState>(result.stateJson!!).recentEvents.map { it.topic })
+    }
+
     @Test fun conciseEntriesAboveLegacyTotalBudgetDoNotTriggerShortening() = runBlocking {
         val manyConcise = CompressedSummaryState(
             compressionEpoch = 1,
@@ -676,5 +708,64 @@ class StructuredSummaryWorkflowTest {
         assertEquals(1, result.calls)
         assertEquals("not_needed", result.shortenOutcome)
         assertTrue(prompts.none { "Overlong entries to tighten:" in it })
+    }
+
+    @Test fun highConfidenceMemoryDuplicateIsPrunedLocallyWithoutExtraCleanupCall() = runBlocking {
+        val exactKnown = CompressionKnownContextData(
+            promptSection = "read-only exclusions",
+            dedupeTargets = listOf(
+                MemoryDedupeTarget(
+                    isEmergent = false,
+                    title = "退出圈子决定",
+                    keywords = emptyList(),
+                    body = "用户已决定彻底退出人机恋圈子，专注求职与出国读书规划。",
+                ),
+            ),
+        )
+        val result = workflow {
+            """{"adds":[{"section":"STABLE_FACTS","topic":"圈子","content":"用户已决定彻底退出人机恋圈子，专注求职与出国读书规划。"}]}"""
+        }.compress(
+            listOf("raw"),
+            state.renderForPrompt(),
+            Json.encodeToString(state),
+            "today",
+            2000,
+            "",
+            exactKnown,
+        )
+        assertEquals(1, result.calls)
+        assertEquals(1, result.removedCount)
+        assertEquals(0, result.overlapHitsAfter)
+        assertFalse(result.summary.contains("退出人机恋圈子"))
+    }
+
+    @Test fun normalCompressionSkipsSecondaryOverlapCleanupAndShortening() = runBlocking {
+        val overlapKnown = CompressionKnownContextData(
+            promptSection = "read-only exclusions",
+            dedupeTargets = listOf(
+                MemoryDedupeTarget(
+                    isEmergent = true,
+                    title = "偏好",
+                    keywords = listOf("抹茶", "无糖"),
+                    body = "偏好无糖抹茶拿铁",
+                ),
+            ),
+        )
+        val result = workflow {
+            """{"adds":[{"section":"STABLE_FACTS","topic":"饮品","content":"喜欢喝无糖抹茶拿铁"}]}"""
+        }.compress(
+            listOf("raw"),
+            oversized.renderForPrompt(),
+            Json.encodeToString(oversized),
+            "today",
+            2000,
+            "",
+            overlapKnown,
+            today = LocalDate(2027, 1, 2),
+        )
+        assertEquals(1, result.calls)
+        assertEquals("not_needed", result.shortenOutcome)
+        assertTrue(result.overlapHitsAfter > 0)
+        assertTrue(result.summary.contains("抹茶"))
     }
 }

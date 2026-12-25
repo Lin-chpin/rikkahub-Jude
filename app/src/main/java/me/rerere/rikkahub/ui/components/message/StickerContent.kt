@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.ui.components.message
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,12 +41,19 @@ internal fun projectStickers(parts: List<MessagePartBlock>, annotations: List<UI
 }
 
 @Composable
-internal fun StickerContent(segments: List<StickerSegment>, renderText: @Composable (String) -> Unit) {
+internal fun StickerContent(
+    segments: List<StickerSegment>,
+    onQuote: (() -> Unit)? = null,
+    onTextClick: (() -> Unit)? = null,
+    renderText: @Composable (String) -> Unit,
+) {
     Column {
         for (segment in segments) {
             val url = segment.url
             if (url == null) {
-                if (segment.text.isNotBlank()) renderText(segment.text)
+                if (segment.text.isNotBlank()) {
+                    Box(Modifier.bubbleClicks(onTextClick, onQuote)) { renderText(segment.text) }
+                }
                 continue
             }
             var preview by remember(url) { mutableStateOf(false) }
@@ -54,10 +61,10 @@ internal fun StickerContent(segments: List<StickerSegment>, renderText: @Composa
             StickerImage(
                 url = url, description = segment.text, contentScale = ContentScale.Fit,
                 modifier = Modifier.size(128.dp)
-                    .clip(RoundedCornerShape(12.dp)).clickable { preview = true },
+                    .clip(RoundedCornerShape(12.dp)).bubbleClicks({ preview = true }, onQuote),
                 onLoaded = { failed = !it },
             )
-            if (failed) Text(segment.text)
+            if (failed) Text(segment.text, modifier = Modifier.bubbleClicks(null, onQuote))
             if (preview) StickerPreview(url) { preview = false }
         }
     }

@@ -9,6 +9,7 @@ import me.rerere.rikkahub.data.model.EntryAdd
 import me.rerere.rikkahub.data.model.Section
 import me.rerere.rikkahub.data.model.SummaryEntry
 import me.rerere.rikkahub.data.model.SummaryPatch
+import me.rerere.rikkahub.data.model.isExpiredSummaryEvent
 import me.rerere.rikkahub.data.model.parseEventLocalDate
 import me.rerere.rikkahub.data.model.stripLeadingEventDate
 
@@ -20,6 +21,7 @@ internal data class SummaryReduction(
     val removedCount: Int,
     val mergedCount: Int,
     val deletedIds: Set<String> = emptySet(),
+    val expiredEntries: List<SummaryEntry> = emptyList(),
 )
 
 internal object SummaryStateReducer {
@@ -29,7 +31,9 @@ internal object SummaryStateReducer {
     ): CompressedSummaryState {
         require(adds.isNotEmpty()) { "Bootstrap requires at least one entry" }
         return reduce(
-            CompressedSummaryState(), SummaryPatch(adds = adds), epoch = 0, requireStaleDecisions = false, today = today.takeIf { timeMode == CompressionTimeMode.REAL_TIME }, timeMode = timeMode,
+            CompressedSummaryState(), SummaryPatch(adds = adds), epoch = 0, requireStaleDecisions = false,
+            today = today.takeIf { timeMode == CompressionTimeMode.REAL_TIME }, timeMode = timeMode,
+            expireDatedEvents = false,
         ).state
     }
 
@@ -46,7 +50,7 @@ internal object SummaryStateReducer {
         require(allowAdds || patch.adds.isEmpty()) { "Audit does not allow adds" }
         val nextEpoch = if (advanceEpoch) state.compressionEpoch + 1 else state.compressionEpoch
         return reduce(state, patch, nextEpoch, requireStaleDecisions,
-            today.takeIf { timeMode == CompressionTimeMode.REAL_TIME }, timeMode)
+            today.takeIf { timeMode == CompressionTimeMode.REAL_TIME }, timeMode, expireDatedEvents = true)
     }
 
     private fun reduce(
@@ -56,6 +60,7 @@ internal object SummaryStateReducer {
         requireStaleDecisions: Boolean,
         today: LocalDate?,
         timeMode: CompressionTimeMode,
+        expireDatedEvents: Boolean,
     ): SummaryReduction {
         // Story history survives every round. Complete todos through merges that retain their outcome.
         require(timeMode != CompressionTimeMode.STORY_TIME || patch.deletes.isEmpty()) {
@@ -136,7 +141,11 @@ internal object SummaryStateReducer {
         }
         // A merge or update replaces the original instance even if the epoch did not advance.
         if (requireStaleDecisions) {
-            val untreated = state.recentEvents.filter { state.isStale(it, today, timeMode) && find(it.id) === it }
+            val untreated = state.recentEvents.filter { entry ->
+                // Dated events have a deterministic outcome even when the patch omits them.
+                (today == null || parseEventLocalDate(entry.eventDate, today) == null) &&
+                    state.isStale(entry, today, timeMode) && find(entry.id) === entry
+            }
             require(untreated.isEmpty()) { "Explicitly update, merge or delete stale entries: ${untreated.map { it.id }}" }
         }
         // Normalize before matching additions so a legacy prefix cannot hide a duplicate.
@@ -170,15 +179,34 @@ internal object SummaryStateReducer {
                 mergedCount++
             }
         }
+        val expiredEntries = mutableListOf<SummaryEntry>()
+        val recentEvents = if (today == null) events.values.toList() else {
+            // Apply expiry after the model has had a chance to promote or update the event.
+            val dated = events.values.map { it to parseEventLocalDate(it.eventDate, today) }
+            if (expireDatedEvents) {
+                dated.forEach { (entry, date) ->
+                    if (date?.isExpiredSummaryEvent(today) == true) {
+                        events.remove(entry.id)
+                        deletedIds += entry.id
+                        expiredEntries += entry
+                    }
+                }
+            }
+            dated.asSequence().filter { (entry, _) -> entry.id in events }
+                .sortedWith(compareBy<Pair<SummaryEntry, LocalDate?>> { it.second == null }
+                    .thenBy { it.second }.thenBy { it.first.id.drop(1).toLong() })
+                .map { it.first }.toList()
+        }
         val result = state.copy(
             compressionEpoch = epoch,
             stableFacts = sections.getValue(Section.STABLE_FACTS).values.toList(),
-            recentEvents = events.values.toList(),
+            recentEvents = recentEvents,
             openTodos = sections.getValue(Section.OPEN_TODOS).values.toList(),
             highWaterMarks = marks,
         )
         require(result.isValid()) { "Conflicting topics within a section, merge the affected entries" }
-        return SummaryReduction(result, original.keys.count { find(it) == null }, mergedCount, deletedIds)
+        val removedCount = original.keys.count { find(it) == null } + deletedIds.count { it !in original }
+        return SummaryReduction(result, removedCount, mergedCount, deletedIds, expiredEntries)
     }
 
     private fun cleanEntries(entries: Collection<SummaryEntry>, today: LocalDate?): List<SummaryEntry> {

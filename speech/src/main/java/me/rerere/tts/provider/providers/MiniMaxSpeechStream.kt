@@ -90,6 +90,26 @@ internal class MiniMaxSpeechStream {
         private set
     private val emitted = MessageDigest.getInstance("SHA-256")
 
+    fun decodeSingleResponse(client: OkHttpClient, request: Request): MiniMaxAudioChunk {
+        try {
+            client.newCall(request).execute().use { response ->
+                httpStatus = response.code
+                val subtype = response.body.contentType()?.subtype
+                format = if (subtype == "json" || subtype?.endsWith("+json") == true) "json" else "other"
+                val body = if (!response.isSuccessful) response.peekBody(65536).string() else response.body.string()
+                val chunk = decode(body)
+                if (chunks == 0) invalid("empty_audio")
+                return chunk
+            }
+        } catch (cancelled: CancellationException) {
+            outcome = "cancelled"
+            throw cancelled
+        } catch (failure: IOException) {
+            if (failure !is TTSProviderException && failure !is TTSResponseParsingException) outcome = "transport_error"
+            throw failure
+        }
+    }
+
     fun audio(client: OkHttpClient, request: Request): Flow<MiniMaxAudioChunk> = flow {
         try {
             var done = false

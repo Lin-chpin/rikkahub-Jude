@@ -155,24 +155,35 @@ internal fun createImageGenerationRequestPlan(
     resolvedReference: ResolvedImageReference?,
 ): ImageGenerationRequestPlan {
     val reference = resolvedReference.takeIf { guardedSubjects.skippedReason == null }
-    val requestParams = when {
-        guardedSubjects.skippedReason != null -> params.copy(referenceImages = emptyList())
-        reference != null -> params.copy(
-            prompt = "${reference.promptPrefix}\n\n${params.prompt}",
-            referenceImages = reference.paths,
-        )
-        else -> params
-    }
+    val identityPaths = reference?.paths.orEmpty()
+    val allPaths = identityPaths + params.referenceImages
+    val requestParams = if (allPaths.isEmpty()) params else params.copy(
+        prompt = buildList {
+            reference?.promptPrefix?.let(::add)
+            if (params.referenceImages.isNotEmpty()) {
+                val firstChatImage = identityPaths.size + 1
+                val lastChatImage = allPaths.size
+                val chatImageLabels = if (firstChatImage == lastChatImage) {
+                    "Reference image $firstChatImage is a source image from this chat."
+                } else {
+                    "Reference images $firstChatImage to $lastChatImage are source images from this chat, in the order requested."
+                }
+                add("$chatImageLabels Use them to make the requested edits or to guide the requested visual elements.")
+            }
+            add(params.prompt)
+        }.joinToString("\n\n"),
+        referenceImages = allPaths,
+    )
     val warning = imageReferenceWarning(
         requestedSubjects = guardedSubjects.referenceSubjects,
         config = settings.imageReferenceConfig,
         resolvedReference = reference,
     )
     return ImageGenerationRequestPlan(
-        endpoint = imageGenerationEndpoint(target, hasReferences = reference != null),
+        endpoint = imageGenerationEndpoint(target, hasReferences = allPaths.isNotEmpty()),
         params = requestParams,
         referenceSubjectsUsed = reference?.subjects.orEmpty(),
-        referenceCount = reference?.paths?.size ?: 0,
+        referenceCount = allPaths.size,
         warning = warning,
         referenceSkippedReason = guardedSubjects.skippedReason,
     )
@@ -309,12 +320,6 @@ class ImageGenerationService(
         } else {
             null
         }
-        val unsupportedModelName = reference?.let { unsupportedImageReferenceModelName(target) }
-        if (unsupportedModelName != null) {
-            throw ImageReferenceUnsupportedException(
-                message = "所选生图模型 $unsupportedModelName 不支持参考图锁脸，请切换到支持图生图/编辑的 GPT Image 或 Gemini 原生生图模型。",
-            )
-        }
         val plan = createImageGenerationRequestPlan(
             target = target,
             params = params,
@@ -322,6 +327,12 @@ class ImageGenerationService(
             guardedSubjects = guardedSubjects,
             resolvedReference = reference,
         )
+        val unsupportedModelName = if (plan.referenceCount > 0) unsupportedImageReferenceModelName(target) else null
+        if (unsupportedModelName != null) {
+            throw ImageReferenceUnsupportedException(
+                message = "所选生图模型 $unsupportedModelName 不支持参考图，请切换到支持图生图或编辑的 GPT Image 或 Gemini 原生生图模型。",
+            )
+        }
         val referenceDimensions = if (plan.referenceCount == 0) "[]" else imageReferenceDimensionSummary(plan.params.referenceImages)
         runCatching {
             Log.i(

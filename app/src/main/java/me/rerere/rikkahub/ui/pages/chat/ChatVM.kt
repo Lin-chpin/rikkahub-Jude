@@ -174,6 +174,9 @@ class ChatVM(
     // 生成完成
     val generationDoneFlow: SharedFlow<GenerationDoneEvent> = chatService.generationDoneFlow
 
+    val compressionMemoryNoticeFlow: SharedFlow<me.rerere.rikkahub.service.CompressionMemoryNotice> =
+        chatService.compressionMemoryNoticeFlow
+
     // MCP管理器
     val mcpManager = chatService.mcpManager
 
@@ -312,6 +315,12 @@ class ChatVM(
                 throw CancellationException("Could not save compression time mode", error)
             }
         }
+
+    fun ensureFullHistoryLoaded() {
+        viewModelScope.launch {
+            chatService.ensureFullHistoryLoaded(_conversationId)
+        }
+    }
 
     fun undoLastCompression(): Job = viewModelScope.launch {
         chatService.undoLastCompression(_conversationId).onFailure {
@@ -612,7 +621,7 @@ class ChatVM(
         viewModelScope.launch {
             val currentlyFavorited = favoriteRepository.isNodeFavorited(_conversationId, node.id)
             if (currentlyFavorited) {
-                favoriteRepository.removeNodeFavorite(_conversationId, node.id)
+                if (favoriteRepository.removeNodeFavorite(_conversationId, node.id) == 0) return@launch
             } else {
                 favoriteRepository.addNodeFavorite(
                     NodeFavoriteTarget(
@@ -621,7 +630,7 @@ class ChatVM(
                         nodeId = node.id,
                         node = node
                     )
-                )
+                ) ?: return@launch
             }
 
             chatService.updateConversationState(_conversationId) { currentConversation ->

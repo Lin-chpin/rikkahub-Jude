@@ -5,7 +5,7 @@
     <string name="sticker_picker_send">添加到待发送区</string>
     <string name="sticker_picker_preview">预览表情包</string>
     <string name="workspace_reasoning">思考推理</string>
-    <string name="sticker_picker_search">搜索描述或分组</string>
+    <string name="sticker_picker_search">搜索情绪、动作或分组</string>
     <string name="sticker_picker_all">全部</string>
     <string name="sticker_picker_ungrouped">未分组</string>
     <string name="sticker_picker_no_matches">没有匹配的表情包</string>

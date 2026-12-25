@@ -17,6 +17,8 @@ import me.rerere.rikkahub.data.model.STALE_EVENT_AGE_DAYS
 import me.rerere.rikkahub.data.model.Section
 import me.rerere.rikkahub.data.model.SummaryEntry
 import me.rerere.rikkahub.data.model.SummaryPatch
+import me.rerere.rikkahub.data.model.isExpiredSummaryEvent
+import me.rerere.rikkahub.data.model.parseEventLocalDate
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -120,7 +122,9 @@ internal class StructuredSummaryWorkflow(
         val budget = maxInputTokens.coerceAtLeast(MIN_COMPRESSION_FACT_INPUT_TOKENS)
         val previous = previousSummary.orEmpty()
         val hits = known.audit(state)
-        val activeDates = if (timeMode == CompressionTimeMode.REAL_TIME) countActiveMessageDates(messageTexts) else emptyMap()
+        val activeDates = if (timeMode == CompressionTimeMode.REAL_TIME) {
+            countActiveMessageDates(messageTexts).filterKeys { date -> isRecentActivityDate(date, referenceDate) }
+        } else emptyMap()
         val rawMessages = messageTexts.joinToString("\n\n")
         val directPrompt = buildPatchPrompt(
             state, known, hits, referenceDate, audit = false, rawMessages = rawMessages, activeDates = activeDates,
@@ -233,10 +237,11 @@ internal class StructuredSummaryWorkflow(
                 appendLine("Chronological newDeltaNotes (data): ${Json.encodeToString(delta.orEmpty())}")
             }
             appendLine("Reconcile all new facts with current entries. Update changed facts, merge related entries,")
-            appendLine("close completed tasks and retain unrelated facts. Age alone never mandates deletion.")
+            appendLine("close completed tasks and retain unrelated facts.")
             appendLine("Keep each topic in one section. Merge only duplicate facts and preserve distinct events. Resolve")
             if (timeMode == CompressionTimeMode.REAL_TIME) {
                 appendLine("open todos already completed in facts or recent events.")
+                appendLine("Only advance an eventDate when new messages provide dated progress on that event.")
             } else {
                 appendLine("completed todos only through merges retaining their outcome in RECENT_EVENTS. Direct deletes are forbidden.")
             }
@@ -260,6 +265,20 @@ internal class StructuredSummaryWorkflow(
         maxInputTokens: Int = COMPRESSION_FACT_INPUT_TOKENS,
     ): ConversationCompressionResult {
         var reduction = requestPatch(prompt, today, allowAdds = !audit, requireStaleDecisions = audit, advanceEpoch = true, state = state)
+        val collectedExpired = linkedMapOf<String, SummaryEntry>().apply {
+            reduction.expiredEntries.forEach { put(it.id, it) }
+        }
+        if (!audit) {
+            val (prunedState, prunedCount) = pruneHighConfidenceMemoryDuplicates(
+                reduction.state, known.dedupeTargets, known.residentPromptTargets,
+            )
+            if (prunedCount > 0) {
+                reduction = reduction.copy(
+                    state = prunedState,
+                    removedCount = reduction.removedCount + prunedCount,
+                )
+            }
+        }
         var rendered = reduction.state.renderForPrompt()
         var afterHits = known.audit(reduction.state)
         var refined = audit
@@ -277,10 +296,12 @@ internal class StructuredSummaryWorkflow(
                 if (backfill != null) {
                     val backfilledRendered = backfill.state.renderForPrompt()
                     if (backfilledRendered.isNotBlank() && backfill.withinDeletionBudget(reduction.state, today)) {
+                        backfill.expiredEntries.forEach { collectedExpired[it.id] = it }
                         reduction = SummaryReduction(
                             state = backfill.state,
                             removedCount = reduction.removedCount + backfill.removedCount,
                             mergedCount = reduction.mergedCount + backfill.mergedCount,
+                            expiredEntries = collectedExpired.values.toList(),
                         )
                         rendered = backfilledRendered
                         afterHits = known.audit(reduction.state)
@@ -289,7 +310,8 @@ internal class StructuredSummaryWorkflow(
                 }
             }
         }
-        if (afterHits.isNotEmpty()) {
+        // Secondary overlap cleanup and overlong tightening run only in manual「精简+去重」(audit = true).
+        if (audit && afterHits.isNotEmpty()) {
             val cleanup = try {
                 val cleanupPrompt = buildString {
                     appendLine(rules)
@@ -319,10 +341,12 @@ internal class StructuredSummaryWorkflow(
                 if (cleanedHits.size < afterHits.size && cleanedRendered.isNotBlank() &&
                     cleanup.withinDeletionBudget(reduction.state, today)
                 ) {
+                    cleanup.expiredEntries.forEach { collectedExpired[it.id] = it }
                     reduction = SummaryReduction(
                         state = cleanup.state,
                         removedCount = reduction.removedCount + cleanup.removedCount,
                         mergedCount = reduction.mergedCount + cleanup.mergedCount,
+                        expiredEntries = collectedExpired.values.toList(),
                     )
                     rendered = cleanedRendered
                     afterHits = cleanedHits
@@ -332,13 +356,16 @@ internal class StructuredSummaryWorkflow(
         }
         val size = estimateCompressionTokens(rendered)
         var shortenOutcome = "not_needed"
-        if (overlongEntries(reduction.state).isNotEmpty()) {
-            val attempt = shortenOnce(reduction.state, known, afterHits, today, size)
+        val overlongCount = overlongEntries(reduction.state).size
+        if (audit && overlongCount > 0) {
+            val attempt = shortenOnce(reduction.state, known, afterHits, today, size, attemptLimit = 2)
             shortenOutcome = attempt.outcome
             attempt.accepted?.let { shorter ->
+                shorter.reduction.expiredEntries.forEach { collectedExpired[it.id] = it }
                 reduction = shorter.reduction.copy(
                     removedCount = reduction.removedCount + shorter.reduction.removedCount,
                     mergedCount = reduction.mergedCount + shorter.reduction.mergedCount,
+                    expiredEntries = collectedExpired.values.toList(),
                 )
                 rendered = shorter.text
                 afterHits = shorter.hits
@@ -358,6 +385,7 @@ internal class StructuredSummaryWorkflow(
             mergedCount = reduction.mergedCount,
             charsReduced = previous.length - rendered.length,
             shortenOutcome = shortenOutcome,
+            expiredEntries = collectedExpired.values.toList(),
         )
     }
 
@@ -443,6 +471,7 @@ internal class StructuredSummaryWorkflow(
         hits: List<String>,
         today: LocalDate?,
         beforeTokens: Int,
+        attemptLimit: Int,
     ): ShorteningResult {
         val prompt = """
             $rules
@@ -464,7 +493,7 @@ internal class StructuredSummaryWorkflow(
         var filteredDeletes = 0
         var reason = "no_reduction"
         // Retry against the original snapshot. Keep a safe first improvement if the retry fails.
-        while (attempts < 2) {
+        while (attempts < attemptLimit) {
             currentCoroutineContext().ensureActive()
             attempts++
             val patch = try {
@@ -480,11 +509,13 @@ internal class StructuredSummaryWorkflow(
             }
             val deletes = patch.deletes.filterNot { it.id in freshIds }
             filteredDeletes += patch.deletes.size - deletes.size
+            val allowedPatch = patch.copy(deletes = deletes)
             val result = try {
+                allowedPatch.requireNoDeletedMergeTargets()
                 SummaryStateReducer.apply(
-                    state, patch.copy(deletes = deletes), allowAdds = false,
+                    state, allowedPatch, allowAdds = false,
                     requireStaleDecisions = false, advanceEpoch = false, today = today, timeMode = timeMode,
-                ).also { it.checkMergeTargets(patch) }
+                )
             } catch (error: IllegalArgumentException) {
                 reason = "validation_failed"
                 correction = "\nPrevious validation error: ${error.message}. Return a complete corrected JSON patch."
@@ -505,7 +536,7 @@ internal class StructuredSummaryWorkflow(
                     "applied"
                 }
             }
-            if (attempts == 2 || overlongEntries(result.state).isEmpty() ||
+            if (attempts == attemptLimit || overlongEntries(result.state).isEmpty() ||
                 tokens * 10L <= beforeTokens * 9L
             ) break
             val original = overlongEntries(state).associate { it.id to it.content.length }
@@ -537,6 +568,7 @@ internal class StructuredSummaryWorkflow(
                 return@repeat
             }
             try {
+                if (!advanceEpoch) patch.requireNoDeletedMergeTargets()
                 return SummaryStateReducer.apply(
                     state,
                     patch,
@@ -545,7 +577,7 @@ internal class StructuredSummaryWorkflow(
                     advanceEpoch = advanceEpoch,
                     today = today,
                     timeMode = timeMode,
-                ).also { if (!advanceEpoch) it.checkMergeTargets(patch) }
+                )
             } catch (error: IllegalArgumentException) {
                 if (attempt == 1) throw error
                 correction = "\nPrevious validation error: ${error.message}. Return the complete corrected JSON patch."
@@ -558,8 +590,9 @@ internal class StructuredSummaryWorkflow(
 private fun CompressionKnownContextData.audit(state: CompressedSummaryState) =
     detectSummaryStateOverlaps(state, dedupeTargets, residentPromptTargets)
 
-private fun SummaryReduction.checkMergeTargets(patch: SummaryPatch) {
-    require(patch.merges.none { it.targetId in deletedIds }) { "A merge target cannot also be deleted" }
+private fun SummaryPatch.requireNoDeletedMergeTargets() {
+    val explicitlyDeletedIds = deletes.mapTo(hashSetOf()) { it.id }
+    require(merges.none { it.targetId in explicitlyDeletedIds }) { "A merge target cannot also be deleted" }
 }
 
 private fun SummaryReduction.withinDeletionBudget(before: CompressedSummaryState, today: LocalDate?): Boolean {
@@ -611,9 +644,12 @@ internal fun missingHighActivityDates(
         }
     }
     return activeDates.entries
-        .filter { (date, count) -> count >= minMessages && date !in coveredDates }
+        .filter { (date, count) -> count >= minMessages && date !in coveredDates && isRecentActivityDate(date, today) }
         .map { it.key }
 }
+
+private fun isRecentActivityDate(date: String, today: LocalDate?): Boolean =
+    today == null || parseEventLocalDate(date, today)?.isExpiredSummaryEvent(today) == false
 
 private fun messagesForDates(messageTexts: List<String>, targetDates: Set<String>): List<String> = buildList {
     var currentDate: String? = null
@@ -631,7 +667,9 @@ Cut research steps, incidental prices/specs, verbatim banter and play-by-play de
 STABLE_FACTS holds only lasting conversation facts not yet synced to resident prompts, skills or memory.
 Delete old rules already fully covered there. Keep only unsynced changes. Never copy a dated meal or incident there.
 [stale_candidate] means daysAgo >= $STALE_EVENT_AGE_DAYS, or two untouched rounds only when daysAgo is unavailable.
-Merge durable lessons into STABLE_FACTS, update ongoing events, delete resolved one-off trivia with reasons.
+Dated RECENT_EVENTS with daysAgo >= $STALE_EVENT_AGE_DAYS expire automatically after this patch. Use merges to move lasting facts
+to STABLE_FACTS and unfinished commitments to OPEN_TODOS. Leave expired one-off trivia for automatic expiry.
+For undated entries, the stale marker is a review cue and does not cause automatic expiry.
 """
 
 private const val ADD_SCHEMA = """
@@ -655,9 +693,9 @@ private const val AUDIT_RULES = """
 Audit all sections together. Forbid additions, adds must be empty. Do not introduce new information.
 1. Keep each topic in one section. Merge a correction history into the lasting conclusion or delete it if redundant.
    Wrong: keep a stable image rule and also recount its troubleshooting in recent events.
-2. For every [stale_candidate] event explicitly promote it via a merge to STABLE_FACTS, confirm it is still
-   active via an update (repeat unchanged content if necessary), or delete resolved trivia with a reason.
-   Do not delete merely because of age. Preserve everyday clues with daysAgo below $STALE_EVENT_AGE_DAYS.
+2. For dated [stale_candidate] events, promote lasting facts to STABLE_FACTS or move unfinished commitments to
+   OPEN_TODOS via merges. Routine dated events expire automatically. For an undated [stale_candidate] entry,
+   explicitly keep it via an update, merge it, or delete it if obsolete. Preserve everyday clues below $STALE_EVENT_AGE_DAYS days.
 3. Delete todos shown as completed in facts or events. Keep pending plans only in OPEN_TODOS.
    Wrong: record a completed application in recent progress while retaining a todo to submit it.
 """

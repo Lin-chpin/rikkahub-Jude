@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -37,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.ui.components.ui.StickerImage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Sticker
+import me.rerere.rikkahub.data.model.normalizeStickerGroupName
+import me.rerere.rikkahub.ui.pages.setting.resolvedStickerGroups
+import me.rerere.rikkahub.service.stickerDescriptionMatchesQuery
 import me.rerere.rikkahub.ui.components.ui.StickerPreview
 import me.rerere.rikkahub.ui.theme.LiquidGlassModalBottomSheet
 
@@ -45,8 +49,15 @@ internal fun List<Sticker>.filterStickers(group: String?, keyword: String): List
     return filter { sticker ->
         val name = sticker.group.orEmpty().trim()
         (group == null || group == name) &&
-            (query.isEmpty() || sticker.description.contains(query, ignoreCase = true) || name.contains(query, ignoreCase = true))
+            (query.isEmpty() || stickerDescriptionMatchesQuery(sticker.description, query, emotionTags = sticker.emotionTags)
+                || name.contains(query, ignoreCase = true))
     }
+}
+
+internal fun stickerPickerGroups(stickers: List<Sticker>, savedGroups: List<String>): List<String> {
+    val populated = stickers.map { normalizeStickerGroupName(it.group) }.toSet()
+    return resolvedStickerGroups(stickers, savedGroups).filter { it in populated } +
+        if (null in populated) listOf("") else emptyList()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -55,10 +66,12 @@ internal fun StickerPicker(
     stickers: List<Sticker>,
     onDismiss: () -> Unit,
     onPick: (Sticker) -> Unit,
+    savedGroups: List<String> = emptyList(),
 ) {
-    val groups = remember(stickers) { stickers.map { it.group.orEmpty().trim() }.distinct() }
+    val groups = remember(stickers, savedGroups) { stickerPickerGroups(stickers, savedGroups) }
     var selectedGroup by remember(groups) { mutableStateOf<String?>(null) }
-    val visible = remember(stickers, selectedGroup) { stickers.filterStickers(selectedGroup, "") }
+    var keyword by remember { mutableStateOf("") }
+    val visible = remember(stickers, selectedGroup, keyword) { stickers.filterStickers(selectedGroup, keyword) }
     var preview by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(false) }
     LiquidGlassModalBottomSheet(
@@ -71,7 +84,14 @@ internal fun StickerPicker(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
         if (stickers.isNotEmpty()) {
-            if (groups.any { it.isNotEmpty() }) {
+            OutlinedTextField(
+                value = keyword,
+                onValueChange = { keyword = it },
+                label = { Text(stringResource(R.string.sticker_picker_search)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            if (groups.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -230,11 +230,12 @@ fun ChatInput(
     }
 
     var expand by remember { mutableStateOf(ExpandState.Collapsed) }
-    var showStickers by remember(conversation.id) { mutableStateOf(false) }
-    val canPickSticker = assistant.enableStickers && !state.isEditing() && !settings.init
+    var showStickers by remember(conversation.id, state.editingMessage) { mutableStateOf(false) }
+    val canPickSticker = assistant.enableStickers && state.allowsStickerSelection() && !settings.init
     if (showStickers && canPickSticker) {
         StickerPicker(
             stickers = settings.stickers,
+            savedGroups = settings.stickerGroups,
             onDismiss = { showStickers = false },
             onPick = {
                 showStickers = false

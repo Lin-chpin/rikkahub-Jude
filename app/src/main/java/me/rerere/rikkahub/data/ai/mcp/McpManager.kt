@@ -201,7 +201,7 @@ class McpManager(
                     arguments = args,
                 ),
             ),
-            options = RequestOptions(timeout = 120.seconds),
+            options = RequestOptions(timeout = 300.seconds),
         )
         if (result.isError == true) {
             val contentTypes = result.content

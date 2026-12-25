@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -63,9 +62,14 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
     val navController = LocalNavController.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    var showDeleteAllDialog by remember { mutableStateOf(false) }
+    var trashTargets by remember { mutableStateOf<List<Conversation>?>(null) }
+    var showRecycleBin by remember { mutableStateOf(false) }
 
     val conversations by vm.conversations.collectAsStateWithLifecycle()
+    val deletedText = stringResource(R.string.history_page_conversation_deleted)
+    val undoText = stringResource(R.string.history_page_undo)
+    val failureText = stringResource(R.string.recycle_bin_operation_failed)
+    val fallbackTitle = stringResource(R.string.favorite_page_untitled_conversation)
 
     Scaffold(
         topBar = {
@@ -87,9 +91,13 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
                             contentDescription = stringResource(R.string.history_page_search_messages)
                         )
                     }
+                    TextButton(onClick = { showRecycleBin = true }) {
+                        Text(stringResource(R.string.recycle_bin_title))
+                    }
                     IconButton(
+                        enabled = conversations.isNotEmpty(),
                         onClick = {
-                            showDeleteAllDialog = true
+                            trashTargets = conversations
                         }
                     ) {
                         Icon(HugeIcons.Delete01, contentDescription = stringResource(R.string.history_page_delete_all))
@@ -101,8 +109,6 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
             SnackbarHost(hostState = snackbarHostState)
         }
     ) { contentPadding ->
-        val snackMessageDeleted = stringResource(R.string.history_page_conversation_deleted)
-        val snackMessageUndo = stringResource(R.string.history_page_undo)
         LazyColumn(
             contentPadding = contentPadding + PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -113,24 +119,7 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
                     onClick = {
                         navigateToChatPage(navController, conversation.id)
                     },
-                    onDelete = {
-                        scope.launch {
-                            val fullConversation = vm.deleteConversation(conversation)
-                            try {
-                                val result = snackbarHostState.showSnackbar(
-                                    message = snackMessageDeleted,
-                                    actionLabel = snackMessageUndo,
-                                    withDismissAction = true,
-                                )
-                                if (result == SnackbarResult.ActionPerformed) {
-                                    vm.restoreConversation(fullConversation)
-                                }
-                            } finally {
-                                // Keep attachments until undo is resolved, including leaving this page.
-                                vm.finishConversationDeletion(fullConversation)
-                            }
-                        }
-                    },
+                    onDelete = { trashTargets = listOf(conversation) },
                     onTogglePin = { vm.togglePinStatus(conversation.id) },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -140,28 +129,32 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
         }
     }
 
-    if (showDeleteAllDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteAllDialog = false },
-            title = { Text(stringResource(R.string.history_page_delete_all_conversations)) },
-            text = { Text(stringResource(R.string.history_page_delete_all_confirmation)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        vm.deleteAllConversations()
-                        showDeleteAllDialog = false
+    if (showRecycleBin) RecycleBinDialog(onDismiss = { showRecycleBin = false }, vm = vm)
+
+    trashTargets?.let { targets ->
+        ConversationTrashConfirmation(
+            target = targets,
+            countFavorites = { vm.countFavorites(targets) },
+            onDismiss = { trashTargets = null },
+            onConfirm = {
+                trashTargets = null
+                scope.launch {
+                    val entries = targets.mapNotNull { conversation ->
+                        safelyChangeTrash { vm.trashConversation(conversation, fallbackTitle) }
                     }
-                ) {
-                    Text(stringResource(R.string.history_page_delete))
+                    if (entries.isEmpty()) {
+                        snackbarHostState.showSnackbar(failureText)
+                    } else if (snackbarHostState.showSnackbar(
+                            message = if (entries.size == targets.size) deletedText else failureText,
+                            actionLabel = undoText,
+                            withDismissAction = true,
+                        ) == SnackbarResult.ActionPerformed
+                    ) {
+                        val restored = entries.map { safelyChangeTrash { vm.restore(it) } == true }
+                        if (restored.any { !it }) snackbarHostState.showSnackbar(failureText)
+                    }
                 }
             },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeleteAllDialog = false }
-                ) {
-                    Text(stringResource(R.string.history_page_cancel))
-                }
-            }
         )
     }
 }
@@ -185,6 +178,7 @@ private fun SwipeableConversationItem(
     LaunchedEffect(dismissState.currentValue) {
         when (dismissState.currentValue) {
             SwipeToDismissBoxValue.EndToStart -> {
+                dismissState.reset()
                 onDelete()
             }
 

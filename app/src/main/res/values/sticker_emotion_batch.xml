@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stickers_ai_emotion_action">Suggest emotion tags with AI</string>
+    <string name="stickers_ai_emotion_model">Model: %1$s</string>
+    <string name="stickers_ai_emotion_preview_note">Only existing descriptions are sent. Review the suggested tags before saving. Descriptions and existing tags are kept.</string>
+    <string name="stickers_ai_emotion_progress">Processed %1$d of %2$d</string>
+    <string name="stickers_ai_emotion_retry">Retry failed (%1$d)</string>
+    <string name="stickers_ai_emotion_failed">No valid result for this sticker</string>
+    <string name="stickers_ai_emotion_tags">Tags to add, separated by commas</string>
+    <string name="stickers_ai_emotion_invalid_tags">Enter 2–4 distinct short tags, or leave this blank.</string>
+    <string name="stickers_ai_emotion_save">Save selected tags</string>
+    <string name="stickers_ai_emotion_missing_model">No usable compression or chat model is configured.</string>
+    <string name="stickers_ai_emotion_skipped">Skipped %1$d stickers that were changed or deleted.</string>
+    <string name="stickers_ai_emotion_save_error">Could not save the tags. Try again.</string>
+</resources>

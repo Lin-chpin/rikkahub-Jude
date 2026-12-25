@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
 
 @Entity(
     tableName = "favorites",
@@ -13,6 +14,7 @@ import androidx.room.PrimaryKey
         Index(value = ["created_at"])
     ]
 )
+@Serializable
 data class FavoriteEntity(
     @PrimaryKey
     val id: String,

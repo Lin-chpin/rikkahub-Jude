@@ -127,6 +127,7 @@ fun ChatPage(
     onMomentsRouteHandled: (() -> Unit)? = null,
     heartbeatAnswerId: String? = null,
     onHeartbeatAnswerHandled: (String) -> Unit = {},
+    jumpRequestId: String? = null,
 ) {
     val vm: ChatVM = koinViewModel(
         parameters = {
@@ -244,14 +245,11 @@ fun ChatPage(
     }
 
     val chatListState = rememberLazyListState()
+    var routeJumpHandled by rememberSaveable(id.toString(), nodeId?.toString(), jumpRequestId) { mutableStateOf(false) }
+    val jumpToRouteTarget = nodeId != null && !isInitializing && conversation.id == id && !routeJumpHandled
     LaunchedEffect(nodeId, conversation.messageNodes.size) {
         if (!vm.chatListInitialized && conversation.messageNodes.isNotEmpty()) {
-            if (nodeId != null) {
-                val index = conversation.messageNodes.indexOfFirst { it.id == nodeId }
-                if (index >= 0) {
-                    chatListState.scrollToItem(index)
-                }
-            } else {
+            if (nodeId == null) {
                 chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
             }
             vm.chatListInitialized = true
@@ -282,6 +280,9 @@ fun ChatPage(
                             navController = navController,
                             vm = vm,
                             chatListState = chatListState,
+                            routeTargetNodeId = nodeId,
+                            jumpToRouteTarget = jumpToRouteTarget,
+                            onRouteJumpHandled = { routeJumpHandled = true },
                             currentChatModel = currentChatModel,
                             bigScreen = true,
                             momentsVisible = momentsVisible,
@@ -317,6 +318,9 @@ fun ChatPage(
                             navController = navController,
                             vm = vm,
                             chatListState = chatListState,
+                            routeTargetNodeId = nodeId,
+                            jumpToRouteTarget = jumpToRouteTarget,
+                            onRouteJumpHandled = { routeJumpHandled = true },
                             currentChatModel = currentChatModel,
                             bigScreen = false,
                             momentsVisible = momentsVisible,
@@ -390,6 +394,9 @@ private fun ChatPageContent(
     navController: Navigator,
     vm: ChatVM,
     chatListState: LazyListState,
+    routeTargetNodeId: Uuid?,
+    jumpToRouteTarget: Boolean,
+    onRouteJumpHandled: () -> Unit,
     currentChatModel: Model?,
     momentsVisible: Boolean,
     onMomentsVisibilityChange: (Boolean) -> Unit,
@@ -418,6 +425,15 @@ private fun ChatPageContent(
     var handledIncomingVoiceCallId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var pendingVoiceCallDeleteId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var anonymousQuestionBoxVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var showImmersiveChatTipDialog by remember { mutableStateOf(false) }
+    var compressionMemoryNotice by remember { mutableStateOf<me.rerere.rikkahub.service.CompressionMemoryNotice?>(null) }
+    LaunchedEffect(vm, conversation.id) {
+        vm.compressionMemoryNoticeFlow.collect { notice ->
+            if (notice.conversationId == conversation.id) {
+                compressionMemoryNotice = notice
+            }
+        }
+    }
     val assistant = setting.getAssistantById(conversation.assistantId) ?: setting.getCurrentAssistant()
     val incomingVoiceCall = conversation.currentMessages
         .pendingIncomingVoiceCall()
@@ -507,11 +523,17 @@ private fun ChatPageContent(
                             previewMode = !previewMode
                         },
                         onToggleCompressedMessages = {
+                            if (!showCompressedMessages && conversation.hasUnloadedCompressedNodes) {
+                                vm.ensureFullHistoryLoaded()
+                            }
                             showCompressedMessages = !showCompressedMessages
                             chatListState.requestScrollToItem(Int.MAX_VALUE)
                         },
                         onToggleThinkingAndToolCards = {
                             vm.toggleAssistantChatThinkingAndToolCards(assistant.id)
+                            if (!setting.displaySetting.dismissImmersiveChatTip) {
+                                showImmersiveChatTipDialog = true
+                            }
                         },
                         cleaningCompressedSummary = vm.cleaningCompressedSummary,
                         onCleanCompressedSummary = vm::cleanCompressedSummary,
@@ -665,7 +687,17 @@ private fun ChatPageContent(
                     },
                     onSaveCompressionContext = vm::saveCompressionContext,
                     onSaveCompressionTimeMode = vm::saveCompressionTimeMode,
-                    onUndoCompression = vm::undoLastCompression,
+                    onUndoCompression = {
+                        vm.undoLastCompression().also { job ->
+                            job.invokeOnCompletion { cause ->
+                                if (cause == null) {
+                                    scope.launch {
+                                        chatListState.requestScrollToItem(Int.MAX_VALUE)
+                                    }
+                                }
+                            }
+                        }
+                    },
                     compressionBusy = vm.cleaningCompressedSummary,
                     showCompressDialog = showCompressDialog,
                     onShowCompressDialogChange = { showCompressDialog = it },
@@ -682,12 +714,14 @@ private fun ChatPageContent(
         ) { innerPadding ->
             ChatList(
                 innerPadding = innerPadding,
-                conversation = conversation.forNormalChatDisplay(),
+                conversation = conversation.forNormalChatDisplay(routeTargetNodeId),
                 state = chatListState,
                 loading = loadingJob != null,
                 processingStatus = processingStatus,
                 previewMode = previewMode,
                 showCompressedMessages = showCompressedMessages,
+                routeJumpNodeId = routeTargetNodeId.takeIf { jumpToRouteTarget },
+                onRouteJumpHandled = onRouteJumpHandled,
                 externalEditorVisible = summaryEditorVisible,
                 onQuote = if (inputState.isEditing()) null else { quote -> inputState.quotedMessage = quote },
                 onRevealCompressed = { showCompressedMessages = true },
@@ -743,7 +777,7 @@ private fun ChatPageContent(
                     vm.updateMessage(messageId, transform)
                 },
                 onClickSuggestion = { suggestion ->
-                    inputState.editingMessage = null
+                    inputState.exitEditingMode()
                     inputState.setMessageText(suggestion)
                 },
                 onTranslate = { message, locale ->
@@ -834,6 +868,56 @@ private fun ChatPageContent(
                         approved = false,
                         reason = reason,
                     )
+                },
+            )
+        }
+        compressionMemoryNotice?.let { notice ->
+            AlertDialog(
+                onDismissRequest = { compressionMemoryNotice = null },
+                title = { Text(stringResource(R.string.compression_memory_notice_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            R.string.compression_memory_notice_body,
+                            notice.longAdded,
+                            notice.longUpdated,
+                            notice.emergentAdded,
+                            notice.emergentUpdated,
+                        )
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { compressionMemoryNotice = null }) {
+                        Text(stringResource(R.string.immersive_chat_tip_confirm))
+                    }
+                },
+            )
+        }
+        if (showImmersiveChatTipDialog) {
+            AlertDialog(
+                onDismissRequest = { showImmersiveChatTipDialog = false },
+                title = { Text(stringResource(R.string.immersive_chat_tip_title)) },
+                text = { Text(stringResource(R.string.immersive_chat_tip_body)) },
+                confirmButton = {
+                    TextButton(onClick = { showImmersiveChatTipDialog = false }) {
+                        Text(stringResource(R.string.immersive_chat_tip_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            vm.updateSettings(
+                                setting.copy(
+                                    displaySetting = setting.displaySetting.copy(
+                                        dismissImmersiveChatTip = true,
+                                    )
+                                )
+                            )
+                            showImmersiveChatTipDialog = false
+                        }
+                    ) {
+                        Text(stringResource(R.string.immersive_chat_tip_dont_remind))
+                    }
                 },
             )
         }

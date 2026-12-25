@@ -24,6 +24,7 @@ fun navigateToChatPage(
             text = initText,
             files = initFiles.map { it.toString() },
             nodeId = nodeId?.toString(),
+            jumpRequestId = nodeId?.let { Uuid.random().toString() },
         )
     )
 }

@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.db.entity.RecycleBinEntry
+import me.rerere.rikkahub.data.db.entity.RecycleBinKind
+import me.rerere.rikkahub.data.repository.FavoriteRepository
+import me.rerere.rikkahub.service.StorageCleanupService
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.service.ChatService
@@ -27,6 +31,8 @@ class HistoryVM(
     private val conversationRepo: ConversationRepository,
     private val settingsStore: SettingsStore,
     private val chatService: ChatService,
+    private val favoriteRepository: FavoriteRepository,
+    private val storageCleanup: StorageCleanupService,
 ) : ViewModel() {
     val assistant = settingsStore.settingsFlow
         .map { it.getCurrentAssistant() }
@@ -38,17 +44,22 @@ class HistoryVM(
         Log.e(TAG, "Error: ${it.message}")
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    suspend fun deleteConversation(conversation: Conversation): Conversation =
-        chatService.deleteConversation(conversation, deleteFiles = false)
+    internal val trashEntries = conversationRepo.recycleBinEntries()
 
-    fun deleteAllConversations() {
-        val assistant = assistant.value ?: return
-        viewModelScope.launch {
-            conversationRepo.getConversationsOfAssistant(assistant.id).first().forEach {
-                chatService.deleteConversation(it)
-            }
-        }
+    internal suspend fun countFavorites(conversations: List<Conversation>): Int =
+        conversations.sumOf { conversationRepo.countConversationFavorites(it.id) }
+
+    internal suspend fun trashConversation(conversation: Conversation, fallbackTitle: String): RecycleBinEntry? =
+        chatService.trashConversation(conversation, fallbackTitle)
+
+    internal suspend fun restore(entry: RecycleBinEntry): Boolean = when (entry.kind) {
+        RecycleBinKind.CONVERSATION -> chatService.restoreTrashedConversation(entry.id)
+        RecycleBinKind.FAVORITE -> chatService.applyRestoredFavorite(favoriteRepository.restoreTrashed(entry.id))
+        else -> false
     }
+
+    internal suspend fun discard(entry: RecycleBinEntry): Boolean =
+        storageCleanup.discardRecycleBinEntry(entry.id)
 
     fun togglePinStatus(conversationId: Uuid) {
         viewModelScope.launch {
@@ -58,10 +69,4 @@ class HistoryVM(
 
     fun getPinnedConversations(): Flow<List<Conversation>> =
         conversationRepo.getPinnedConversations()
-
-    suspend fun restoreConversation(conversation: Conversation) = chatService.restoreConversation(conversation)
-
-    suspend fun finishConversationDeletion(conversation: Conversation) = withContext(NonCancellable + Dispatchers.IO) {
-        chatService.finishConversationDeletion(conversation)
-    }
 }

@@ -46,6 +46,28 @@ class ChatInputStateImportTest {
     }
 
     @Test
+    fun editOriginalUserTextAllowsStagingAndSavingNewSticker() {
+        val item = Sticker(url = "https://img.test/a", description = "开心")
+        val original = UIMessage.user("历史正文")
+        val state = ChatInputState()
+        state.edit(original)
+        assertEquals(true, state.allowsStickerSelection())
+        assertEquals(emptyList<Sticker>(), state.pendingStickers)
+        state.addSticker(item)
+        val edited = UIMessage(role = original.role, parts = state.getContents()).withUserStickers(state.pendingStickers)
+        assertEquals(listOf(item.url), projectStickers(edited.parts.groupMessageParts(), edited.annotations)
+            .values.flatten().mapNotNull { it.url })
+        assertEquals(listOf(UIMessagePart.Text("历史正文")), original.parts)
+        assertEquals(emptyList<Any>(), original.annotations)
+
+        state.clearInput()
+        assertEquals(emptyList<Sticker>(), state.pendingStickers)
+        assertEquals(true, state.isEmpty())
+        state.edit(UIMessage.assistant("回复"))
+        assertEquals(false, state.allowsStickerSelection())
+    }
+
+    @Test
     fun stickerOnlyMessageCanBeEditedToAddText() {
         val item = Sticker(url = "https://img.test/a", description = "开心")
         val state = ChatInputState()

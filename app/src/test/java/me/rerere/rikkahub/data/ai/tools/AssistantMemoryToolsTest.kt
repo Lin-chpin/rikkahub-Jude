@@ -9,6 +9,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.AssistantMemory
+import me.rerere.rikkahub.data.model.CompressionMemoryUndoChange
 import me.rerere.rikkahub.data.model.MemoryScope
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import org.junit.Assert.assertEquals
@@ -17,6 +19,24 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class AssistantMemoryToolsTest {
+    @Test
+    fun compressionRollbackDeletesInsertsRestoresUpdatesAndKeepsManualEdits() = runBlocking {
+        val scope = MemoryScope.assistant(Uuid.random())
+        val repository = MemoryRepository(InMemoryMemoryDAO())
+        val original = repository.addMemory(scope, "旧偏好")
+        val editedLater = repository.addMemory(scope, "旧称呼")
+        val updatedId = repository.commitCompressionMemory(scope, repository.getMemories(scope), original.id, "新偏好")
+        assertEquals(original.id, updatedId)
+        val newId = checkNotNull(repository.commitCompressionMemory(scope, repository.getMemories(scope), null, "新发现"))
+        repository.updateMemory(scope, editedLater.id, "手改称呼")
+
+        repository.rollbackCompressionMemory(CompressionMemoryUndoChange.LongTerm(scope.ownerId, newId, null, "新发现"))
+        repository.rollbackCompressionMemory(CompressionMemoryUndoChange.LongTerm(scope.ownerId, original.id, "旧偏好", "新偏好"))
+        repository.rollbackCompressionMemory(CompressionMemoryUndoChange.LongTerm(scope.ownerId, editedLater.id, "旧称呼", "自动称呼"))
+
+        assertEquals(setOf(original, AssistantMemory(editedLater.id, "手改称呼")), repository.getMemories(scope).toSet())
+    }
+
     @Test
     fun `real tool CRUD always writes assistant scope even with legacy scope switches`() = runBlocking {
         for ((global, conversation) in listOf(false to false, true to false, false to true, true to true)) {
@@ -108,6 +128,16 @@ class AssistantMemoryToolsTest {
             val existing = rows.value
             rows.value = existing.filterNot { it.id == id && it.assistantId == scopeId }
             return existing.size - rows.value.size
+        }
+
+        override suspend fun undoCompressionInsert(id: Int, scopeId: String, expected: String): Int =
+            if (getMemoryByIdInScope(id, scopeId)?.content == expected) deleteMemoryInScope(id, scopeId) else 0
+
+        override suspend fun undoCompressionUpdate(id: Int, scopeId: String, expected: String, restored: String): Int {
+            val row = getMemoryByIdInScope(id, scopeId) ?: return 0
+            if (row.content != expected) return 0
+            updateMemory(row.copy(content = restored))
+            return 1
         }
 
         override suspend fun deleteMemoriesOfAssistant(assistantId: String) {

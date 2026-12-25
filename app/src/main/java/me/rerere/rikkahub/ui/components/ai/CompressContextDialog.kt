@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -123,9 +125,11 @@ internal fun CompressContextDialog(
         }
     }
 
+    var isUndoing by remember { mutableStateOf(false) }
     LaunchedEffect(currentJob) {
         val job = currentJob ?: return@LaunchedEffect
         job.join()
+        isUndoing = false
         if (!job.isCancelled) onDismiss()
         currentJob = null
     }
@@ -179,9 +183,22 @@ internal fun CompressContextDialog(
                     )
                     Text(stringResource(R.string.compression_time_existing_hint), style = MaterialTheme.typography.bodySmall)
                     RememberCompressionTimeMode(rememberTimeMode, enabled = !busy, onChange = { rememberTimeMode = it })
-                    TextButton(enabled = canUndo && !isBusy, onClick = {
-                        currentJob = scope.launch { awaitCompressionDialogJob(onUndo()) }
-                    }) { Text(stringResource(R.string.compression_undo_last)) }
+                    FilledTonalButton(
+                        shape = RoundedCornerShape(20.dp),
+                        enabled = canUndo && !isBusy && !isUndoing,
+                        onClick = {
+                            isUndoing = true
+                            currentJob = scope.launch { awaitCompressionDialogJob(onUndo()) }
+                        },
+                    ) {
+                        if (isUndoing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.compression_undoing))
+                        } else {
+                            Text(stringResource(R.string.compression_undo_last))
+                        }
+                    }
                     if (!canUndo && !busy) {
                         Text(stringResource(R.string.compression_undo_no_record), style = MaterialTheme.typography.bodySmall)
                     }

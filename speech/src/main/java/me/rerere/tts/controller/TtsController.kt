@@ -236,6 +236,7 @@ class TtsController(
         onAudioReadyWithChunk: (suspend (TtsChunk, Int, Int, TTSResponse) -> Unit)? = null,
         emotion: String? = null,
         onTiming: ((TtsTimingStage) -> Unit)? = null,
+        preferStreaming: Boolean = false,
     ) {
         if (text.isBlank()) return
         val provider = currentProvider
@@ -245,9 +246,9 @@ class TtsController(
         }
 
         val newChunks = if (chunked) {
-            chunker.split(text).map { chunk -> chunk.copy(emotion = emotion) }
+            chunker.split(text).map { chunk -> chunk.copy(emotion = emotion, preferStreaming = preferStreaming) }
         } else {
-            listOf(TtsChunk(text = text.trim(), index = 0, emotion = emotion))
+            listOf(TtsChunk(text = text.trim(), index = 0, emotion = emotion, preferStreaming = preferStreaming))
         }
         if (newChunks.isEmpty()) return
 
@@ -551,7 +552,7 @@ class TtsController(
                     // 预取下一窗口
                     prefetchFrom(chunk.index + 1)
 
-                    val shouldStream = ttsManager.supportsStreaming(provider)
+                    val shouldStream = shouldUseStreaming(provider, chunk)
                     val onTiming = timingCallbacks.remove(chunk.id)
 
                     // 播放
@@ -603,15 +604,23 @@ class TtsController(
         }
     }
 
+    private fun shouldUseStreaming(provider: TTSProviderSetting, chunk: TtsChunk): Boolean {
+        return when (provider) {
+            is TTSProviderSetting.MiniMax -> ttsManager.supportsStreaming(provider) && chunk.preferStreaming
+            else -> ttsManager.supportsStreaming(provider)
+        }
+    }
+
     private fun prefetchFrom(startIndex: Int) {
         val provider = currentProvider ?: return
-        if (ttsManager.supportsStreaming(provider)) return
+        if (provider !is TTSProviderSetting.MiniMax && ttsManager.supportsStreaming(provider)) return
         val begin = startIndex.coerceAtLeast(lastPrefetchedIndex + 1)
         val endExclusive = (begin + prefetchCount).coerceAtMost(allChunks.size)
         if (begin >= endExclusive) return
 
         for (i in begin until endExclusive) {
             val chunk = allChunks.getOrNull(i) ?: continue
+            if (shouldUseStreaming(provider, chunk)) continue
             cache.computeIfAbsent(chunk.id) {
                 scope.async(Dispatchers.IO) { synthesizer.synthesize(provider, chunk) }
             }

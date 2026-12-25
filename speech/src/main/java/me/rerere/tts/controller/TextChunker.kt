@@ -42,5 +42,6 @@ data class TtsChunk(
     val index: Int,
     val text: String,
     val emotion: String? = null,
+    val preferStreaming: Boolean = false,
 )
 

@@ -598,7 +598,11 @@ internal fun MessagePartsBlock(
                 when (val part = block.part) {
                     is UIMessagePart.Text -> {
                         if (role == MessageRole.USER && block.index in stickerParts) {
-                            StickerContent(stickerParts.getValue(block.index)) { text -> Text(text) }
+                            StickerContent(
+                                stickerParts.getValue(block.index),
+                                onQuote = quoteWhole,
+                                onTextClick = onUserMessageClick,
+                            ) { text -> Text(text) }
                         } else if (role == MessageRole.USER) {
                             val userContent = part.text.replaceRegexes(
                                 assistant = assistant,
@@ -651,7 +655,7 @@ internal fun MessagePartsBlock(
                                 }
                             }
                         } else if (block.index in stickerParts) {
-                            StickerContent(stickerParts.getValue(block.index)) { text ->
+                            StickerContent(stickerParts.getValue(block.index), onQuote = quoteWhole) { text ->
                                 AssistantTextContent(
                                     content = if (momentsAssistant) text else text.replaceRegexes(
                                         assistant, AssistantAffectScope.ASSISTANT, visual = true, lorebooks = settings.lorebooks,

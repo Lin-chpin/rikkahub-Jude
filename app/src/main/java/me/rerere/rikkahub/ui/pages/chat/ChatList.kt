@@ -23,6 +23,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
@@ -101,8 +102,10 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
@@ -179,16 +182,37 @@ fun ChatList(
     onOpenVoiceCallRecord: ((String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
+    routeJumpNodeId: Uuid? = null,
+    onRouteJumpHandled: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     var pendingJumpNodeId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
     var activeMessageSearch by remember(conversation.id) { mutableStateOf<ActiveMessageSearch?>(null) }
+    var highlightedNodeId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
 
     LaunchedEffect(previewMode) {
         if (previewMode) {
             pendingJumpNodeId = null
             activeMessageSearch = null
+        }
+    }
+
+    LaunchedEffect(routeJumpNodeId, previewMode) {
+        val nodeId = routeJumpNodeId ?: return@LaunchedEffect
+        if (previewMode) {
+            onExitPreview()
+        } else {
+            keyboard?.hide()
+            activeMessageSearch = null
+            if (nodeId in conversation.activeCompressedMessageNodeIds) onRevealCompressed()
+            pendingJumpNodeId = nodeId
+        }
+    }
+    LaunchedEffect(highlightedNodeId) {
+        if (highlightedNodeId != null) {
+            delay(2400)
+            highlightedNodeId = null
         }
     }
 
@@ -225,9 +249,19 @@ fun ChatList(
                 processingStatus = processingStatus,
                 showCompressedMessages = showCompressedMessages,
                 pendingJumpNodeId = pendingJumpNodeId,
+                routeJumpNodeId = routeJumpNodeId,
+                highlightedNodeId = highlightedNodeId,
                 activeMessageSearch = activeMessageSearch,
-                onJumpHandled = { nodeId ->
+                onJumpHandled = { nodeId, found ->
                     if (pendingJumpNodeId == nodeId) pendingJumpNodeId = null
+                    if (routeJumpNodeId == nodeId) {
+                        when (found) {
+                            true -> highlightedNodeId = nodeId
+                            false -> Toast.makeText(context, R.string.favorite_page_source_unavailable, Toast.LENGTH_SHORT).show()
+                            null -> Unit
+                        }
+                        onRouteJumpHandled()
+                    }
                 },
                 externalEditorVisible = externalEditorVisible,
                 settings = settings,
@@ -283,8 +317,10 @@ private fun ChatListNormal(
     processingStatus: String? = null,
     showCompressedMessages: Boolean,
     pendingJumpNodeId: Uuid?,
+    routeJumpNodeId: Uuid?,
+    highlightedNodeId: Uuid?,
     activeMessageSearch: ActiveMessageSearch?,
-    onJumpHandled: (Uuid) -> Unit,
+    onJumpHandled: (Uuid, Boolean?) -> Unit,
     externalEditorVisible: Boolean,
     settings: Settings,
     hazeState: HazeState,
@@ -390,19 +426,26 @@ private fun ChatListNormal(
     }
     val lastMessageNodeId = displayedMessageNodes.lastOrNull()?.id
 
-    LaunchedEffect(pendingJumpNodeId, displayItems) {
+    val jumpIndex = pendingJumpNodeId?.let(displayItems::indexOfChatNode) ?: -1
+    val jumpRowId = displayItems.getOrNull(jumpIndex)?.node?.id
+    val waitingForExpandedHistory = jumpIndex < 0 && !showCompressedMessages &&
+        pendingJumpNodeId?.let { it in conversation.activeCompressedMessageNodeIds } == true
+    val keepJumpPosition by rememberUpdatedState(
+        routeJumpNodeId != null || pendingJumpNodeId != null || highlightedNodeId != null,
+    )
+    // Streaming can change the row contents while the target remains at the same position.
+    LaunchedEffect(pendingJumpNodeId, jumpIndex, jumpRowId, waitingForExpandedHistory) {
         val nodeId = pendingJumpNodeId ?: return@LaunchedEffect
+        if (waitingForExpandedHistory) return@LaunchedEffect
+        val searchTarget = activeMessageSearch?.takeIf { it.nodeId == nodeId }?.markdownTarget
         try {
-            val index = displayItems.indexOfFirst { item -> item.sourceNodes.any { it.id == nodeId } }
-            val searchTarget = activeMessageSearch?.takeIf { it.nodeId == nodeId }?.markdownTarget
-            Log.d(HISTORY_SEARCH_TAG, "jump start node=$nodeId index=$index count=${displayItems.size} queryLength=${searchTarget?.query?.length ?: 0}")
-            if (index >= 0) {
+            Log.d(HISTORY_SEARCH_TAG, "jump start node=$nodeId index=$jumpIndex count=${displayItems.size} queryLength=${searchTarget?.query?.length ?: 0}")
+            if (jumpIndex >= 0) {
                 snapshotFlow { imeInsets.getBottom(density) }.first { it == 0 }
-                try {
-                    state.animateScrollToItem(index)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    Log.w(HISTORY_SEARCH_TAG, "message scroll cancelled node=$nodeId reason=${cancelled.message}")
-                    throw cancelled
+                if (nodeId == routeJumpNodeId) {
+                    state.scrollToItem(jumpIndex)
+                } else {
+                    state.animateScrollToItem(jumpIndex)
                 }
                 Log.d(HISTORY_SEARCH_TAG, "message scroll complete node=$nodeId first=${state.firstVisibleItemIndex} offset=${state.firstVisibleItemScrollOffset}")
                 searchTarget?.allowBringIntoView()
@@ -410,9 +453,10 @@ private fun ChatListNormal(
             } else {
                 Log.w(HISTORY_SEARCH_TAG, "jump target missing node=$nodeId showCompressed=$showCompressedMessages")
             }
-        } finally {
-            Log.d(HISTORY_SEARCH_TAG, "jump finished node=$nodeId")
-            onJumpHandled(nodeId)
+            onJumpHandled(nodeId, jumpIndex >= 0)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (currentCoroutineContext().isActive) onJumpHandled(nodeId, null)
+            throw cancelled
         }
     }
 
@@ -424,7 +468,7 @@ private fun ChatListNormal(
             LaunchedEffect(state) {
                 snapshotFlow { state.layoutInfo.visibleItemsInfo }.collect { visibleItemsInfo ->
                     // println("is bottom = ${visibleItemsInfo.isAtBottom()}, scroll = ${state.isScrollInProgress}, can_scroll = ${state.canScrollForward}, loading = $loading")
-                    if (!state.isScrollInProgress && loadingState) {
+                    if (!keepJumpPosition && !state.isScrollInProgress && loadingState) {
                         if (visibleItemsInfo.isAtBottom()) {
                             state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
                             // Log.i(TAG, "ChatList: scroll to ${conversationUpdated.messageNodes.lastIndex}")
@@ -488,6 +532,14 @@ private fun ChatListNormal(
                     }
                     ListSelectableItem(
                         key = node.id,
+                        modifier = if (highlightedNodeId != null &&
+                            displayItem.sourceNodes.any { it.id == highlightedNodeId }
+                        ) {
+                            val shape = MaterialTheme.shapes.medium
+                            Modifier
+                                .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f), shape)
+                                .border(2.dp, MaterialTheme.colorScheme.tertiary, shape)
+                        } else Modifier,
                         onSelectChange = {
                             val sourceIds = displayItem.sourceNodes.mapTo(mutableSetOf()) { it.id }
                             if (sourceIds.all { it in selectedItems }) {

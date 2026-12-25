@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recycle_bin_title">ごみ箱</string>
+    <string name="recycle_bin_move_title">ごみ箱に移動</string>
+    <string name="recycle_bin_move_description">関連するお気に入り %1$d 件も移動します。一緒に復元できます。</string>
+    <string name="recycle_bin_count_loading">関連するお気に入りを確認しています…</string>
+    <string name="recycle_bin_operation_failed">操作を完了できませんでした。</string>
+    <string name="recycle_bin_restore_failed">復元または削除できませんでした。単独で削除したお気に入りは元の会話を先に復元してください。</string>
+    <string name="recycle_bin_empty">ごみ箱は空です。</string>
+    <string name="recycle_bin_kind_conversation">会話</string>
+    <string name="recycle_bin_restore">復元</string>
+    <string name="recycle_bin_delete_permanently">完全に削除</string>
+    <string name="recycle_bin_permanent_description">完全に削除すると復元できません。</string>
+</resources>

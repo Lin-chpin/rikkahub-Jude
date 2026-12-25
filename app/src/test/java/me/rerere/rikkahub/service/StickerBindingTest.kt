@@ -9,6 +9,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StickerBindingTest {
+    @Test fun slightlyDifferentStrongLocalMatchesRotateButAnExactMatchWins() {
+        val recent = Sticker(url = "https://img.test/recent", description = "害羞脸", lastUsedAt = 80)
+        val older = Sticker(url = "https://img.test/older", description = "害羞", lastUsedAt = 5)
+        val exact = Sticker(url = "https://img.test/exact", description = "害羞脸红", lastUsedAt = 100)
+        val reply = UIMessage.assistant("[表情:害羞脸红]")
+        val used = mutableSetOf<String>()
+        reply.bindStickers(listOf(recent, older), used)
+        assertEquals(setOf(older.id), used)
+        used.clear()
+        reply.bindStickers(listOf(recent, older, exact), used)
+        assertEquals(setOf(exact.id), used)
+    }
     @Test fun manualSelectionKeepsExactImageWithoutSendingImageParts() {
         val chosen = Sticker(url = "https://img.test/selected", description = "开心", enabled = false)
         val sent = UIMessage.user("").withUserStickers(listOf(chosen))

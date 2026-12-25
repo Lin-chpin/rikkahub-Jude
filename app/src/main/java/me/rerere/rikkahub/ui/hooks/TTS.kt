@@ -113,6 +113,7 @@ interface CustomTtsState {
         onAudioReadyWithChunk: (suspend (String, Int, Int, TTSResponse) -> Unit)? = null,
         emotion: String? = null,
         onTiming: ((TtsTimingStage) -> Unit)? = null,
+        preferStreaming: Boolean = false,
     )
 
     /** Streams live dialogue text through one provider WebSocket for the current reply. */
@@ -200,6 +201,7 @@ private class CustomTtsStateImpl(
         onAudioReadyWithChunk: (suspend (String, Int, Int, TTSResponse) -> Unit)?,
         emotion: String?,
         onTiming: ((TtsTimingStage) -> Unit)?,
+        preferStreaming: Boolean,
     ) {
         beginPlaybackSession()
         val settings = settingsStore.settingsFlow.value
@@ -219,6 +221,7 @@ private class CustomTtsStateImpl(
             },
             emotion = emotion,
             onTiming = onTiming,
+            preferStreaming = preferStreaming,
         )
     }
 

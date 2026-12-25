@@ -11,8 +11,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.AppDatabase
+import me.rerere.rikkahub.data.db.entity.RecycleBinEntity
+import me.rerere.rikkahub.data.db.entity.favoriteSnapshots
 import me.rerere.rikkahub.data.files.FileFolders
-import me.rerere.rikkahub.data.favorite.NodeFavoriteAdapter
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.repository.SENTINEL_CAPTURE_DIRECTORY
@@ -68,6 +69,13 @@ internal class AttachmentReferences {
             }
         }
         visit(Json.parseToJsonElement(value), null)
+    }
+
+    fun trashed(entry: RecycleBinEntity) {
+        json(entry.snapshotJson)
+        entry.favoriteSnapshots().forEach { favorite ->
+            favorite.snapshotJson.takeIf(String::isNotBlank)?.let(::json)
+        }
     }
 
     fun assistant(assistant: Assistant, ownedOnly: Boolean = false) {
@@ -141,25 +149,7 @@ internal class StorageFileCleanup(context: Context, private val db: AppDatabase)
         return refs.paths
     }
 
-    // Node favorites reference their source until the conversation is removed.
-    // Run inside the same write transaction so a rollback restores both records.
-    suspend fun preserveFavorites(conversationIds: Set<String>) {
-        for (conversationId in conversationIds) {
-            val dao = db.favoriteDao()
-            val ids = dao.getFavoriteNodeIdsOfConversation(conversationId)
-            ids.chunked(32).forEach { batch ->
-                db.messageNodeDao().getNodesByIds(conversationId, batch).forEach nodeLoop@{ node ->
-                    val key = NodeFavoriteAdapter.buildRefKey(conversationId, node.id)
-                    val entity = dao.getByRefKey(key) ?: return@nodeLoop
-                    if (entity.snapshotJson.isBlank()) {
-                        dao.upsert(entity.copy(snapshotJson = NodeFavoriteAdapter.archive(node)))
-                    }
-                }
-            }
-        }
-    }
-
-    private fun protectedPaths(
+    private suspend fun protectedPaths(
         settings: Settings,
         excludedConversationIds: Set<String>,
         excludedScopeIds: Set<String>,
@@ -171,18 +161,10 @@ internal class StorageFileCleanup(context: Context, private val db: AppDatabase)
         refs.add(settings.imageReferenceConfig.userImagePath)
         settings.imageReferenceConfig.assistantRefs.forEach { refs.add(it.imagePath) }
         collectScoped(refs, excludedConversationIds, excludedScopeIds, owned = false)
-        if (excludedConversationIds.isNotEmpty()) {
-            rows(
-                """SELECT n.conversation_id, n.messages FROM message_node n
-                    JOIN favorites f ON f.ref_key = 'node:' || n.conversation_id || ':' || n.id
-                    WHERE f.snapshot_json = ''"""
-            ) { row ->
-                if (row.getString(0) in excludedConversationIds) refs.json(row.getString(1))
-            }
-        }
         rows("SELECT snapshot_json, ref_json, meta_json FROM favorites") { row ->
             for (index in 0..2) row.getString(index)?.takeIf { it.isNotBlank() }?.let { refs.json(it) }
         }
+        db.recycleBinDao().getIds().forEach { id -> db.recycleBinDao().getById(id)?.let(refs::trashed) }
         rows("SELECT path, source_paths FROM GenMediaEntity") { row ->
             refs.add(row.getString(0))
             row.getString(1)?.takeIf { it.isNotBlank() }?.let { paths ->

@@ -19,6 +19,10 @@ import me.rerere.rikkahub.data.db.dao.FavoriteDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
+import me.rerere.rikkahub.data.db.entity.RecycleBinEntity
+import me.rerere.rikkahub.data.db.entity.RecycleBinEntry
+import me.rerere.rikkahub.data.db.entity.RecycleBinKind
+import me.rerere.rikkahub.data.db.entity.TrashedConversation
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.CompressionTimeMode
@@ -199,6 +203,9 @@ class ConversationRepository(
     internal suspend fun getMemoryOwnerConversation(uuid: Uuid): Conversation? =
         conversationDAO.getConversationById(uuid.toString())?.let { conversationEntityToConversation(it, emptyList()) }
 
+    internal suspend fun getConversationIdsUsingLorebook(bookId: Uuid): Set<String> =
+        conversationDAO.getConversationIdsUsingLorebook(JsonInstant.encodeToString(bookId)).toSet()
+
     suspend fun getConversationById(uuid: Uuid): Conversation? {
         val entity = conversationDAO.getConversationById(uuid.toString())
         return if (entity != null) {
@@ -217,6 +224,51 @@ class ConversationRepository(
             }
             conversation to baseline
         }
+
+    internal suspend fun getPersistedConversationVisibleOnly(
+        uuid: Uuid,
+        lazyThreshold: Int = 20,
+    ): Pair<Conversation, PersistedConversationNodes?>? = database.withTransaction {
+        val entity = conversationDAO.getConversationById(uuid.toString()) ?: return@withTransaction null
+        val compressedIds = runCatching {
+            JsonInstant.decodeFromString<Set<Uuid>>(entity.compressedMessageNodeIds)
+        }.getOrDefault(emptySet())
+        if (compressedIds.size <= lazyThreshold) {
+            return@withTransaction getPersistedConversation(uuid)
+        }
+        val meta = messageNodeDAO.getNodeMetaOfConversation(entity.id)
+        val visibleMeta = meta.filter { row ->
+            val nodeId = runCatching { Uuid.parse(row.id) }.getOrNull()
+            nodeId == null || nodeId !in compressedIds
+        }
+        val unloadedCount = meta.size - visibleMeta.size
+        if (unloadedCount <= 0 || visibleMeta.isEmpty()) {
+            return@withTransaction getPersistedConversation(uuid)
+        }
+        val favoriteNodeIds = favoriteDAO
+            .getFavoriteNodeIdsOfConversation(entity.id)
+            .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
+            .toSet()
+        val indexById = visibleMeta.associate { it.id to it.nodeIndex }
+        val visibleNodes = visibleMeta.map { it.id }.chunked(250).flatMap { batch ->
+            messageNodeDAO.getNodesByIds(entity.id, batch)
+        }.sortedBy { indexById[it.id] ?: it.nodeIndex }.map { entityNode ->
+            val nodeId = Uuid.parse(entityNode.id)
+            MessageNode(
+                id = nodeId,
+                messages = JsonInstant.decodeFromString<List<UIMessage>>(entityNode.messages),
+                selectIndex = entityNode.selectIndex,
+                isFavorite = favoriteNodeIds.contains(nodeId),
+            )
+        }
+        val conversation = conversationEntityToConversation(
+            entity,
+            visibleNodes,
+            hasUnloadedCompressedNodes = true,
+            unloadedCompressedNodeCount = unloadedCount,
+        )
+        conversation to null
+    }
 
     suspend fun existsConversationById(uuid: Uuid): Boolean {
         return conversationDAO.existsById(uuid.toString())
@@ -282,6 +334,18 @@ class ConversationRepository(
         }
     }
 
+    internal suspend fun deleteUnreferencedChatFiles(uris: List<Uri>) {
+        database.withTransaction {
+            val unreferenced = uris.distinct().filter { uri ->
+                if (uri.scheme != "file") return@filter false
+                val name = uri.lastPathSegment ?: return@filter false
+                val encoded = uri.encodedPath?.substringAfterLast('/') ?: name
+                !messageNodeDAO.hasAttachmentReference(encoded, name)
+            }
+            filesManager.deleteChatFiles(unreferenced)
+        }
+    }
+
     internal suspend fun deleteStickerCacheIfUnused(url: String, delete: () -> Unit) {
         database.withTransaction {
             // Keep cached images available to historical messages and saved copies of them.
@@ -340,10 +404,56 @@ class ConversationRepository(
     private fun persistedNodes(conversation: Conversation) =
         PersistedConversationNodes(conversation.messageNodes, replacementToken)
 
-    internal suspend fun deleteOwnedConversation(id: String, owner: String, preserve: suspend () -> Unit): Int = database.withTransaction {
+    fun recycleBinEntries() = database.recycleBinDao().listEntries()
+
+    internal suspend fun recycleBinEntry(id: String): RecycleBinEntry? =
+        database.recycleBinDao().getEntry(id)
+
+    internal suspend fun countConversationFavorites(id: Uuid): Int =
+        favoriteDAO.countForConversation(id.toString())
+
+    internal suspend fun trashConversation(conversationId: Uuid, fallbackTitle: String): RecycleBinEntry? =
+        database.withTransaction {
+            val id = conversationId.toString()
+            val entity = conversationDAO.getConversationById(id) ?: return@withTransaction null
+            val stored = loadMessageNodes(id)
+            val conversation = conversationEntityToConversation(entity, stored.nodes)
+            val snapshot = TrashedConversation(conversation, favoriteDAO.getForConversation(id))
+            val row = RecycleBinEntity(
+                id = Uuid.random().toString(),
+                kind = RecycleBinKind.CONVERSATION,
+                title = conversation.title.ifBlank { fallbackTitle },
+                deletedAt = System.currentTimeMillis(),
+                conversationId = id,
+                assistantId = entity.assistantId,
+                snapshotJson = JsonInstant.encodeToString(snapshot),
+            )
+            database.recycleBinDao().insert(row)
+            favoriteDAO.deleteForConversation(id)
+            conversationDAO.deleteById(id)
+            messageFtsManager.enqueueConversation(id)
+            row.summary()
+        }
+
+    internal suspend fun restoreTrashedConversation(id: String, allowedAssistantIds: Set<String>? = null): Conversation? =
+        database.withTransaction {
+            val dao = database.recycleBinDao()
+            val row = dao.getById(id)?.takeIf { it.kind == RecycleBinKind.CONVERSATION } ?: return@withTransaction null
+            if (allowedAssistantIds != null && row.assistantId !in allowedAssistantIds) return@withTransaction null
+            val snapshot = JsonInstant.decodeFromString<TrashedConversation>(row.snapshotJson)
+            val conversation = snapshot.conversation
+            // A restored backup or a different live record with the same ID takes precedence.
+            if (conversationDAO.existsById(conversation.id.toString())) return@withTransaction null
+            insertConversation(conversation)
+            favoriteDAO.restoreMissing(snapshot.favorites)
+            dao.deleteById(id)
+            conversation
+        }
+
+    internal suspend fun deleteOwnedConversation(id: String, owner: String): Int = database.withTransaction {
         check(conversationDAO.getConversationById(id)?.assistantId == owner)
-        preserve()
         val count = messageNodeDAO.countOfConversation(id)
+        favoriteDAO.deleteForConversation(id)
         conversationDAO.deleteById(id)
         messageFtsManager.enqueueConversation(id)
         count
@@ -357,13 +467,14 @@ class ConversationRepository(
             conversation
         }
         database.withTransaction {
+            favoriteDAO.deleteForConversation(conversation.id.toString())
             // message_node 会通过 CASCADE 自动删除
             conversationDAO.delete(
                 conversationToConversationEntity(conversation)
             )
             messageFtsManager.enqueueConversation(conversation.id.toString())
         }
-        if (deleteFiles) filesManager.deleteChatFiles(fullConversation.files)
+        if (deleteFiles) deleteUnreferencedChatFiles(fullConversation.files)
     }
 
     suspend fun searchMessages(keyword: String) = messageFtsManager.search(keyword)
@@ -406,7 +517,9 @@ class ConversationRepository(
 
     fun conversationEntityToConversation(
         conversationEntity: ConversationEntity,
-        messageNodes: List<MessageNode>
+        messageNodes: List<MessageNode>,
+        hasUnloadedCompressedNodes: Boolean = false,
+        unloadedCompressedNodeCount: Int = 0,
     ): Conversation {
         return Conversation(
             id = Uuid.parse(conversationEntity.id),
@@ -431,6 +544,8 @@ class ConversationRepository(
             autoCompressConfig = conversationEntity.autoCompressConfig
                 .takeIf { it.isNotBlank() }
                 ?.let(JsonInstant::decodeFromString),
+            hasUnloadedCompressedNodes = hasUnloadedCompressedNodes,
+            unloadedCompressedNodeCount = unloadedCompressedNodeCount,
         ).normalizeCompressionState()
     }
 

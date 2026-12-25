@@ -22,6 +22,45 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ChatToolContinuationGroupingTest {
+    @Test fun favoriteJumpFindsTheDisplayedRowOfACompressedGroupedSource() {
+        val model = Uuid.random()
+        val user = MessageNode.of(UIMessage.user("show the result"))
+        val tool = MessageNode.of(toolMessage(model, "call", "weather"))
+        val favorite = MessageNode.of(UIMessage.assistant("").copy(
+            modelId = model,
+            parts = listOf(UIMessagePart.Image("file:///favorite.png")),
+        ))
+        val latest = MessageNode.of(UIMessage.user("next question"))
+        val chat = Conversation(
+            assistantId = Uuid.random(),
+            messageNodes = listOf(user, tool, favorite, latest),
+            compressedMessageNodeIds = setOf(user.id, tool.id, favorite.id),
+        )
+
+        assertEquals(-1, chat.visibleMessageNodes.groupAssistantToolContinuations().indexOfChatNode(favorite.id))
+        val revealed = chat.messageNodes.groupAssistantToolContinuations()
+        assertEquals(1, revealed.indexOfChatNode(favorite.id))
+        assertEquals(tool.id, revealed[1].node.id)
+        assertEquals(-1, revealed.indexOfChatNode(Uuid.random()))
+    }
+
+    @Test fun directChatLinkRevealsOnlyItsTargetFromACompletedCall() {
+        val favorite = MessageNode.of(UIMessage.user("saved from a call"))
+        val other = MessageNode.of(UIMessage.assistant("another call message"))
+        val record = MessageNode.of(UIMessage.assistant("").copy(annotations = listOf(
+            UIMessageAnnotation.VoiceCallRecord(
+                callId = "call",
+                durationSeconds = 15,
+                standalone = true,
+                messageIds = setOf(favorite.currentMessage.id.toString(), other.currentMessage.id.toString()),
+            ),
+        )))
+        val chat = Conversation(assistantId = Uuid.random(), messageNodes = listOf(favorite, other, record))
+
+        assertEquals(listOf(record.id), chat.forNormalChatDisplay().messageNodes.map { it.id })
+        assertEquals(listOf(favorite.id, record.id), chat.forNormalChatDisplay(favorite.id).messageNodes.map { it.id })
+    }
+
     @Test fun groupedStickerPositionsIncludeUnmatchedTagsButEditsKeepSourcePositions() {
         val model = Uuid.random()
         val label = "[表情:开心]"

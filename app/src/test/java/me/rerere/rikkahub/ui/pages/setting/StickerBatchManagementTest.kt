@@ -12,19 +12,24 @@ class StickerBatchManagementTest {
     private val items = listOf(first, second, other)
     private val ids = setOf(first.id, second.id, "removed-id")
 
-    @Test fun changesOnlyAvailabilityOnCurrentCopies() {
-        val disabled = items.applyStickerBatch(ids, StickerBatchAction.Disable)
-        assertEquals(listOf(first.copy(enabled = false), second, other), disabled)
-        assertEquals(listOf(first, second.copy(enabled = true), other),
-            disabled.applyStickerBatch(ids, StickerBatchAction.Enable))
-    }
-
     @Test fun deletionIgnoresStaleIdsAndPreservesNewItems() {
-        assertEquals(listOf(other), items.applyStickerBatch(ids, StickerBatchAction.Delete))
-        assertEquals(emptyList<Sticker>(), items.applyStickerBatch(items.map { it.id }.toSet(), StickerBatchAction.Delete))
+        assertEquals(listOf(other), items.deleteSelectedStickers(ids))
+        assertEquals(emptyList<Sticker>(), items.deleteSelectedStickers(items.map { it.id }.toSet()))
+        assertSame(items, items.deleteSelectedStickers(emptySet()))
     }
 
-    @Test fun emptySelectionIsSafeForEveryAction() {
-        StickerBatchAction.entries.forEach { assertSame(items, items.applyStickerBatch(emptySet(), it)) }
+    @Test fun fastDragSelectsAllBetweenAnchorAndEndInEitherDirection() {
+        val visible = listOf("a", "b", "c", "d", "e")
+        val initial = setOf("e")
+        assertEquals(setOf("a", "b", "c", "d", "e"), stickerDragSelection(visible, initial, 0, 3))
+        assertEquals(setOf("b", "c", "d", "e"), stickerDragSelection(visible, initial, 3, 1))
+    }
+
+    @Test fun selectedAnchorClearsRangeAndMovingBackRestoresOriginalSelection() {
+        val visible = listOf("a", "b", "c", "d", "e")
+        val initial = setOf("a", "c", "d", "e")
+        assertEquals(setOf("a"), stickerDragSelection(visible, initial, 2, 4))
+        assertEquals(setOf("a", "d", "e"), stickerDragSelection(visible, initial, 2, 2))
+        assertEquals(initial, stickerDragSelection(visible, initial, 2, 5))
     }
 }

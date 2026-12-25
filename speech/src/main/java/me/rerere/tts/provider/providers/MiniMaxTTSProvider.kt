@@ -45,6 +45,51 @@ class MiniMaxTTSProvider : TTSProvider<TTSProviderSetting.MiniMax> {
         context: Context,
         providerSetting: TTSProviderSetting.MiniMax,
         request: TTSRequest
+    ): Flow<AudioChunk> = generateSpeechInternal(providerSetting, request, stream = false)
+
+    override fun generateStreamingSpeech(
+        context: Context,
+        providerSetting: TTSProviderSetting.MiniMax,
+        request: TTSRequest
+    ): Flow<AudioChunk> = generateSpeechInternal(providerSetting, request, stream = true)
+
+    internal fun buildRequestBody(
+        providerSetting: TTSProviderSetting.MiniMax,
+        request: TTSRequest,
+        stream: Boolean,
+    ) = buildJsonObject {
+        val model = providerSetting.model.trim()
+        val voiceId = providerSetting.voiceId.trim()
+        put("model", model)
+        put("text", request.text)
+        put("stream", stream)
+        put("output_format", "hex")
+        if (stream) {
+            put("stream_options", buildJsonObject {
+                put("exclude_aggregated_audio", true)
+            })
+        }
+        providerSetting.languageBoost
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { put("language_boost", it) }
+        put("voice_setting", buildJsonObject {
+            put("voice_id", voiceId)
+            put("speed", providerSetting.speed)
+            (request.emotion ?: providerSetting.emotion)
+                ?.trim()
+                ?.takeIf {
+                    it.isNotEmpty() &&
+                        (providerSetting.isSpeech26Model() || providerSetting.isSpeech28Model())
+                }
+                ?.let { put("emotion", it) }
+        })
+    }
+
+    private fun generateSpeechInternal(
+        providerSetting: TTSProviderSetting.MiniMax,
+        request: TTSRequest,
+        stream: Boolean,
     ): Flow<AudioChunk> = flow {
         val apiKey = providerSetting.apiKey.trim()
         val baseUrl = providerSetting.baseUrl.trim().trimEnd('/')
@@ -61,34 +106,11 @@ class MiniMaxTTSProvider : TTSProvider<TTSProviderSetting.MiniMax> {
             "MiniMax speed must be between ${TTSProviderSetting.MiniMax.MIN_SPEED} and ${TTSProviderSetting.MiniMax.MAX_SPEED}"
         }
 
-        val requestBody = buildJsonObject {
-            put("model", model)
-            put("text", request.text)
-            put("stream", true)
-            put("output_format", "hex")
-            put("stream_options", buildJsonObject {
-                put("exclude_aggregated_audio", true)
-            })
-            providerSetting.languageBoost
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { put("language_boost", it) }
-            put("voice_setting", buildJsonObject {
-                put("voice_id", voiceId)
-                put("speed", providerSetting.speed)
-                (request.emotion ?: providerSetting.emotion)
-                    ?.trim()
-                    ?.takeIf {
-                        it.isNotEmpty() &&
-                            (providerSetting.isSpeech26Model() || providerSetting.isSpeech28Model())
-                    }
-                    ?.let { put("emotion", it) }
-            })
-        }
+        val requestBody = buildRequestBody(providerSetting, request, stream)
 
         val requestStartedAtNanos = System.nanoTime()
         fun elapsedMs() = (System.nanoTime() - requestStartedAtNanos) / 1_000_000
-        Log.i(TAG, "tts_timing trace=$timingId stage=request_started elapsedMs=${elapsedMs()} model=$model chars=${request.text.length}")
+        Log.i(TAG, "tts_timing trace=$timingId stage=request_started elapsedMs=${elapsedMs()} model=$model chars=${request.text.length} stream=$stream")
 
         val httpRequest = Request.Builder()
             .url("$baseUrl/t2a_v2")
@@ -97,10 +119,10 @@ class MiniMaxTTSProvider : TTSProvider<TTSProviderSetting.MiniMax> {
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
             .build()
 
-        val stream = MiniMaxSpeechStream()
+        val speechStream = MiniMaxSpeechStream()
         try {
-            stream.audio(httpClient, httpRequest).collect { chunk ->
-                if (stream.chunks == 1) {
+            suspend fun kotlinx.coroutines.flow.FlowCollector<AudioChunk>.emitMiniMaxChunk(chunk: MiniMaxAudioChunk) {
+                if (speechStream.chunks == 1) {
                     Log.i(TAG, "tts_timing trace=$timingId stage=first_audio_bytes_received elapsedMs=${elapsedMs()} bytes=${chunk.audioBytes.size}")
                 }
                 emit(
@@ -120,14 +142,20 @@ class MiniMaxTTSProvider : TTSProvider<TTSProviderSetting.MiniMax> {
                     )
                 )
             }
+            if (stream) {
+                speechStream.audio(httpClient, httpRequest).collect { chunk -> emitMiniMaxChunk(chunk) }
+            } else {
+                val chunk = speechStream.decodeSingleResponse(httpClient, httpRequest)
+                emitMiniMaxChunk(chunk)
+            }
             emit(AudioChunk(byteArrayOf(), AudioFormat.MP3, sampleRate = 32000, isLast = true,
                 metadata = mapOf("provider" to "minimax")))
         } finally {
             recordMiniMaxSpeech(
-                trace, stream.outcome, stream.format, stream.httpStatus, stream.providerCode,
-                stream.packetStatus, stream.chunks, stream.bytes, elapsedMs(),
+                trace, speechStream.outcome, speechStream.format, speechStream.httpStatus, speechStream.providerCode,
+                speechStream.packetStatus, speechStream.chunks, speechStream.bytes, elapsedMs(),
             )
-            Log.i(TAG, "tts_timing trace=$timingId stage=${stream.outcome} elapsedMs=${elapsedMs()} chunks=${stream.chunks} bytes=${stream.bytes}")
+            Log.i(TAG, "tts_timing trace=$timingId stage=${speechStream.outcome} elapsedMs=${elapsedMs()} chunks=${speechStream.chunks} bytes=${speechStream.bytes} stream=$stream")
         }
     }
 }

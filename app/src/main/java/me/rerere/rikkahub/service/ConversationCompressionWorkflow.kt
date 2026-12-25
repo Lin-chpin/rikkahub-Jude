@@ -42,6 +42,7 @@ internal data class ConversationCompressionResult(
     val mergedCount: Int = 0,
     val charsReduced: Int = 0,
     val shortenOutcome: String = "not_needed",
+    val expiredEntries: List<me.rerere.rikkahub.data.model.SummaryEntry> = emptyList(),
 ) {
     fun diagnosticDetails(): String = "path=$path calls=$calls inputTokens=$inputTokens " +
         "firstSummaryTokens=$firstSummaryTokens refined=$refined finalSummaryTokens=${estimateCompressionTokens(summary)} " +

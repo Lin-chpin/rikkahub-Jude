@@ -21,6 +21,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.ImageAspectRatio
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.ImageReferenceSubject
 import me.rerere.rikkahub.data.ai.IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV
@@ -28,6 +29,8 @@ import me.rerere.rikkahub.data.ai.ImageGenerationTarget
 import me.rerere.rikkahub.data.ai.ImageGenerationRequestException
 import me.rerere.rikkahub.data.ai.ToolExecutionException
 import me.rerere.rikkahub.data.ai.guardImageReferenceSubjects
+import me.rerere.rikkahub.data.ai.toolExecutionFailure
+import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.ai.util.HttpException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,10 +38,15 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.util.concurrent.atomic.AtomicInteger
 
 class ImageGenerationToolTest {
+    @get:Rule
+    val appFiles = TemporaryFolder()
+
     private val target = ImageGenerationTarget(
         providerSetting = ProviderSetting.OpenAI(),
         model = Model(modelId = "image-model", type = ModelType.IMAGE),
@@ -170,6 +178,7 @@ class ImageGenerationToolTest {
             value as kotlinx.serialization.json.JsonArray
         }.map { it.jsonPrimitive.contentOrNull })
         assertTrue(slotProperties.containsKey("aspect_ratio"))
+        assertEquals("3", slotProperties["source_image_indices"]?.jsonObject?.get("maxItems")?.jsonPrimitive?.content)
     }
 
     @Test
@@ -194,6 +203,84 @@ class ImageGenerationToolTest {
         assertEquals(setOf(ImageReferenceSubject.ASSISTANT), slots[0].referenceSubjects)
         assertEquals(ImageAspectRatio.LANDSCAPE, slots[1].aspectRatio)
         assertTrue(slots[1].referenceSubjects.isEmpty())
+    }
+
+    @Test
+    fun passesOrderedOriginalChatImagesToTheSlotWithoutIdentitySubjects() {
+        val upload = appFiles.newFolder(FileFolders.UPLOAD).resolve("upload.png").apply { writeText("uploaded image") }
+        val generated = appFiles.newFolder(FileFolders.IMAGES).resolve("generated.png").apply { writeText("generated image") }
+        val messages = listOf(
+            UIMessage.user("use this image").copy(parts = listOf(UIMessagePart.Image(upload.toURI().toString()))),
+            UIMessage.assistant("generated image").copy(parts = listOf(
+                UIMessagePart.Tool("call-1", IMAGE_GENERATION_TOOL_NAME, "{}", listOf(
+                    UIMessagePart.Text("result"),
+                    UIMessagePart.Image(generated.toURI().toString()),
+                )),
+            )),
+        )
+        val arguments = Json.parseToJsonElement(
+            """{"images":[{"prompt":"First-person view of hands. Edit the source.","reference_subjects":[],"source_image_indices":[1]},{"prompt":"Combine the references","reference_subjects":[],"source_image_indices":[2,1]}]}""",
+        ).jsonObject
+        val slots = parseImageGenerationSlots(arguments)
+        val urls = chatImageUrlsNewestFirst(messages)
+        val params = slots.map { slot ->
+            slot.toParams(target, resolveChatImagePaths(slot.sourceImageIndices, urls, appFiles.root))
+        }
+
+        assertEquals(listOf(generated.canonicalPath), params[0].referenceImages)
+        assertEquals(listOf(upload.canonicalPath, generated.canonicalPath), params[1].referenceImages)
+        assertTrue(slots[0].referenceSubjects.isEmpty())
+        assertEquals(IMAGE_REFERENCE_SKIPPED_NO_FACE_OR_POV, slots[0].referenceSkippedReason)
+    }
+
+    @Test
+    fun newestToolStepWinsOnTheSameAssistantMessageWhileCompressedImagesRemainAvailable() {
+        val older = UIMessage.user("").copy(parts = listOf(UIMessagePart.Image("older.png")))
+        val generated = UIMessagePart.Tool(
+            "generate", IMAGE_GENERATION_TOOL_NAME, "{}", listOf(UIMessagePart.Image("generated.png")),
+        )
+        val assistant = UIMessage.assistant("").copy(parts = listOf(generated))
+        val newest = UIMessagePart.Tool("mcp", "other_tool", "{}", listOf(UIMessagePart.Image("newest.png")))
+        val toolStep = listOf(assistant.copy(parts = listOf(generated, newest)))
+
+        assertEquals(
+            listOf("newest.png", "generated.png", "older.png"),
+            chatImageUrlsNewestFirst(chatImageReferenceMessages(listOf(older, assistant), toolStep)),
+        )
+    }
+
+    @Test
+    fun unavailableImageDoesNotShiftOtherIndicesAndIsReportedAsSuch() {
+        val uploadDir = appFiles.newFolder(FileFolders.UPLOAD)
+        val existing = uploadDir.resolve("older.png").apply { writeText("uploaded image") }
+        val missing = uploadDir.resolve("newer.png")
+        val outsideAttachments = appFiles.newFile("not-a-chat-attachment.png")
+        val urls = listOf(missing, existing, outsideAttachments).map { it.toURI().toString() }
+
+        assertEquals(listOf(existing.canonicalPath), resolveChatImagePaths(listOf(2), urls, appFiles.root))
+        listOf(0, 1, 3, 4).forEach { index ->
+            val error = assertThrows(ChatImageReferenceMissingException::class.java) {
+                resolveChatImagePaths(listOf(index), urls, appFiles.root)
+            }
+            val slot = StoredImageGenerationSlot(0, null, null, error)
+            assertEquals(CHAT_IMAGE_REFERENCE_MISSING, slot.toSummaryJson()["error_code"]?.jsonPrimitive?.content)
+            val failure = assertThrows(ToolExecutionException::class.java) {
+                ensureAnyImageSlotSucceeded(listOf(slot))
+            }
+            assertEquals(CHAT_IMAGE_REFERENCE_MISSING, failure.code)
+            assertTrue(toolExecutionFailure("execution", failure).contains(CHAT_IMAGE_REFERENCE_MISSING))
+        }
+    }
+
+    @Test
+    fun rejectsNonIntegerIndicesAndMoreThanThreeReferences() {
+        listOf("[\"1\"]", "[1.5]", "[1,2,3,4]").forEach { indices ->
+            val arguments = Json.parseToJsonElement(
+                """{"images":[{"prompt":"Edit","reference_subjects":[],"source_image_indices":$indices}]}""",
+            ).jsonObject
+            val failure = assertThrows(ToolExecutionException::class.java) { parseImageGenerationSlots(arguments) }
+            assertEquals("invalid_arguments", failure.code)
+        }
     }
 
     @Test

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import me.rerere.rikkahub.utils.JsonInstant
 import java.security.MessageDigest
 import kotlin.uuid.Uuid
@@ -14,13 +15,40 @@ data class CompressionUndoSnapshot(
     val resultStateJson: String?,
     val resultNodeIds: Set<Uuid>,
     val sourceFingerprints: Map<Uuid, String>,
+    val memoryChanges: List<CompressionMemoryUndoChange> = emptyList(),
+    val memoryRollbackPending: Boolean = false,
 )
+
+@Serializable
+sealed interface CompressionMemoryUndoChange {
+    @Serializable
+    @SerialName("LONG_TERM")
+    data class LongTerm(
+        val scopeOwnerId: String,
+        val memoryId: Int,
+        val beforeContent: String?,
+        val afterContent: String,
+    ) : CompressionMemoryUndoChange
+
+    @Serializable
+    @SerialName("EMERGENT")
+    data class Emergent(
+        val lorebookId: Uuid,
+        val entryId: Uuid,
+        val createdLorebook: Boolean,
+        val boundToAssistantId: Uuid?,
+        val boundToConversationId: Uuid?,
+        val beforeEntry: PromptInjection.RegexInjection?,
+        val afterEntry: PromptInjection.RegexInjection,
+        val createdBookWithoutEntries: Lorebook? = null,
+    ) : CompressionMemoryUndoChange
+}
 
 val Conversation.canUndoCompression: Boolean
     get() = compressionUndoSnapshot?.let { snapshot ->
-        compressedSummary == snapshot.resultSummary &&
+        snapshot.memoryRollbackPending || (compressedSummary == snapshot.resultSummary &&
             compressedSummaryStateJson == snapshot.resultStateJson &&
-            activeCompressedMessageNodeIds == snapshot.resultNodeIds
+            activeCompressedMessageNodeIds == snapshot.resultNodeIds)
     } == true
 
 fun Conversation.withCompressionUndoSnapshotFrom(previous: Conversation): Conversation {
@@ -40,6 +68,7 @@ fun Conversation.withCompressionUndoSnapshotFrom(previous: Conversation): Conver
 // Check source contents on the action, keeping long-history hashing out of UI recomposition.
 fun Conversation.undoLastCompression(): Conversation? {
     val snapshot = compressionUndoSnapshot ?: return null
+    if (snapshot.memoryRollbackPending) return this
     if (!canUndoCompression) return null
     val covered = messageNodes.filter { it.id in snapshot.resultNodeIds }
     if (covered.map { it.id } != snapshot.sourceFingerprints.keys.toList() ||
@@ -49,7 +78,8 @@ fun Conversation.undoLastCompression(): Conversation? {
         compressedSummary = snapshot.previousSummary,
         compressedSummaryStateJson = snapshot.previousStateJson,
         compressedMessageNodeIds = snapshot.previousNodeIds,
-        compressionUndoSnapshot = null,
+        compressionUndoSnapshot = snapshot.takeIf { it.memoryChanges.isNotEmpty() }
+            ?.copy(memoryRollbackPending = true),
     ).normalizeCompressionState()
 }
 

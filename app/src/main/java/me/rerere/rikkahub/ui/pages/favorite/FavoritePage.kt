@@ -3,16 +3,8 @@ package me.rerere.rikkahub.ui.pages.favorite
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Delete01
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateOf
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import me.rerere.rikkahub.data.favorite.NodeFavoriteAdapter
-import me.rerere.rikkahub.data.model.MessageNode
-import me.rerere.rikkahub.ui.components.message.ChatMessage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +45,8 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.pages.history.RecycleBinDialog
+import me.rerere.rikkahub.ui.pages.history.safelyChangeTrash
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.plus
@@ -69,30 +63,10 @@ fun FavoritePage(vm: FavoriteVM = koinViewModel()) {
     val favorites = vm.nodeFavorites.collectAsStateWithLifecycle().value
     val favoriteRemovedText = stringResource(R.string.favorite_page_removed)
     val undoText = stringResource(R.string.history_page_undo)
-
-    val archive = remember { mutableStateOf<MessageNode?>(null) }
-    archive.value?.let { node ->
-        AlertDialog(
-            onDismissRequest = { archive.value = null },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    ChatMessage(
-                        node = node,
-                        allowActions = false,
-                        showGenerationSpeed = false,
-                        onFork = {}, onRegenerate = {}, onEdit = {},
-                        onShare = {}, onDelete = {},
-                        onUpdate = { archive.value = it },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { archive.value = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-        )
-    }
+    val failureText = stringResource(R.string.recycle_bin_operation_failed)
+    val sourceUnavailableText = stringResource(R.string.favorite_page_source_unavailable)
+    val showTrash = remember { mutableStateOf(false) }
+    if (showTrash.value) RecycleBinDialog(onDismiss = { showTrash.value = false })
 
     Scaffold(
         topBar = {
@@ -102,6 +76,11 @@ fun FavoritePage(vm: FavoriteVM = koinViewModel()) {
                 },
                 title = {
                     Text(stringResource(R.string.favorite_page_title))
+                },
+                actions = {
+                    TextButton(onClick = { showTrash.value = true }) {
+                        Text(stringResource(R.string.recycle_bin_title))
+                    }
                 },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
@@ -138,24 +117,29 @@ fun FavoritePage(vm: FavoriteVM = koinViewModel()) {
                     item = item,
                     onClick = {
                         scope.launch {
-                            val snapshot = withContext(Dispatchers.IO) {
-                                vm.getEntityByRefKey(item.refKey)?.let(NodeFavoriteAdapter::archivedNode)
+                            if (vm.hasLiveSource(item)) {
+                                navigateToChatPage(navController, item.conversationId, nodeId = item.nodeId)
+                            } else {
+                                snackbarHostState.showSnackbar(sourceUnavailableText)
                             }
-                            if (snapshot != null) archive.value = snapshot
-                            else navigateToChatPage(navController, item.conversationId, nodeId = item.nodeId)
                         }
                     },
                     onDelete = {
                         scope.launch {
-                            val entity = vm.getEntityByRefKey(item.refKey) ?: return@launch
-                            vm.removeFavorite(item.refKey)
+                            val entry = safelyChangeTrash { vm.trashFavorite(item) }
+                            if (entry == null) {
+                                snackbarHostState.showSnackbar(failureText)
+                                return@launch
+                            }
                             val result = snackbarHostState.showSnackbar(
                                 message = favoriteRemovedText,
                                 actionLabel = undoText,
                                 withDismissAction = true,
                             )
                             if (result == SnackbarResult.ActionPerformed) {
-                                vm.restoreFavorite(entity)
+                                if (safelyChangeTrash { vm.restoreFavorite(entry.id) } != true) {
+                                    snackbarHostState.showSnackbar(failureText)
+                                }
                             }
                         }
                     },

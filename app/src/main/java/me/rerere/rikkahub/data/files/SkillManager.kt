@@ -15,6 +15,32 @@ class SkillManager(
 ) {
     companion object {
         private const val TAG = "SkillManager"
+        const val BUILT_IN_USER_GUIDE_NAME = "app-user-guide"
+        const val BUILT_IN_USER_GUIDE_ASSET_PATH = "skills/app-user-guide/SKILL.md"
+    }
+
+    @Volatile
+    private var builtInSkillsSynced = false
+
+    fun ensureBuiltInSkillsInstalled() {
+        if (builtInSkillsSynced) return
+        synchronized(this) {
+            if (builtInSkillsSynced) return
+            runCatching {
+                val assetContent = context.assets.open(BUILT_IN_USER_GUIDE_ASSET_PATH)
+                    .bufferedReader(Charsets.UTF_8)
+                    .use { it.readText() }
+                val targetFile = resolveSkillDir(BUILT_IN_USER_GUIDE_NAME)?.resolve("SKILL.md") ?: return@runCatching
+                val currentContent = if (targetFile.exists()) runCatching { targetFile.readText() }.getOrNull() else null
+                if (currentContent != assetContent) {
+                    targetFile.parentFile?.mkdirs()
+                    targetFile.writeText(assetContent)
+                }
+            }.onFailure { error ->
+                Log.w(TAG, "ensureBuiltInSkillsInstalled: Failed to sync built-in skill", error)
+            }
+            builtInSkillsSynced = true
+        }
     }
 
     fun getSkillsDir(): File {
@@ -24,6 +50,7 @@ class SkillManager(
     }
 
     fun listSkills(): List<SkillMetadata> {
+        ensureBuiltInSkillsInstalled()
         val skillsDir = getSkillsDir()
         return skillsDir.listFiles()
             ?.filter { it.isDirectory }
@@ -36,12 +63,14 @@ class SkillManager(
     }
 
     fun readSkillBody(skillName: String): String? {
+        ensureBuiltInSkillsInstalled()
         val skillFile = resolveSkillDir(skillName)?.resolve("SKILL.md") ?: return null
         if (!skillFile.exists()) return null
         return SkillFrontmatterParser.extractBody(skillFile.readText())
     }
 
     fun readSkillContent(skillName: String): String? {
+        ensureBuiltInSkillsInstalled()
         val skillFile = resolveSkillDir(skillName)?.resolve("SKILL.md") ?: return null
         if (!skillFile.exists()) return null
         return skillFile.readText()

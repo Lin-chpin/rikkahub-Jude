@@ -33,6 +33,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -112,10 +113,11 @@ import me.rerere.rikkahub.ui.pages.extensions.SkillDetailPage
 import me.rerere.rikkahub.ui.pages.extensions.SkillsPage
 import me.rerere.rikkahub.ui.pages.favorite.FavoritePage
 import me.rerere.rikkahub.ui.pages.history.HistoryPage
-import me.rerere.rikkahub.ui.pages.imggen.ImageGenPage
 import me.rerere.rikkahub.ui.pages.log.LogPage
 import me.rerere.rikkahub.ui.pages.search.SearchPage
 import me.rerere.rikkahub.ui.pages.setting.SettingAboutPage
+import me.rerere.rikkahub.ui.pages.setting.SettingUserGuidePage
+import me.rerere.rikkahub.ui.pages.setting.SettingUserGuideAssistantPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPreferencesPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPreferencesThemePage
 import me.rerere.rikkahub.ui.pages.setting.SettingPreferencesNotificationPage
@@ -362,7 +364,8 @@ class RouteActivity : ComponentActivity() {
             )
         }
 
-        val backStack = rememberNavBackStack(startScreen)
+        // Older saved back stacks may contain the removed standalone image generation route.
+        val backStack = key("chat-image-generation") { rememberNavBackStack(startScreen) }
         SideEffect { this@RouteActivity.navStack = backStack }
 
         val currentHeartbeatInvite by VoiceCallInviteDeadlines.heartbeatInvitation.collectAsStateWithLifecycle()
@@ -463,6 +466,7 @@ class RouteActivity : ComponentActivity() {
                                     text = key.text,
                                     files = key.files.map { it.toUri() },
                                     nodeId = key.nodeId?.let { Uuid.parse(it) },
+                                    jumpRequestId = key.jumpRequestId,
                                     initialAssistantId = key.initialAssistantId?.let(Uuid::parseOrNull),
                                     heartbeatAnswerId = answerInvite?.takeIf {
                                         it.conversationId == key.id && backStack.lastOrNull() == key
@@ -544,10 +548,6 @@ class RouteActivity : ComponentActivity() {
                                 BackupPage()
                             }
 
-                            entry<Screen.ImageGen> {
-                                ImageGenPage()
-                            }
-
                             entry<Screen.WebView> { key ->
                                 WebViewPage(key.url, key.content)
                             }
@@ -602,6 +602,14 @@ class RouteActivity : ComponentActivity() {
 
                             entry<Screen.SettingAbout> {
                                 SettingAboutPage()
+                            }
+
+                            entry<Screen.SettingUserGuide> {
+                                SettingUserGuidePage()
+                            }
+
+                            entry<Screen.SettingUserGuideAssistant> {
+                                SettingUserGuideAssistantPage()
                             }
 
                             entry<Screen.SettingSearch> {
@@ -805,6 +813,7 @@ sealed interface Screen : NavKey {
         val files: List<String> = emptyList(),
         val nodeId: String? = null,
         val initialAssistantId: String? = null,
+        val jumpRequestId: String? = null,
     ) : Screen
 
     @Serializable
@@ -856,9 +865,6 @@ sealed interface Screen : NavKey {
     data object Backup : Screen
 
     @Serializable
-    data object ImageGen : Screen
-
-    @Serializable
     data class WebView(val url: String = "", val content: String = "") : Screen
 
     @Serializable
@@ -899,6 +905,12 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object SettingAbout : Screen
+
+    @Serializable
+    data object SettingUserGuide : Screen
+
+    @Serializable
+    data object SettingUserGuideAssistant : Screen
 
     @Serializable
     data object SettingSearch : Screen

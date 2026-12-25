@@ -14,6 +14,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.AppDatabase
+import me.rerere.rikkahub.data.db.entity.RecycleBinKind
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.repository.AnonymousQuestionRepository
 import me.rerere.rikkahub.data.repository.MomentRepository
@@ -54,7 +55,8 @@ class StorageCleanupService(
                     val plan = db.cleanupPlan(settings, target)
                     val candidates = files.ownedFiles(assistant, plan.owners.keys, plan.scopes, before)
                     deleteRecords(plan, settings)
-                    store.withCleanupSnapshot { files.clean(it, candidates) }
+                    val trashCandidates = removeAssistantTrash(target)
+                    store.withCleanupSnapshot { files.clean(it, candidates + trashCandidates) }
                     fts.flushForCleanup()
                 }
             } catch (cancel: CancellationException) {
@@ -64,6 +66,45 @@ class StorageCleanupService(
                 Log.e("StorageCleanup", "Assistant cleanup incomplete: ${error.javaClass.simpleName}")
             }
         }
+    }
+
+    internal suspend fun discardRecycleBinEntry(id: String): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock {
+            store.withCurrentSettings { settings ->
+                val candidates = database.withTransaction {
+                    val dao = database.recycleBinDao()
+                    val entry = dao.getById(id) ?: return@withTransaction null
+                    val refs = AttachmentReferences().apply { trashed(entry) }
+                    if (entry.kind == RecycleBinKind.CONVERSATION) {
+                        entry.conversationId?.let { conversationId ->
+                            dao.getFavoritesForConversation(conversationId).forEach { favoriteId ->
+                                dao.getById(favoriteId)?.let(refs::trashed)
+                                dao.deleteById(favoriteId)
+                            }
+                        }
+                    }
+                    dao.deleteById(id)
+                    refs.paths
+                } ?: return@withCurrentSettings false
+                try {
+                    files.clean(settings, candidates, manual = true)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    // The trash row is already gone. The next storage cleanup can retry leftover files.
+                    Log.w("StorageCleanup", "Recycle bin attachment cleanup incomplete: ${error.javaClass.simpleName}")
+                }
+                true
+            }
+        }
+    }
+
+    private suspend fun removeAssistantTrash(assistantId: String): Set<String> = database.withTransaction {
+        val dao = database.recycleBinDao()
+        val refs = AttachmentReferences()
+        dao.getForAssistant(assistantId).forEach { id -> dao.getById(id)?.let(refs::trashed) }
+        dao.deleteForAssistant(assistantId)
+        refs.paths
     }
 
     suspend fun scan(): StorageCleanupReport = withContext(Dispatchers.IO) {
@@ -108,9 +149,7 @@ class StorageCleanupService(
         var nodes = 0
         for ((id, owner) in plan.owners) {
             check(store.cleanupSnapshot().assistants.none { it.id.toString() == owner })
-            nodes += chat.deleteOwnedConversation(Uuid.parse(id), owner) {
-                files.preserveFavorites(setOf(id))
-            }
+            nodes += chat.deleteOwnedConversation(Uuid.parse(id), owner)
         }
         val latest = store.cleanupSnapshot()
         check(latest.assistants.map { it.id }.toSet() == live)

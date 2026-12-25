@@ -7,6 +7,8 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.ImageAspectRatio
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.ImageGenerationService
 import me.rerere.rikkahub.data.ai.ImageReferenceSubject
 import me.rerere.rikkahub.data.ai.resolveImageGenerationTarget
@@ -28,6 +30,31 @@ import me.rerere.rikkahub.service.MomentsPostTarget
 import java.util.Base64
 import kotlin.uuid.Uuid
 
+internal fun chatImageUrlsNewestFirst(messages: List<UIMessage>): List<String> = buildList {
+    messages.asReversed().forEach { message ->
+        message.parts.asReversed().forEach { part ->
+            when (part) {
+                is UIMessagePart.Image -> add(part.url)
+                is UIMessagePart.Tool -> part.output.asReversed().forEach { output ->
+                    if (output is UIMessagePart.Image) add(output.url)
+                }
+                else -> Unit
+            }
+        }
+    }
+}
+
+internal fun chatImageReferenceMessages(
+    conversationMessages: List<UIMessage>,
+    toolStepMessages: List<UIMessage>,
+): List<UIMessage> {
+    val originalIds = conversationMessages.mapTo(hashSetOf()) { it.id }
+    val stepById = toolStepMessages.associateBy { it.id }
+    // The tool step owns fresh output, while the full conversation supplies compressed history.
+    return conversationMessages.map { stepById[it.id] ?: it } +
+        toolStepMessages.filterNot { it.id in originalIds }
+}
+
 class ChatToolFactory(
     private val localTools: LocalTools,
     private val mcpManager: McpManager,
@@ -43,6 +70,7 @@ class ChatToolFactory(
         conversation: Conversation,
         voiceCallActive: Boolean = false,
         legacyToolNames: Set<String> = emptySet(),
+        readChatMessages: () -> List<UIMessage> = { conversation.currentMessages },
     ): List<Tool> {
         val tts = settings.getSelectedTTSProvider()
         val options = assistant.localTools.filterNot { it == LocalToolOption.Tts && tts == null }
@@ -54,6 +82,7 @@ class ChatToolFactory(
             anonymousQuestionScopeId = conversation.personaScopeId(assistant).takeIf { assistant.anonymousQuestionBoxEnabled },
             includeBuildTools = true, buildToolAssistantId = assistant.id, enabledSkills = assistant.enabledSkills,
             ttsVoiceDirectorGuidance = tts.effectiveVoiceWorldbook(), voiceCallActive = voiceCallActive, legacyToolNames = legacyToolNames,
+            readChatImageUrls = { chatImageUrlsNewestFirst(readChatMessages()) },
         )
     }
 
@@ -72,12 +101,14 @@ class ChatToolFactory(
         ttsVoiceDirectorGuidance: String? = null,
         voiceCallActive: Boolean = false,
         legacyToolNames: Set<String> = emptySet(),
+        readChatImageUrls: () -> List<String> = { emptyList() },
     ): List<Tool> {
         val imageGenerationTool = createImageGenerationTool(
             readSettings = { settingsStore.settingsFlowRaw.first() },
             assistant = assistant,
             imageGenerationService = imageGenerationService,
             filesManager = filesManager,
+            readChatImageUrls = readChatImageUrls,
         )
         val searchTools = if (
             shouldCreateSearchTools(

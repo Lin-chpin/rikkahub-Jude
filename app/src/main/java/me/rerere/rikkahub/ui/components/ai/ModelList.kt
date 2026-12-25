@@ -184,43 +184,61 @@ fun ModelSelector(
     }
 
     if (popup) {
-        val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = {
-                popup = false
-            },
-            sheetState = state,
+        ModelPickerSheet(
+            currentModel = modelId,
+            providers = providers,
+            type = type,
+            additionalTypes = additionalTypes,
+            onSelect = onSelect,
+            onDismiss = { popup = false },
+        )
+    }
+}
+
+@Composable
+fun ModelPickerSheet(
+    currentModel: Uuid?,
+    providers: List<ProviderSetting>,
+    type: ModelType,
+    additionalTypes: Set<ModelType> = emptySet(),
+    onSelect: (Model) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = state,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(8.dp)
+                .fillMaxHeight(0.8f)
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(8.dp)
-                    .fillMaxHeight(0.8f)
-                    .imePadding(),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                val modelTypes = remember(type, additionalTypes) { additionalTypes + type }
-                val filteredProviderSettings = providers.fastFilter {
-                    it.enabled && it.models.fastAny { model -> model.type in modelTypes }
-                }
-                ModelList(
-                    currentModel = modelId,
-                    providers = filteredProviderSettings,
-                    modelTypes = modelTypes,
-                    onSelect = {
-                        onSelect(it)
-                        scope.launch {
-                            state.hide()
-                            popup = false
-                        }
-                    },
-                    onDismiss = {
-                        scope.launch {
-                            state.hide()
-                            popup = false
-                        }
-                    }
-                )
+            val modelTypes = remember(type, additionalTypes) { additionalTypes + type }
+            val filteredProviderSettings = providers.fastFilter {
+                it.enabled && it.models.fastAny { model -> model.type in modelTypes }
             }
+            ModelList(
+                currentModel = currentModel,
+                providers = filteredProviderSettings,
+                modelTypes = modelTypes,
+                onSelect = {
+                    onSelect(it)
+                    scope.launch {
+                        state.hide()
+                        onDismiss()
+                    }
+                },
+                onDismiss = {
+                    scope.launch {
+                        state.hide()
+                        onDismiss()
+                    }
+                }
+            )
         }
     }
 }

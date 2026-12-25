@@ -8,11 +8,22 @@ import me.rerere.rikkahub.data.ai.tools.embeddingHash
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.rikkahub.data.model.Sticker
+import me.rerere.rikkahub.ui.components.ai.filterStickers
 import org.junit.Assert.*
 import org.junit.Test
 
 class StickerMatchingTest {
     private fun sticker(description: String) = Sticker(url = "https://img.test/image.png", description = description)
+
+    @Test fun emotionTagsAreSearchableAndEligibleForAssistantMatchingAcrossGroups() {
+        val tagged = sticker("一只小猫歪头").copy(emotionTags = listOf("期待", "开心"), group = "猫")
+        val another = sticker("一只小狗歪头").copy(group = "狗")
+        val library = listOf(another, tagged)
+        assertEquals(listOf(tagged), library.filterStickers(null, "期待"))
+        assertEquals(listOf(tagged), library.filterStickers(null, "快乐"))
+        assertEquals(listOf(tagged), localStickerMatches("期待", library))
+        assertTrue(localStickerMatches("期待", listOf(tagged.copy(enabled = false))).isEmpty())
+    }
 
     @Test fun longSceneMatchesEmotionWithoutOverlappingCharacters() {
         val proud = sticker("就狂，咋滴？")
@@ -27,6 +38,30 @@ class StickerMatchingTest {
             assertTrue(unmatched.isEmpty())
             assertEquals(setOf(expected.id), used)
         }
+    }
+
+    @Test fun sameSceneAliasesAreSearchableInPickerAndAssistantReplies() {
+        val scene = sticker("一托脸就会冒出爱心")
+        val plain = sticker("双手托着脸")
+        val library = listOf(plain, scene)
+
+        assertEquals(listOf(scene), library.filterStickers(null, "花痴"))
+        assertEquals(listOf(scene), library.filterStickers(null, "托腮 心动"))
+        assertEquals(library, library.filterStickers(null, "托腮"))
+
+        val reply = UIMessage.assistant("[表情:心动]")
+        val unmatched = mutableSetOf<String>()
+        val bound = reply.bindStickers(library, mutableSetOf(), unmatched = unmatched)
+        assertEquals(scene.id, (bound.annotations.single() as UIMessageAnnotation.Sticker).stickerId)
+        assertTrue(unmatched.isEmpty())
+    }
+
+    @Test fun aPoseAloneOrAnExplicitlyMissingHeartDoesNotImplyAffection() {
+        val library = listOf(sticker("单手托腮"), sticker("托着脸没有冒出爱心"), sticker("静静趴在桌上"))
+
+        assertTrue(library.filterStickers(null, "心动").isEmpty())
+        assertTrue(localStickerMatches("心动", library).isEmpty())
+        assertEquals(listOf(library.last()), localStickerMatches("趴桌", library))
     }
 
     @Test fun exactMatchWinsAndGroupsAreIgnored() {
@@ -58,6 +93,19 @@ class StickerMatchingTest {
         assertTrue(rankStickerDescriptions(unmatched, library, route + "-other") {
             listOf(listOf(1f, 0f), listOf(0f, 1f), listOf(-1f, 0f))
         }.isEmpty())
+    }
+
+    @Test fun nearBestSemanticImagesRotateButDistantImagesStayOut() = runBlocking {
+        val best = sticker("海面").copy(lastUsedAt = 100)
+        val close = sticker("海岸").copy(lastUsedAt = 10)
+        val distant = sticker("泳池")
+        val library = listOf(best, close, distant)
+        val candidates = rankStickerDescriptions(setOf("沙滩"), library, best.id) {
+            listOf(listOf(1f, 0f), listOf(1f, 0f), listOf(0.98f, 0.20f), listOf(0.80f, 0.60f))
+        }
+        assertEquals(setOf(best.id, close.id), candidates["沙滩"])
+        val reply = UIMessage.assistant("[表情:沙滩]").bindStickers(library, mutableSetOf(), semantic = candidates)
+        assertEquals(close.id, reply.annotations.filterIsInstance<UIMessageAnnotation.Sticker>().single().stickerId)
     }
 
     @Test(timeout = 5000) fun stalledEmbeddingReturnsWithoutChoosingRandomImage() = runBlocking {

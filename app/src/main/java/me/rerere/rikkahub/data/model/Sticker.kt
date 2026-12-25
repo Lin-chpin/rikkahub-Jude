@@ -12,7 +12,14 @@ data class Sticker(
     val lastUsedAt: Long = 0L,
     val group: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    val emotionTags: List<String> = emptyList(),
 )
+
+internal fun normalizeStickerGroupName(name: String?): String? =
+    name?.trim()?.takeIf { it.isNotEmpty() }
+
+internal fun normalizeStickerGroups(groups: Iterable<String>): List<String> =
+    groups.mapNotNull(::normalizeStickerGroupName).distinct()
 
 internal fun Assistant.canSuggestStickers(library: List<Sticker>): Boolean =
     enableStickers && library.any { it.enabled }

@@ -12,6 +12,8 @@ import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.common.http.privateFailureStatusCode
 import me.rerere.rikkahub.data.ai.mcp.transport.StreamableHttpError
+import me.rerere.rikkahub.data.ai.tools.CHAT_IMAGE_REFERENCE_MISSING
+import me.rerere.rikkahub.data.ai.tools.ChatImageReferenceMissingException
 import me.rerere.search.SearchToolArgumentException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -83,6 +85,7 @@ internal fun toolExecutionFailure(stage: String, error: Throwable? = null): Stri
             when (val cause = failure?.cause) {
                 is ImageGenerationUnavailableException,
                 is ImageReferenceUnavailableException,
+                is ChatImageReferenceMissingException,
                 is me.rerere.ai.provider.ImageReferenceUnsupportedException -> cause.message?.let {
                     put("details", it)
                 }
@@ -115,7 +118,10 @@ internal fun JsonElement?.toolExecutionFailureMessage(): String? {
         stage == "configuration" && code == "image_generation_unavailable" ->
             IMAGE_MODEL_REQUIRED
         stage == "configuration" && code == "image_reference_unsupported" ->
-            "当前所选生图模型或接口不支持参考图锁脸，请更换支持参考图的模型或关闭生图参考。"
+            "当前所选生图模型或接口不支持参考图，请更换支持图生图或编辑的模型。"
+        stage == "configuration" && code == CHAT_IMAGE_REFERENCE_MISSING ->
+            (details["details"] as? JsonPrimitive)?.contentOrNull
+                ?: "聊天里的参考图不可用，请重新选择或发送原图。"
         stage == "configuration" && code == "image_reference_missing" ->
             IMAGE_REFERENCE_UNAVAILABLE
         stage == "execution" && code == "image_generation_all_slots_failed" ->

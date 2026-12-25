@@ -8,6 +8,7 @@ import kotlinx.serialization.json.*
 import me.rerere.document.DocParser
 import me.rerere.document.DocxParser
 import me.rerere.rikkahub.data.model.Sticker
+import me.rerere.rikkahub.data.model.normalizeStickerGroupName
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class StickerBatch(val items: List<Sticker>, val invalid: Int) {
@@ -35,7 +36,7 @@ internal fun parseStickerBatch(raw: String, extension: String): StickerBatch {
 
     fun add(url: String, description: String, group: String? = null) {
         if (!validStickerUrl(url) || description.isBlank()) invalid++
-        else stickers.add(Sticker(url = url, description = description, group = group))
+        else stickers.add(Sticker(url = url, description = description, group = normalizeStickerGroupName(group)))
     }
 
     if (extension == "json") {
@@ -66,7 +67,24 @@ internal fun parseStickerBatch(raw: String, extension: String): StickerBatch {
     return StickerBatch(stickers, invalid)
 }
 
-internal fun readStickerFile(context: Context, uri: Uri): StickerBatch {
+internal data class StickerImportResult(
+    val batch: StickerBatch,
+    val suggestedGroup: String?,
+    val canKeepFileGroups: Boolean,
+)
+
+internal fun suggestedStickerGroup(fileName: String): String? =
+    normalizeStickerGroupName(fileName.substringBeforeLast('.'))
+
+internal fun stickerImportResult(batch: StickerBatch, fileName: String, extension: String): StickerImportResult =
+    StickerImportResult(
+        batch = batch,
+        suggestedGroup = suggestedStickerGroup(fileName),
+        canKeepFileGroups = extension.equals("json", ignoreCase = true) &&
+            batch.items.any { normalizeStickerGroupName(it.group) != null },
+    )
+
+internal fun readStickerFile(context: Context, uri: Uri): StickerImportResult {
     val resolver = context.contentResolver
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null
@@ -84,5 +102,5 @@ internal fun readStickerFile(context: Context, uri: Uri): StickerBatch {
             }
         } else stream.bufferedReader(Charsets.UTF_8).readText()
     }
-    return parseStickerBatch(text, extension)
+    return stickerImportResult(parseStickerBatch(text, extension), name, extension)
 }

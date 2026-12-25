@@ -54,7 +54,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ChartColumn
-import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.InLove
 import me.rerere.hugeicons.stroke.LanguageCircle
 import me.rerere.hugeicons.stroke.LookTop
@@ -85,6 +84,13 @@ import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toDp
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
+import com.dokar.sonner.TextToastAction
+import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.pages.history.ConversationTrashConfirmation
+import me.rerere.rikkahub.ui.pages.history.safelyChangeTrash
+import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
 @Composable
@@ -98,6 +104,14 @@ fun ChatDrawerContent(
     val context = LocalContext.current
     val isPlayStore = rememberIsPlayStoreVersion()
     val repo = koinInject<ConversationRepository>()
+    val chat = koinInject<ChatService>()
+    val appScope = koinInject<AppScope>()
+    val toaster = LocalToaster.current
+    val deletedText = stringResource(R.string.history_page_conversation_deleted)
+    val undoText = stringResource(R.string.history_page_undo)
+    val failureText = stringResource(R.string.recycle_bin_operation_failed)
+    val fallbackTitle = stringResource(R.string.favorite_page_untitled_conversation)
+    var trashTarget by remember { mutableStateOf<Conversation?>(null) }
 
     val activity = context as ComponentActivity
     val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = activity)
@@ -231,20 +245,7 @@ fun ChatDrawerContent(
                 onRegenerateTitle = {
                     vm.generateTitle(it, true)
                 },
-                onDelete = { conversation ->
-                    scope.launch {
-                        vm.deleteConversation(conversation)
-                        conversations.refresh()
-                        if (conversation.id == current.id) {
-                            val nextConversationId = repo
-                                .getConversationsOfAssistant(conversation.assistantId)
-                                .first()
-                                .firstOrNull()
-                                ?.id ?: Uuid.random()
-                            navigateToChatPage(navController, chatId = nextConversationId)
-                        }
-                    }
-                },
+                onDelete = { conversation -> trashTarget = conversation },
                 onPin = {
                     vm.updatePinnedStatus(it)
                 },
@@ -322,14 +323,6 @@ fun ChatDrawerContent(
                             onClick = {
                                 showMenuPopup = false
                                 navController.navigate(Screen.Translator)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_page_menu_image_generation)) },
-                            leadingIcon = { Icon(HugeIcons.Image02, null) },
-                            onClick = {
-                                showMenuPopup = false
-                                navController.navigate(Screen.ImageGen)
                             }
                         )
                     }
@@ -416,6 +409,41 @@ fun ChatDrawerContent(
     }
 
     // 移动到助手 Bottom Sheet
+    trashTarget?.let { conversation ->
+        ConversationTrashConfirmation(
+            target = conversation.id,
+            countFavorites = { repo.countConversationFavorites(conversation.id) },
+            onDismiss = { trashTarget = null },
+            onConfirm = {
+                trashTarget = null
+                scope.launch {
+                    val entry = safelyChangeTrash { chat.trashConversation(conversation, fallbackTitle) }
+                    if (entry == null) {
+                        toaster.show(failureText)
+                        return@launch
+                    }
+                    toaster.show(
+                        message = deletedText,
+                        action = TextToastAction(undoText) {
+                            appScope.launch {
+                                if (safelyChangeTrash { chat.restoreTrashedConversation(entry.id) } != true) {
+                                    toaster.show(failureText)
+                                }
+                            }
+                        },
+                        duration = 5.seconds,
+                    )
+                    conversations.refresh()
+                    if (conversation.id == current.id) {
+                        val nextConversation = repo.getConversationsOfAssistant(conversation.assistantId)
+                            .first().firstOrNull()?.id ?: Uuid.random()
+                        navigateToChatPage(navController, chatId = nextConversation)
+                    }
+                }
+            },
+        )
+    }
+
     if (showMoveToAssistantSheet) {
         ModalBottomSheet(
             onDismissRequest = {

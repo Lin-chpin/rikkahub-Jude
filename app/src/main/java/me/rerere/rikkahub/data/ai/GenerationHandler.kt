@@ -231,6 +231,7 @@ class GenerationHandler(
         onPendingQuote: (List<UIMessage>?) -> Unit = {},
         voiceCallSummaryPrompt: String? = null,
         onAfterToolsStep: (suspend (Int, List<UIMessage>, List<UIMessagePart.Tool>) -> MidTurnCompressionRefresh?)? = null,
+        onBeforeToolsStep: ((List<UIMessage>) -> Unit)? = null,
     ): Flow<GenerationChunk> = maintenance.track(flow<GenerationChunk> {
         val provider = providerOverride ?: model.findProvider(settings.providers)
             ?: error("Provider not found")
@@ -558,6 +559,7 @@ class GenerationHandler(
             }
 
             // Handle tools (execute approved tools, handle denied tools)
+            onBeforeToolsStep?.invoke(messages)
             val executedTools = arrayListOf<UIMessagePart.Tool>()
             toolsToProcess.forEach { tool ->
                 if (diagnostics != null && tool.toolName == CHAT_VOICE_REPLY_TOOL_NAME) {

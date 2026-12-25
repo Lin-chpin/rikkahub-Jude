@@ -5,17 +5,26 @@ import kotlinx.coroutines.flow.map
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
 import me.rerere.rikkahub.data.model.AssistantMemory
+import me.rerere.rikkahub.data.model.CompressionMemoryUndoChange
 import me.rerere.rikkahub.data.model.MemoryScope
 
 class MemoryRepository(private val memoryDAO: MemoryDAO) {
     internal suspend fun commitCompressionMemory(
         scope: MemoryScope, expected: List<AssistantMemory>, id: Int?, content: String,
-    ): Boolean = memoryDAO.commitCompressionMemory(
+    ): Int? = memoryDAO.commitCompressionMemory(
         scope.ownerId,
         expected.mapTo(mutableSetOf()) { MemoryEntity(it.id, scope.ownerId, it.content) },
         MemoryEntity(id ?: 0, scope.ownerId, content),
     )
 
+    internal suspend fun rollbackCompressionMemory(change: CompressionMemoryUndoChange.LongTerm) {
+        val before = change.beforeContent
+        if (before == null) {
+            memoryDAO.undoCompressionInsert(change.memoryId, change.scopeOwnerId, change.afterContent)
+        } else {
+            memoryDAO.undoCompressionUpdate(change.memoryId, change.scopeOwnerId, change.afterContent, before)
+        }
+    }
 
     fun observeMemories(scope: MemoryScope): Flow<List<AssistantMemory>> =
         memoryDAO.getMemoriesOfAssistantFlow(scope.ownerId)

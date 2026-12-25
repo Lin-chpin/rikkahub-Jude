@@ -51,6 +51,9 @@ interface ConversationDAO {
     @Query("SELECT EXISTS(SELECT 1 FROM conversationentity WHERE id = :id)")
     suspend fun existsById(id: String): Boolean
 
+    @Query("SELECT id FROM conversationentity WHERE instr(lorebook_ids, :quotedBookId) > 0")
+    suspend fun getConversationIdsUsingLorebook(quotedBookId: String): List<String>
+
     @Insert
     suspend fun insert(conversation: ConversationEntity)
 

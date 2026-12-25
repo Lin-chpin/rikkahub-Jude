@@ -50,13 +50,13 @@ internal fun UIMessage.bindStickers(
             if (position < oldCount || existing.any { it.ordinal == position }) continue
             val label = match.value
             val query = match.groupValues[1].trim()
-            val ties = if (semantic.isEmpty()) localStickerMatches(query, library)
+            val candidates = if (semantic.isEmpty()) localStickerMatches(query, library)
                 else library.filter { it.enabled && it.id in semantic[query].orEmpty() }
-            if (ties.isEmpty()) {
+            if (candidates.isEmpty()) {
                 if (query.isNotBlank()) unmatched?.add(query)
                 continue
             }
-            val fresh = ties.filterNot { it.id in used }.ifEmpty { ties }
+            val fresh = candidates.filterNot { it.id in used }.ifEmpty { candidates }
             val oldest = fresh.minOf { it.lastUsedAt }
             val chosen = fresh.filter { it.lastUsedAt == oldest }.random()
             used += chosen.id
@@ -112,6 +112,6 @@ internal suspend fun ConversationSession.bindNewStickers(
     } catch (e: CancellationException) {
         throw e
     } catch (_: java.io.IOException) {
-        // 使用时间只影响下次同分选择，不能因偏好写入失败而丢弃已经生成的回复。
+        // 使用时间只影响下次候选图片的轮换，不能因偏好写入失败而丢弃已经生成的回复。
     }
 }

@@ -4,6 +4,8 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.rikkahub.service.stickerMarker
 import kotlin.uuid.Uuid
 
 private fun UIMessage.visibleQuoteBody(render: (String) -> String = { it }): String? {
@@ -13,6 +15,28 @@ private fun UIMessage.visibleQuoteBody(render: (String) -> String = { it }): Str
         .filter { it.isNotBlank() }
         .joinToString("\n")
         .takeIf { it.isNotBlank() }
+}
+
+private fun UIMessage.visibleUserQuoteBody(render: (String) -> String): String? {
+    val stickers = annotations.filterIsInstance<UIMessageAnnotation.Sticker>().associateBy { it.ordinal }
+    if (stickers.isEmpty()) return visibleQuoteBody(render)
+    if (role != MessageRole.USER && role != MessageRole.ASSISTANT) return null
+
+    // Only the marker with the same ordinal and label is actually displayed as a sticker.
+    var ordinal = 0
+    return parts.filterIsInstance<UIMessagePart.Text>().map { part ->
+        var cursor = 0
+        val body = StringBuilder()
+        for (marker in stickerMarker.findAll(part.text)) {
+            val sticker = stickers[ordinal++] ?: continue
+            if (sticker.label != marker.value) continue
+            if (cursor < marker.range.first) body.append(render(part.text.substring(cursor, marker.range.first)))
+            body.append("表情 · ").append(marker.groupValues[1].trim())
+            cursor = marker.range.last + 1
+        }
+        if (cursor < part.text.length) body.append(render(part.text.substring(cursor)))
+        body.toString()
+    }.filter { it.isNotBlank() }.joinToString("\n").takeIf { it.isNotBlank() }
 }
 
 private fun Conversation.snapshot(node: MessageNode, body: String, excerpt: String? = null) =
@@ -34,7 +58,7 @@ fun Conversation.buildUserQuote(
 ): MessageQuote? {
     val node = messageNodes.firstOrNull { it.id == nodeId } ?: return null
     if (node.currentMessage.id != messageId) return null
-    val body = node.currentMessage.visibleQuoteBody(render) ?: return null
+    val body = node.currentMessage.visibleUserQuoteBody(render) ?: return null
     return snapshot(node, (segmentText ?: body).takeIf { it.isNotBlank() } ?: return null)
 }
 

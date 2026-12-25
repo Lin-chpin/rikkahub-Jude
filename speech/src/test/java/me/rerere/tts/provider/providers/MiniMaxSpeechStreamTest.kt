@@ -156,4 +156,57 @@ class MiniMaxSpeechStreamTest {
             client.dispatcher.executorService.shutdown()
         }
     }
+
+    @Test
+    fun singleResponseDecodesCompleteJsonAndRejectsIncompleteOrEmptyAudio() {
+        val stream = MiniMaxSpeechStream()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("ok").body(end("0a0b").toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        try {
+            val chunk = stream.decodeSingleResponse(client, Request.Builder().url("https://example.invalid/t2a_v2").build())
+            assertArrayEquals(byteArrayOf(10, 11), chunk.audioBytes)
+            assertEquals(2, chunk.status)
+            assertEquals("json", stream.format)
+            assertEquals(200, stream.httpStatus)
+            assertEquals(1, stream.chunks)
+            assertEquals(2L, stream.bytes)
+        } finally {
+            client.dispatcher.executorService.shutdown()
+        }
+
+        val badClient = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("ok").body(first.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        try {
+            val badStream = MiniMaxSpeechStream()
+            assertThrows(TTSResponseParsingException::class.java) {
+                badStream.decodeSingleResponse(badClient, Request.Builder().url("https://example.invalid/t2a_v2").build())
+            }
+            assertEquals("invalid_status", badStream.outcome)
+        } finally {
+            badClient.dispatcher.executorService.shutdown()
+        }
+    }
+
+    @Test
+    fun requestBodyUsesStreamFalseForNonRealtimeAndOmitsStreamOptions() {
+        val provider = MiniMaxTTSProvider()
+        val setting = me.rerere.tts.provider.TTSProviderSetting.MiniMax(
+            id = kotlin.uuid.Uuid.random(),
+            name = "MiniMax",
+            apiKey = "test-key",
+            model = "speech-2.6-hd",
+            voiceId = "voice-1",
+        )
+        val req = me.rerere.tts.model.TTSRequest(text = "你好，这是文字转语音测试。")
+        val nonStream = provider.buildRequestBody(setting, req, stream = false)
+        assertEquals("false", nonStream["stream"].toString())
+        assertFalse(nonStream.containsKey("stream_options"))
+        val streaming = provider.buildRequestBody(setting, req, stream = true)
+        assertEquals("true", streaming["stream"].toString())
+        assertTrue(streaming.containsKey("stream_options"))
+    }
 }

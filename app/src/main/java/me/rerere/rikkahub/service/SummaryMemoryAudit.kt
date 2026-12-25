@@ -173,3 +173,55 @@ internal fun detectSummaryStateOverlaps(
     }
     return hits.toList()
 }
+
+private fun normalizeDuplicateText(text: String): String =
+    text.lowercase().filter { it.isLetterOrDigit() }
+
+private fun isHighConfidenceDuplicate(
+    entryNormalized: String,
+    entryTriples: Set<String>,
+    targetNormalized: String,
+    targetTriples: Set<String>,
+): Boolean {
+    if (entryNormalized.length < 12 || targetNormalized.isEmpty()) return false
+    if (entryNormalized in targetNormalized) return true
+    if (entryTriples.size < 8 || targetTriples.isEmpty()) return false
+    val shared = entryTriples.count { it in targetTriples }
+    return shared * 100L >= entryTriples.size * 70L
+}
+
+// Removes only near-exact duplicates of memories or resident prompt blocks so partial overlaps with new progress stay intact.
+internal fun pruneHighConfidenceMemoryDuplicates(
+    state: CompressedSummaryState,
+    memoryTargets: List<MemoryDedupeTarget>,
+    residentTargets: List<ResidentPromptTarget>,
+): Pair<CompressedSummaryState, Int> {
+    if ((memoryTargets.isEmpty() && residentTargets.isEmpty()) ||
+        (state.stableFacts.isEmpty() && state.recentEvents.isEmpty())
+    ) return state to 0
+    val targets = buildList {
+        memoryTargets.forEach { target ->
+            val norm = normalizeDuplicateText(target.body)
+            if (norm.isNotEmpty()) add(norm to norm.windowedToSet(3))
+        }
+        residentTargets.forEach { target ->
+            val norm = normalizeDuplicateText(target.body)
+            if (norm.isNotEmpty()) add(norm to norm.windowedToSet(3))
+        }
+    }
+    if (targets.isEmpty()) return state to 0
+    fun matchesAny(entry: SummaryEntry): Boolean {
+        val norm = normalizeDuplicateText(entry.content)
+        if (norm.length < 12) return false
+        val triples = norm.windowedToSet(3)
+        return targets.any { (targetNorm, targetTriples) ->
+            isHighConfidenceDuplicate(norm, triples, targetNorm, targetTriples)
+        }
+    }
+    val keptStable = state.stableFacts.filterNot(::matchesAny)
+    val keptRecent = state.recentEvents.filterNot(::matchesAny)
+    val removed = (state.stableFacts.size - keptStable.size) + (state.recentEvents.size - keptRecent.size)
+    if (removed == 0) return state to 0
+    if (keptStable.isEmpty() && keptRecent.isEmpty() && state.openTodos.isEmpty()) return state to 0
+    return state.copy(stableFacts = keptStable, recentEvents = keptRecent) to removed
+}

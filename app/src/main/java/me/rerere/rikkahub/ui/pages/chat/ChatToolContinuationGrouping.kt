@@ -14,6 +14,7 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.voice.chatVoiceReply
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.withEditedChatVoiceReplySegments
+import kotlin.uuid.Uuid
 
 internal data class ChatMessageDisplayItem(
     val node: MessageNode,
@@ -21,6 +22,9 @@ internal data class ChatMessageDisplayItem(
     val showActions: Boolean,
     val showGenerationSpeed: Boolean,
 )
+
+internal fun List<ChatMessageDisplayItem>.indexOfChatNode(nodeId: Uuid): Int =
+    indexOfFirst { item -> item.sourceNodes.any { it.id == nodeId } }
 
 // A grouped row borrows its first node ID and last message ID. Only real pairs can be located.
 internal fun ChatMessageDisplayItem.buildQuote(

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recycle_bin_title">資源回收筒</string>
+    <string name="recycle_bin_move_title">移至資源回收筒</string>
+    <string name="recycle_bin_move_description">同時移除 %1$d 筆相關收藏，之後可一併還原。</string>
+    <string name="recycle_bin_count_loading">正在統計相關收藏…</string>
+    <string name="recycle_bin_operation_failed">未能完成操作，請重試。</string>
+    <string name="recycle_bin_restore_failed">未能還原或永久刪除。個別刪除的收藏需要先還原原始對話。</string>
+    <string name="recycle_bin_empty">資源回收筒是空的。</string>
+    <string name="recycle_bin_kind_conversation">對話</string>
+    <string name="recycle_bin_restore">還原</string>
+    <string name="recycle_bin_delete_permanently">永久刪除</string>
+    <string name="recycle_bin_permanent_description">永久刪除後無法還原。</string>
+</resources>

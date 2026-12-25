@@ -23,6 +23,8 @@ class ChatInputState {
         private set
     var quotedMessage by mutableStateOf<MessageQuote?>(null)
     var editingMessage by mutableStateOf<Uuid?>(null)
+        private set
+    private var editingRole by mutableStateOf<MessageRole?>(null)
     private var editingParts: List<UIMessagePart>? = null
     private var editingAttachmentUrls: Set<String> = emptySet()
 
@@ -53,14 +55,19 @@ class ChatInputState {
         textContent.setTextAndPlaceCursorAtEnd("")
         messageContent = emptyList()
         editingMessage = null
+        editingRole = null
         editingParts = null
         editingAttachmentUrls = emptySet()
     }
 
     fun isEditing() = editingMessage != null
 
+    internal fun allowsStickerSelection() = !isEditing() || editingRole == MessageRole.USER
+
     fun exitEditingMode() {
+        if (isEditing()) pendingStickers = emptyList()
         editingMessage = null
+        editingRole = null
         editingParts = null
         editingAttachmentUrls = emptySet()
     }
@@ -75,6 +82,7 @@ class ChatInputState {
 
     fun edit(message: UIMessage) {
         editingMessage = message.id
+        editingRole = message.role
         val bindings = message.annotations.filterIsInstance<UIMessageAnnotation.Sticker>().sortedBy { it.ordinal }
         // 手动添加的表情各占末尾一个文本块，不能把用户手写的同名标签也移到附件栏。
         if (message.role == MessageRole.USER && bindings.isNotEmpty() &&

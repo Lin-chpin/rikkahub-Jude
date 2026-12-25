@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recycle_bin_title">Recycle bin</string>
+    <string name="recycle_bin_move_title">Move to recycle bin</string>
+    <string name="recycle_bin_move_description">This will also move %1$d related favorites. You can restore them together.</string>
+    <string name="recycle_bin_count_loading">Counting related favorites…</string>
+    <string name="recycle_bin_operation_failed">Could not complete this action.</string>
+    <string name="recycle_bin_restore_failed">Could not restore or delete this item. A favorite can only be restored while its source conversation exists.</string>
+    <string name="recycle_bin_empty">The recycle bin is empty.</string>
+    <string name="recycle_bin_kind_conversation">Conversation</string>
+    <string name="recycle_bin_restore">Restore</string>
+    <string name="recycle_bin_delete_permanently">Delete permanently</string>
+    <string name="recycle_bin_permanent_description">This item cannot be restored after permanent deletion.</string>
+</resources>

@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.buildUserQuote
 import me.rerere.rikkahub.data.model.resolveAiQuote
+import me.rerere.ai.ui.UIMessageAnnotation
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -83,6 +84,39 @@ class MessageQuoteTransformerTest {
         assertNull(resolveAiQuote("one", listOf(unique), distinctChat).sourceNodeId)
         assertEquals(compressed.id, resolveAiQuote("one", listOf(unique),
             distinctChat.copy(compressedMessageNodeIds = emptySet())).sourceNodeId)
+    }
+
+    @Test
+    fun userCanQuoteBoundStickersWithoutLeakingImageUrls() {
+        val label = "[表情:托腮时冒出爱心]"
+        val url = "https://stickers.test/image.png"
+        for (role in listOf(MessageRole.USER, MessageRole.ASSISTANT)) {
+            val sticker = UIMessageAnnotation.Sticker("sticker", url, label, "test", ordinal = 0)
+            val source = UIMessage(role = role, parts = listOf(UIMessagePart.Text(label)), annotations = listOf(sticker))
+            val node = MessageNode.of(source)
+            val chat = conversation.copy(messageNodes = listOf(node))
+            val quote = requireNotNull(chat.buildUserQuote(node.id, source.id))
+            assertEquals("表情 · 托腮时冒出爱心", quote.bodySnapshot)
+            assertEquals(node.id, quote.sourceNodeId)
+            assertEquals(source.id, quote.sourceMessageId)
+            val projected = projectMessageQuotes(listOf(UIMessage.user("回一下").copy(quote = quote)), false).single()
+            assertFalse(projected.parts.any { it is UIMessagePart.Image })
+            assertFalse(projected.parts.filterIsInstance<UIMessagePart.Text>().any { url in it.text })
+        }
+    }
+
+    @Test
+    fun mixedQuotePreservesTextAndDoesNotTreatTypedMarkerAsBound() {
+        val label = "[表情:开心]"
+        val source = UIMessage.user("问候 $label").copy(
+            parts = listOf(UIMessagePart.Text("问候 $label"), UIMessagePart.Text(label)),
+            annotations = listOf(UIMessageAnnotation.Sticker("sticker", "https://stickers.test/a", label, "test", ordinal = 1)),
+        )
+        val node = MessageNode.of(source)
+        val chat = conversation.copy(messageNodes = listOf(node))
+        assertEquals("你好 $label\n表情 · 开心", chat.buildUserQuote(node.id, source.id) {
+            it.replace("问候", "你好")
+        }?.bodySnapshot)
     }
 
     @Test

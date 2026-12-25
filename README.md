@@ -45,6 +45,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build-universal-debug-apk.ps1
 
 构建前需要在 `app` 目录放置 `google-services.json`。产物位于 `app/build/outputs/apk/public/debug/`。
 
+## 反馈与贡献
+
+本仓库**不接受新功能建议**，**PR 不再处理**。如果遇到报错或有优化建议，请前往 [GitHub Issues](https://github.com/Lin-chpin/rikkahub-Jude/issues) 提交（报错建议附带「设置 → 请求日志」导出的 ZIP 脱敏诊断包）。
+
 ## 仓库归属
 
 - 上游项目：[rikkahub/rikkahub](https://github.com/rikkahub/rikkahub)

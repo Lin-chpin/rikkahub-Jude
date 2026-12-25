@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recycle_bin_title">回收站</string>
+    <string name="recycle_bin_move_title">移到回收站</string>
+    <string name="recycle_bin_move_description">同时移除 %1$d 条关联收藏，之后可以一起恢复。</string>
+    <string name="recycle_bin_count_loading">正在统计关联收藏…</string>
+    <string name="recycle_bin_operation_failed">操作未完成，请重试。</string>
+    <string name="recycle_bin_restore_failed">未能恢复或永久删除。单独删除的收藏需要先恢复原会话。</string>
+    <string name="recycle_bin_empty">回收站为空。</string>
+    <string name="recycle_bin_kind_conversation">会话</string>
+    <string name="recycle_bin_restore">恢复</string>
+    <string name="recycle_bin_delete_permanently">永久删除</string>
+    <string name="recycle_bin_permanent_description">永久删除后无法恢复。</string>
+</resources>
