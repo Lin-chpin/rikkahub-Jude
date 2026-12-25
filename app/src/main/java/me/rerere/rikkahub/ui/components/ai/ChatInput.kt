@@ -39,7 +39,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,9 +92,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
+import me.rerere.ai.provider.supportsAudioInput
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
+import me.rerere.hugeicons.stroke.Voice
+import me.rerere.hugeicons.stroke.Keyboard
 import me.rerere.common.android.appTempFolder
 import androidx.compose.ui.res.painterResource
 import me.rerere.hugeicons.HugeIcons
@@ -248,6 +256,9 @@ fun ChatInput(
     var showInjectionSheet by remember { mutableStateOf(false) }
     var showImageSourcePicker by remember { mutableStateOf(false) }
     var showLocalAlbumPicker by remember { mutableStateOf(false) }
+    var voiceInputMode by remember(conversation.id) { mutableStateOf(false) }
+    var showAudioSelfCheckDialog by remember(conversation.id) { mutableStateOf(false) }
+    val settingsStore: SettingsStore = koinInject()
     fun dismissExpand() {
         expand = ExpandState.Collapsed
         showInjectionSheet = false
@@ -504,11 +515,61 @@ fun ChatInput(
                             MediaFileInputRow(state = state)
                         }
 
-                        TextInputRow(
-                            state = state,
-                            importScope = importScope,
-                            onSendMessage = { sendMessage() },
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (!state.isEditing()) {
+                                Surface(
+                                    onClick = {
+                                        if (voiceInputMode) {
+                                            voiceInputMode = false
+                                        } else if (compressionChatModel?.supportsAudioInput() == true) {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            voiceInputMode = true
+                                        } else {
+                                            showAudioSelfCheckDialog = true
+                                        }
+                                    },
+                                    modifier = Modifier.size(36.dp),
+                                    shape = CircleShape,
+                                    color = if (voiceInputMode) MaterialTheme.colorScheme.secondaryContainer
+                                    else Color.Transparent,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (voiceInputMode) HugeIcons.Keyboard else HugeIcons.Voice,
+                                            contentDescription = if (voiceInputMode) "切换文字输入" else "切换语音输入",
+                                            modifier = Modifier.size(19.dp),
+                                            tint = if (voiceInputMode) MaterialTheme.colorScheme.onSecondaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (voiceInputMode) {
+                                    VoiceHoldToTalkBar(
+                                        enabled = !loading && state.pendingFileImports == 0,
+                                        onRecorded = { file ->
+                                            state.addAudios(listOf(file.toUri()))
+                                            dismissExpand()
+                                            onSendClick()
+                                        },
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                    )
+                                } else {
+                                    TextInputRow(
+                                        state = state,
+                                        importScope = importScope,
+                                        onSendMessage = { sendMessage() },
+                                    )
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier
@@ -777,6 +838,59 @@ fun ChatInput(
                 handleSelectedImages(uris)
             },
             onDismiss = { showLocalAlbumPicker = false },
+        )
+    }
+    if (showAudioSelfCheckDialog) {
+        val currentModel = compressionChatModel
+        val modelName = currentModel?.displayName?.ifBlank { currentModel.modelId }
+            ?: currentModel?.modelId ?: "未选择模型"
+        AlertDialog(
+            onDismissRequest = { showAudioSelfCheckDialog = false },
+            title = { Text("当前模型未开启音频输入") },
+            text = {
+                Text(
+                    "当前窗口使用的是「$modelName」，尚未开启“音频”输入。请先自行确认该模型及当前接口确实支持听音频，再选择开启；如果是纯文字模型，请先切换到全模态模型。"
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showAudioSelfCheckDialog = false }) {
+                    Text("取消")
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = currentModel != null,
+                    onClick = {
+                        val targetId = currentModel?.id
+                        showAudioSelfCheckDialog = false
+                        if (targetId != null) {
+                            importScope.launch {
+                                settingsStore.update { latest ->
+                                    latest.copy(
+                                        providers = latest.providers.map { provider ->
+                                            val updatedModels = provider.models.map { m ->
+                                                if (m.id == targetId) {
+                                                    m.copy(
+                                                        inputModalities = (m.inputModalities + Modality.AUDIO).distinct(),
+                                                        audioFromApi = true,
+                                                    )
+                                                } else m
+                                            }
+                                            if (updatedModels == provider.models) provider
+                                            else provider.copyProvider(models = updatedModels)
+                                        }
+                                    )
+                                }
+                            }
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            voiceInputMode = true
+                        }
+                    },
+                ) {
+                    Text("确认支持并开启")
+                }
+            },
         )
     }
 }

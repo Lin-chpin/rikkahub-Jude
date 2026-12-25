@@ -1,5 +1,14 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import androidx.core.net.toUri
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.supportsAudioInput
+import me.rerere.asr.LocalVadAudioRecorder
+import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.data.voice.AudioTranscriptCache
+import me.rerere.tts.model.PlaybackStatus
+import java.io.File
 import android.content.Context
 import android.util.Log
 import android.view.HapticFeedbackConstants
@@ -254,6 +263,28 @@ fun VoiceCallOverlay(
     val recognizingVisual = visualRoundState.isRecognizing
     var cameraPreviewExpanded by remember(conversation.id) { mutableStateOf(false) }
     val callModel = settings.findModelById(callAssistant.chatModelId ?: settings.chatModelId)
+    val callProvider = callModel?.findProvider(settings.providers)
+    val callProviderSupportsAudio = callProvider is ProviderSetting.Google ||
+        (callProvider is ProviderSetting.OpenAI && !callProvider.useResponseApi)
+    val canUseDirectAudioCall = !isHistory && callModel?.supportsAudioInput() == true && callProviderSupportsAudio
+    var directAudioMode by remember(conversation.id, canUseDirectAudioCall) {
+        mutableStateOf(canUseDirectAudioCall && settings.getSelectedASRProvider() == null)
+    }
+    var directAudioMuted by remember(conversation.id) { mutableStateOf(false) }
+    var directAudioSpeaking by remember(conversation.id) { mutableStateOf(false) }
+    var directAudioError by remember(conversation.id) { mutableStateOf<String?>(null) }
+    val localVadRecorder = remember(conversation.id) {
+        LocalVadAudioRecorder(
+            context = context.applicationContext,
+            outputDir = context.filesDir.resolve(FileFolders.UPLOAD),
+        )
+    }
+    DisposableEffect(localVadRecorder) {
+        onDispose { localVadRecorder.dispose() }
+    }
+    val audioTranscriptStates by AudioTranscriptCache.states.collectAsState()
+    // Observe transcript updates so user voice call bubbles refresh as soon as background ASR completes.
+    @Suppress("UNUSED_EXPRESSION") audioTranscriptStates
     val callModelSupportsImages = callModel?.supportsVoiceCallImages() == true
     val usesOcrFallback = remember(settings, callAssistant, callModelSupportsImages) {
         !callModelSupportsImages && settings.canUseVoiceCallVisuals(callAssistant)
@@ -651,6 +682,33 @@ fun VoiceCallOverlay(
         return true
     }
 
+    fun sendCapturedAudio(file: File): Boolean {
+        if (voiceCallResultReported || !file.exists() || file.length() == 0L) return false
+        if (speechPlayback.isReplyActive(loadingJob, playbackState.status, currentAssistantId, currentAssistantText.length)) {
+            tts.stop()
+        }
+        voiceRequestStartMessageCount = conversation.currentMessages.size
+        speechPlayback.beginReply(vm.voiceCallSpeech.value.generationJob)
+        val includeConnectedEvent = !hasSubmittedUserMessage
+        vm.handleMessageSend(
+            content = listOf(UIMessagePart.Audio(file.toUri().toString())),
+            requestMode = ChatRequestMode.VoiceCall,
+            includeVoiceCallConnectedEvent = includeConnectedEvent,
+        )
+        hasSubmittedUserMessage = true
+        onMessageSubmitted()
+        return true
+    }
+
+    val sendCapturedAudioRef by rememberUpdatedState(::sendCapturedAudio)
+    val interruptForDirectAudio by rememberUpdatedState {
+        if (!voiceCallResultReported && fullDuplex &&
+            speechPlayback.isReplyActive(loadingJob, playbackState.status, currentAssistantId, currentAssistantText.length)
+        ) {
+            interruptCurrentReplyForInput()
+        }
+    }
+
     fun finishKeyboardInput() {
         if (!keyboardCaptureActive) return
         val session = keyboardInputSession
@@ -816,7 +874,7 @@ fun VoiceCallOverlay(
     }
 
     val duplexInput = rememberVoiceCallDuplexInput(
-        enabled = !isHistory && !voiceCallResultReported,
+        enabled = !isHistory && !voiceCallResultReported && !directAudioMode,
         permissionGranted = asrPermission.allRequiredPermissionsGranted,
         providerId = settings.getSelectedASRProvider()?.id,
         onSpeechStarted = {
@@ -880,7 +938,7 @@ fun VoiceCallOverlay(
         }
     }
 
-    val autoListenConfigured = !isHistory && duplexInput.asrState.isAvailable
+    val autoListenConfigured = !isHistory && !directAudioMode && duplexInput.asrState.isAvailable
     val autoListenEnabled = autoListenConfigured && asrPermission.allRequiredPermissionsGranted
     val duplexListening = autoListenEnabled && !duplexInput.muted &&
         duplexInput.asrState.status == me.rerere.asr.ASRStatus.Listening && duplexInput.error == null
@@ -1114,11 +1172,56 @@ fun VoiceCallOverlay(
         delay(1_500)
         visualRound.clear(sessionId)
     }
+    LaunchedEffect(
+        directAudioMode,
+        isHistory,
+        voiceCallResultReported,
+        asrPermission.allRequiredPermissionsGranted,
+        fullDuplex,
+    ) {
+        if (!directAudioMode || isHistory || voiceCallResultReported || !asrPermission.allRequiredPermissionsGranted) {
+            localVadRecorder.stop()
+            directAudioSpeaking = false
+            return@LaunchedEffect
+        }
+        directAudioError = null
+        localVadRecorder.start(
+            allowBargeIn = fullDuplex,
+            onSpeechStarted = {
+                directAudioSpeaking = true
+                interruptForDirectAudio()
+            },
+            onAmplitude = {},
+            onUtterance = { file, _ ->
+                directAudioSpeaking = false
+                callScope.launch { sendCapturedAudioRef(file) }
+            },
+            onError = { message ->
+                directAudioSpeaking = false
+                directAudioError = message
+            },
+        )
+    }
+    LaunchedEffect(aiReplyActive, playbackState.status) {
+        localVadRecorder.setTtsPlaying(aiReplyActive || playbackState.status == PlaybackStatus.Playing)
+    }
+    LaunchedEffect(directAudioMuted) {
+        localVadRecorder.setMuted(directAudioMuted)
+        if (directAudioMuted) directAudioSpeaking = false
+    }
+    LaunchedEffect(directAudioError) {
+        directAudioError?.let { toaster.show(it, type = ToastType.Warning) }
+    }
     val callActivityStatus = when {
         voiceCallResultReported -> "通话已结束，正在保存记录…"
         !ttsProviderReady -> "正在连接语音模型..."
         !ttsAvailable -> "电话里的 AI 声音使用「文本转语音」里选中的语音模型。"
         !asrPermission.allRequiredPermissionsGranted -> "电话输入需要麦克风权限。"
+        directAudioMode && directAudioMuted -> "直听已静音，点击恢复聆听。"
+        directAudioMode && directAudioSpeaking -> "正在说话，停顿后自动发送或点“说完发送”。"
+        directAudioMode && aiReplyDisplayActive -> "AI 正在回复中"
+        directAudioMode && directAudioError != null -> directAudioError.orEmpty()
+        directAudioMode -> "全模态直听中，直接开口说话即可（免 ASR）。"
         duplexInput.muted -> "聆听已静音，点击按钮恢复聆听。"
         autoListenEnabled && duplexInput.asrState.status == me.rerere.asr.ASRStatus.Connecting -> "正在连接 ASR..."
         duplexListening -> "正在持续聆听，识别完成后自动发送；说话时可打断 AI。"
@@ -1467,7 +1570,39 @@ fun VoiceCallOverlay(
                         // TextButton(onClick = { showVoiceCallFlowDialog = true }) {
                         //     Text("排查流程")
                         // }
-                        if (autoListenEnabled && asrPermission.allRequiredPermissionsGranted) {
+                        if (canUseDirectAudioCall) {
+                            VoiceCallActionBubble(
+                                enabled = !voiceCallResultReported,
+                                onClick = {
+                                    directAudioMode = !directAudioMode
+                                    directAudioMuted = false
+                                    directAudioSpeaking = false
+                                    directAudioError = null
+                                },
+                            ) {
+                                Text(if (directAudioMode) "切回 ASR" else "全模态直听")
+                            }
+                        }
+                        if (directAudioMode && asrPermission.allRequiredPermissionsGranted) {
+                            VoiceCallActionBubble(
+                                enabled = !voiceCallResultReported,
+                                onClick = {
+                                    if (directAudioSpeaking) {
+                                        localVadRecorder.commitCurrentUtterance()
+                                    } else {
+                                        directAudioMuted = !directAudioMuted
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    when {
+                                        directAudioSpeaking -> "说完发送"
+                                        directAudioMuted -> "恢复直听"
+                                        else -> "静音"
+                                    }
+                                )
+                            }
+                        } else if (autoListenEnabled && asrPermission.allRequiredPermissionsGranted) {
                             AsrButton(
                                 state = duplexInput.asrState,
                                 muted = duplexInput.muted,

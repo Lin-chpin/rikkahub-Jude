@@ -348,14 +348,14 @@ class DashScopeASRController(
     }
 }
 
-private fun ASRProviderSetting.DashScope.websocketEndpoint(): String {
+internal fun ASRProviderSetting.DashScope.websocketEndpoint(): String {
     val endpoint = websocketUrl.trim().trimEnd('/')
     val separator = if (endpoint.contains("?")) "&" else "?"
     return if (endpoint.contains("model=")) endpoint
     else "${endpoint}${separator}model=${model}"
 }
 
-private fun ASRProviderSetting.DashScope.sessionUpdateEvent(): JSONObject {
+internal fun ASRProviderSetting.DashScope.sessionUpdateEvent(): JSONObject {
     val transcription = JSONObject()
     if (language.isNotBlank()) transcription.put("language", language)
 

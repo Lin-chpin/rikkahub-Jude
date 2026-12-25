@@ -150,4 +150,26 @@ class StickerMatchingTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test fun semanticRankingIncludesEmotionTagsAndPreservesUntaggedText() = runBlocking {
+        val tagged = sticker("一只小狗举起爪子").copy(emotionTags = listOf("开心", "庆祝"))
+        val plain = sticker("静静趴着")
+        val seenInputs = mutableListOf<String>()
+        val matches = rankStickerDescriptions(
+            queries = setOf("撒花"),
+            library = listOf(tagged, plain),
+            route = "emotion-tag-route-${tagged.id}",
+        ) { inputs ->
+            seenInputs += inputs
+            inputs.map { text ->
+                when {
+                    text == "撒花" -> listOf(1f, 0f)
+                    "情绪：开心、庆祝" in text -> listOf(0.9f, 0.4358899f)
+                    else -> listOf(0f, 1f)
+                }
+            }
+        }
+        assertEquals(listOf("撒花", "一只小狗举起爪子（情绪：开心、庆祝）", "静静趴着"), seenInputs)
+        assertEquals(setOf(tagged.id), matches["撒花"])
+    }
 }

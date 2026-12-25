@@ -112,7 +112,7 @@ internal fun collectInjections(
     val injections = mutableListOf<PromptInjection>()
     if (stickerProtocol) injections.add(PromptInjection.ModeInjection(
         position = InjectionPosition.AT_DEPTH, injectDepth = 2,
-        content = "情绪合适时可在回复中输出 [表情:情绪词]，如 [表情:得意]、[表情:撒娇]，只写简短情绪或动作，不描述人物和画面，不需要则不输出。",
+        content = "情绪合适时可在回复中输出 [表情:情绪词]，如 [表情:得意]、[表情:撒娇]、[表情:开心]、[表情:委屈]，只写2到4字常见情绪词，不要写具体动作或画面（如撒花、举手发誓、比耶等），不需要则不输出。",
     ))
     val seen = mutableSetOf<Uuid>()
     val effectiveModeInjectionIds = if (assistant.allowConversationPromptInjection) {

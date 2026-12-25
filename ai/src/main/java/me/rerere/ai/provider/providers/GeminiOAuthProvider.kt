@@ -115,6 +115,7 @@ internal class GeminiOAuthProvider(
                     add(ModelAbility.TOOL)
                     if (supportsThinking == true) add(ModelAbility.REASONING)
                 }
+                val isGeminiChat = modelId.contains("gemini", ignoreCase = true)
                 Model(
                     modelId = modelId,
                     displayName = model["displayName"]?.jsonPrimitive?.contentOrNull
@@ -124,10 +125,10 @@ internal class GeminiOAuthProvider(
                     contextLengthFromApi = limit != null,
                     visionFromApi = supportsImages,
                     reasoningFromApi = supportsThinking,
-                    inputModalities = if (supportsImages == true) {
-                        listOf(Modality.TEXT, Modality.IMAGE)
-                    } else {
-                        listOf(Modality.TEXT)
+                    inputModalities = buildList {
+                        add(Modality.TEXT)
+                        if (supportsImages == true) add(Modality.IMAGE)
+                        if (isGeminiChat) add(Modality.AUDIO)
                     },
                     abilities = abilities,
                 )

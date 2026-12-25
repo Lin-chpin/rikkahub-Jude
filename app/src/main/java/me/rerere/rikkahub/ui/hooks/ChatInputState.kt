@@ -146,7 +146,8 @@ class ChatInputState {
             }
             return if (text.isBlank()) messageContent else listOf(UIMessagePart.Text(text)) + messageContent
         }
-        return listOf(UIMessagePart.Text(text)) + messageContent
+        return if (text.isBlank() && messageContent.isNotEmpty()) messageContent
+        else listOf(UIMessagePart.Text(text)) + messageContent
     }
 
     fun isEmpty(): Boolean {

@@ -50,7 +50,7 @@ class ModelRegistryTest {
     @Test
     fun `Gemini 4 supports vision tools and reasoning`() {
         assertEquals(
-            listOf(Modality.TEXT, Modality.IMAGE),
+            listOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO),
             ModelRegistry.MODEL_INPUT_MODALITIES.getData("gemini-4-neon"),
         )
         assertEquals(

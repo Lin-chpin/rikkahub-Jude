@@ -257,13 +257,31 @@ private fun estimateContextPartTokens(part: UIMessagePart): Int = when (part) {
         nameTokens + estimateCompressionTokens(part.content.toString())
     }
     is UIMessagePart.Document -> if (part.fileName.isEmpty()) 0 else estimateCompressionTokens(part.fileName)
+    is UIMessagePart.Audio -> estimateAudioPartTokens(part)
     // Historical reasoning chains, internal metadata/signatures, and binary media URIs are not sent as plain text.
     is UIMessagePart.Reasoning,
     is UIMessagePart.Image,
     is UIMessagePart.Video,
-    is UIMessagePart.Audio,
     UIMessagePart.Search,
     -> 0
+}
+
+private fun estimateAudioPartTokens(part: UIMessagePart.Audio): Int {
+    val cached = me.rerere.rikkahub.data.voice.AudioTranscriptCache.getTranscriptSync(null, part.url)
+    if (!cached.isNullOrBlank()) return estimateCompressionTokens(cached)
+    val file = runCatching {
+        if (part.url.startsWith("file://")) java.io.File(java.net.URI(part.url)) else null
+    }.getOrNull()?.takeIf { it.isFile && it.length() > 0L }
+    if (file != null) {
+        val approxSeconds = if (file.extension.lowercase() == "wav") {
+            (file.length() / 32_000.0).coerceAtLeast(1.0)
+        } else {
+            // ~28 kbps AAC ≈ 3.5 KB/s
+            (file.length() / 3_500.0).coerceAtLeast(1.0)
+        }
+        return (approxSeconds * 32.0).toInt().coerceAtLeast(64)
+    }
+    return 64
 }
 
 private fun Int?.orZero(): Int = this ?: 0

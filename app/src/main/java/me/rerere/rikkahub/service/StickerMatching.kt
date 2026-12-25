@@ -182,6 +182,13 @@ internal suspend fun semanticStickerMatches(
     }
 }
 
+internal fun Sticker.semanticEmbeddingText(): String {
+    val base = description.take(100)
+    val tags = emotionTags.map(String::trim).filter(String::isNotEmpty)
+    if (tags.isEmpty()) return base
+    return "$base（情绪：${tags.joinToString("、")}）".take(140)
+}
+
 internal suspend fun rankStickerDescriptions(
     queries: Set<String>,
     library: List<Sticker>,
@@ -194,7 +201,7 @@ internal suspend fun rankStickerDescriptions(
     val links = Regex("https?://", RegexOption.IGNORE_CASE)
     val labels = queries.filterNot(links::containsMatchIn).take(3)
     val descriptions = library.filter { it.enabled && !links.containsMatchIn(it.description) }
-        .groupBy { it.description.take(100) }
+        .groupBy { it.semanticEmbeddingText() }
     if (labels.isEmpty() || descriptions.isEmpty()) return emptyMap()
     val vectors = mutableMapOf<String, List<Float>>()
     val inputs = (labels + descriptions.keys).distinct().associateWith { (route + it).embeddingHash() }

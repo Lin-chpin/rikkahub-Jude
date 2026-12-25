@@ -51,6 +51,7 @@ internal class CompressionMemoryWriter(
         val history = renderConversationCompressionMessages(
             messages.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT },
             today, speakers, base.compressionTimeMode,
+            audioTranscriptResolver = { me.rerere.rikkahub.data.voice.AudioTranscriptCache.getTranscriptSync(null, it) },
         ).joinToString("\n\n")
         if (history.isBlank()) return
         planAndCommit(base, original, speakers, changes) { workflow, writable, old ->

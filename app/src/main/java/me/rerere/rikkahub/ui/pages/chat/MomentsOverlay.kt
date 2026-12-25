@@ -9,7 +9,9 @@ import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -120,7 +122,11 @@ fun MomentsOverlay(
     }
     val processing by vm.processing.collectAsStateWithLifecycle()
     var composerVisible by remember { mutableStateOf(false) }
+    var datePickerVisible by remember { mutableStateOf(false) }
     var selectedDayStartMillis by remember(assistantId) { mutableStateOf<Long?>(null) }
+    val momentDayStarts = remember(timeline) {
+        timeline.mapTo(hashSetOf()) { dayStartMillisFor(it.moment.createdAt) }
+    }
     val visibleTimeline = remember(timeline, selectedDayStartMillis) {
         selectedDayStartMillis?.let { start ->
             val end = start + DAY_MILLIS
@@ -185,11 +191,7 @@ fun MomentsOverlay(
                                 composerVisible = true
                             },
                             onCalendar = {
-                                showMomentDatePicker(context, selectedDayStartMillis) {
-                                    selectedDayStartMillis = it.takeUnless { dayStart ->
-                                        dayStart == currentDayStartMillis()
-                                    }
-                                }
+                                datePickerVisible = true
                             },
                             onCoverSelected = { uri ->
                                 scope.launch {
@@ -243,6 +245,18 @@ fun MomentsOverlay(
                 }
             }
         }
+    }
+
+    if (datePickerVisible) {
+        MomentsCalendarDialog(
+            selectedDayStartMillis = selectedDayStartMillis,
+            momentDayStarts = momentDayStarts,
+            onDismiss = { datePickerVisible = false },
+            onConfirm = { pickedMillis ->
+                datePickerVisible = false
+                selectedDayStartMillis = pickedMillis.takeUnless { it == currentDayStartMillis() }
+            },
+        )
     }
 
     if (composerVisible) {
@@ -987,32 +1001,220 @@ private fun relativeTime(timestamp: Long): String {
     }
 }
 
-private fun showMomentDatePicker(
-    context: Context,
+private fun dayStartMillisFor(timestamp: Long): Long = Calendar.getInstance().apply {
+    timeInMillis = timestamp
+    set(Calendar.HOUR_OF_DAY, 0)
+    set(Calendar.MINUTE, 0)
+    set(Calendar.SECOND, 0)
+    set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+@Composable
+private fun MomentsCalendarDialog(
     selectedDayStartMillis: Long?,
-    onDateSelected: (Long) -> Unit,
+    momentDayStarts: Set<Long>,
+    onDismiss: () -> Unit,
+    onConfirm: (Long) -> Unit,
 ) {
-    val initial = Calendar.getInstance().apply {
-        timeInMillis = selectedDayStartMillis ?: System.currentTimeMillis()
+    val todayMillis = remember { currentDayStartMillis() }
+    val initialSelected = remember(selectedDayStartMillis) { selectedDayStartMillis ?: todayMillis }
+    var pickedMillis by remember { mutableStateOf(initialSelected) }
+    val initialCal = remember(initialSelected) {
+        Calendar.getInstance().apply { timeInMillis = initialSelected }
     }
-    DatePickerDialog(
-        context,
-        { _, year, month, dayOfMonth ->
-            val selected = Calendar.getInstance().apply {
-                set(Calendar.YEAR, year)
-                set(Calendar.MONTH, month)
-                set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
+    var viewYear by remember { mutableStateOf(initialCal.get(Calendar.YEAR)) }
+    var viewMonth by remember { mutableStateOf(initialCal.get(Calendar.MONTH)) } // 0-based
+
+    val pickedCal = remember(pickedMillis) { Calendar.getInstance().apply { timeInMillis = pickedMillis } }
+    val weekdays = remember { listOf("周日", "周一", "周二", "周三", "周四", "周五", "周六") }
+    val bannerText = "${pickedCal.get(Calendar.MONTH) + 1}月${pickedCal.get(Calendar.DAY_OF_MONTH)}日${weekdays[pickedCal.get(Calendar.DAY_OF_WEEK) - 1]}"
+
+    val firstDayCal = remember(viewYear, viewMonth) {
+        Calendar.getInstance().apply {
+            set(Calendar.YEAR, viewYear)
+            set(Calendar.MONTH, viewMonth)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+    }
+    // Monday-first offset: Calendar.SUNDAY=1 -> 6, MONDAY=2 -> 0, ...
+    val startOffset = (firstDayCal.get(Calendar.DAY_OF_WEEK) + 5) % 7
+    val daysInMonth = firstDayCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val totalCells = startOffset + daysInMonth
+    val rows = (totalCells + 6) / 7
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                // Header banner
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                ) {
+                    Text(
+                        text = "${pickedCal.get(Calendar.YEAR)}年",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
+                    )
+                    Text(
+                        text = bannerText,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Month navigation
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TextButton(onClick = {
+                            if (viewMonth == 0) {
+                                viewMonth = 11
+                                viewYear--
+                            } else viewMonth--
+                        }) { Text("‹", style = MaterialTheme.typography.titleLarge) }
+                        Text(
+                            text = "${viewYear}年${viewMonth + 1}月",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        TextButton(onClick = {
+                            if (viewMonth == 11) {
+                                viewMonth = 0
+                                viewYear++
+                            } else viewMonth++
+                        }) { Text("›", style = MaterialTheme.typography.titleLarge) }
+                    }
+
+                    // Weekday headers
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        listOf("一", "二", "三", "四", "五", "六", "日").forEach { wd ->
+                            Text(
+                                text = wd,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                        }
+                    }
+
+                    // Day grid
+                    for (row in 0 until rows) {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            for (col in 0 until 7) {
+                                val cellIndex = row * 7 + col
+                                val day = cellIndex - startOffset + 1
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (day in 1..daysInMonth) {
+                                        val cellMillis = remember(viewYear, viewMonth, day) {
+                                            Calendar.getInstance().apply {
+                                                set(Calendar.YEAR, viewYear)
+                                                set(Calendar.MONTH, viewMonth)
+                                                set(Calendar.DAY_OF_MONTH, day)
+                                                set(Calendar.HOUR_OF_DAY, 0)
+                                                set(Calendar.MINUTE, 0)
+                                                set(Calendar.SECOND, 0)
+                                                set(Calendar.MILLISECOND, 0)
+                                            }.timeInMillis
+                                        }
+                                        val isToday = cellMillis == todayMillis
+                                        val isSelected = cellMillis == pickedMillis
+                                        val hasMoment = cellMillis in momentDayStarts
+                                        val textColor = when {
+                                            isSelected -> MaterialTheme.colorScheme.onPrimary
+                                            hasMoment -> MaterialTheme.colorScheme.onSurface
+                                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                                    else Color.Transparent
+                                                )
+                                                .then(
+                                                    if (isToday) Modifier.border(
+                                                        BorderStroke(2.dp, Color(0xFFEF4444)),
+                                                        CircleShape,
+                                                    ) else Modifier
+                                                )
+                                                .clickable { pickedMillis = cellMillis },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = day.toString(),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (hasMoment || isSelected) {
+                                                    androidx.compose.ui.text.font.FontWeight.SemiBold
+                                                } else {
+                                                    androidx.compose.ui.text.font.FontWeight.Normal
+                                                },
+                                                color = textColor,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Legend
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface))
+                            Text("有朋友圈", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)))
+                            Text("无朋友圈", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(10.dp).border(BorderStroke(1.5.dp, Color(0xFFEF4444)), CircleShape))
+                            Text("今天", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
+                    // Buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onDismiss) { Text("取消") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { onConfirm(pickedMillis) }) { Text("确定") }
+                    }
+                }
             }
-            onDateSelected(selected.timeInMillis)
-        },
-        initial.get(Calendar.YEAR),
-        initial.get(Calendar.MONTH),
-        initial.get(Calendar.DAY_OF_MONTH),
-    ).show()
+        }
+    }
 }
 
 private fun momentDayLabel(dayStartMillis: Long): String {

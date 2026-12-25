@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,8 +34,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ai.ui.ChatVoiceReplySegment
+import androidx.compose.ui.text.font.FontWeight
 import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.MagicWand01
 import me.rerere.hugeicons.stroke.Pause
 import me.rerere.hugeicons.stroke.Play
 import me.rerere.rikkahub.R
@@ -89,6 +90,7 @@ internal fun ChatVoiceMessageBubble(
     }
 
     val bubbleContent: @Composable () -> Unit = {
+        val bubbleContentColor = LocalContentColor.current
         Column(modifier = if (imessageStyle) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -132,30 +134,28 @@ internal fun ChatVoiceMessageBubble(
                 Text(
                     text = "${durationSeconds}s",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = bubbleContentColor.copy(alpha = 0.78f),
                 )
                 if (!audioReady || hasTranscript) Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
                     if (!audioReady) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
+                            color = bubbleContentColor,
                         )
                     } else {
                         IconButton(
                             onClick = { textExpanded = !textExpanded },
                             modifier = Modifier.size(32.dp),
                         ) {
-                            Icon(
-                                imageVector = HugeIcons.MagicWand01,
-                                contentDescription = stringResource(
-                                    if (textExpanded) R.string.chat_voice_reply_hide_text
-                                    else R.string.chat_voice_reply_show_text,
-                                ),
-                                modifier = Modifier.size(19.dp),
-                                tint = if (textExpanded) {
+                            Text(
+                                text = "文",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (textExpanded) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    bubbleContentColor
                                 },
                             )
                         }
@@ -172,7 +172,7 @@ internal fun ChatVoiceMessageBubble(
                     shape = RoundedCornerShape(14.dp),
                     // Glass and iMessage transcripts share the outer bubble material.
                     color = if (liquidGlass || imessageStyle) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    contentColor = bubbleContentColor,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(if (imessageStyle) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -180,7 +180,7 @@ internal fun ChatVoiceMessageBubble(
                         Text(
                             text = displayText,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = bubbleContentColor,
                         )
                         if (onTranslate != null && onClearTranslation != null) {
                             Row(modifier = Modifier.fillMaxWidth()) {

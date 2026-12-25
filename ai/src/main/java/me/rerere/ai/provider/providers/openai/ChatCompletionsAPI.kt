@@ -1,6 +1,9 @@
 package me.rerere.ai.provider.providers.openai
 
+import android.util.Base64
 import android.util.Log
+import androidx.core.net.toUri
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
@@ -48,6 +51,8 @@ import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.ai.util.GenerationTimingTrace
 import me.rerere.ai.util.textCharacterCount
 import me.rerere.ai.util.configureReferHeaders
+import me.rerere.ai.util.decodeAudioFileToWavBytes
+import me.rerere.ai.util.encodeAudioBase64
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
@@ -555,7 +560,7 @@ class ChatCompletionsAPI(
                         }
                     }
                     group.parts
-                        .filter { it is UIMessagePart.Text || it is UIMessagePart.Image }
+                        .filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Audio }
                         .forEach { contentBuffer.add(it) }
                 }
 
@@ -607,6 +612,7 @@ class ChatCompletionsAPI(
             when (part) {
                 is UIMessagePart.Text -> part.text.isNotBlank()
                 is UIMessagePart.Image -> part.url.isNotBlank()
+                is UIMessagePart.Audio -> part.url.isNotBlank()
                 else -> false
             }
         }
@@ -653,6 +659,10 @@ class ChatCompletionsAPI(
                                         put("text", "")
                                     }
                                 })
+                            }
+
+                            is UIMessagePart.Audio -> {
+                                add(part.toOpenAiInputAudioJson())
                             }
 
                             else -> {}
@@ -703,6 +713,10 @@ class ChatCompletionsAPI(
                                         put("text", "")
                                     }
                                 })
+                            }
+
+                            is UIMessagePart.Audio -> {
+                                add(part.toOpenAiInputAudioJson())
                             }
 
                             else -> {}
@@ -815,8 +829,35 @@ class ChatCompletionsAPI(
         )
     }
 
+    private fun UIMessagePart.Audio.toOpenAiInputAudioJson(): JsonObject = buildJsonObject {
+        val encodedResult = encodeAudioBase64(withPrefix = false)
+        encodedResult.onSuccess { encoded ->
+            val (data, format) = if (encoded.format != "wav" && encoded.format != "mp3" && url.startsWith("file://")) {
+                val file = url.toUri().path?.let(::File)
+                val wavBytes = file?.let(::decodeAudioFileToWavBytes)
+                if (wavBytes != null) {
+                    Base64.encodeToString(wavBytes, Base64.NO_WRAP) to "wav"
+                } else {
+                    encoded.base64 to encoded.format
+                }
+            } else {
+                encoded.base64 to encoded.format
+            }
+            put("type", "input_audio")
+            put("input_audio", buildJsonObject {
+                put("data", data)
+                put("format", format)
+            })
+        }.onFailure {
+            Log.w(TAG, "Chat Completions audio encoding failed: ${it.safeFailureDiagnostic()}")
+            it.recordProviderFailure("openai_chat_completions")
+            put("type", "text")
+            put("text", "")
+        }
+    }
+
     private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
-        val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image }.size
+        val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Audio }.size
         val texts = filter { it is UIMessagePart.Text }.size
         return gonnaSend == texts && texts == 1
     }

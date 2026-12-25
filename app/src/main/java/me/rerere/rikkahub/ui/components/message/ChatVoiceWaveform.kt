@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import me.rerere.tts.model.PlaybackStatus
 
@@ -23,9 +24,11 @@ internal fun ChatVoiceWaveform(
     playbackStatus: PlaybackStatus,
     progress: Float,
     modifier: Modifier = Modifier,
+    playedColorOverride: Color? = null,
+    unplayedColorOverride: Color? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val playedColor = when (playbackStatus) {
+    val playedColor = playedColorOverride ?: when (playbackStatus) {
         PlaybackStatus.Playing -> colorScheme.primary
         PlaybackStatus.Paused -> colorScheme.primary.copy(alpha = 0.78f)
         PlaybackStatus.Buffering -> colorScheme.primary.copy(alpha = 0.62f)
@@ -33,7 +36,7 @@ internal fun ChatVoiceWaveform(
         PlaybackStatus.Error -> colorScheme.error.copy(alpha = 0.68f)
         PlaybackStatus.Idle -> colorScheme.primary.copy(alpha = 0.68f)
     }
-    val unplayedColor = colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+    val unplayedColor = unplayedColorOverride ?: colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
     val clampedProgress = progress.coerceIn(0f, 1f)
 
     Canvas(

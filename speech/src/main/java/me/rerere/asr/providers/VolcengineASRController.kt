@@ -199,7 +199,7 @@ class VolcengineASRController(
         scope.cancel()
     }
 
-    private fun buildFullClientRequestPayload(): ByteArray {
+    internal fun buildFullClientRequestPayload(): ByteArray {
         val audio = JSONObject()
             .put("format", "pcm")
             .put("rate", SAMPLE_RATE)
@@ -400,16 +400,16 @@ class VolcengineASRController(
     }
 
     companion object {
-        private const val SAMPLE_RATE = 16000
-        private const val MSG_FULL_CLIENT_REQUEST = 0x01
-        private const val MSG_AUDIO_ONLY = 0x02
-        private const val SER_NONE = 0x00
-        private const val SER_JSON = 0x01
-        private const val COMP_NONE = 0x00
-        private const val COMP_GZIP = 0x01
-        private const val FLAG_LAST_PACKET = 0x02
+        internal const val SAMPLE_RATE = 16000
+        internal const val MSG_FULL_CLIENT_REQUEST = 0x01
+        internal const val MSG_AUDIO_ONLY = 0x02
+        internal const val SER_NONE = 0x00
+        internal const val SER_JSON = 0x01
+        internal const val COMP_NONE = 0x00
+        internal const val COMP_GZIP = 0x01
+        internal const val FLAG_LAST_PACKET = 0x02
 
-        private fun buildFrame(
+        internal fun buildFrame(
             messageType: Int,
             flags: Int,
             serialization: Int,
@@ -429,13 +429,13 @@ class VolcengineASRController(
             return header + size + payload
         }
 
-        private fun gzipCompress(data: ByteArray): ByteArray {
+        internal fun gzipCompress(data: ByteArray): ByteArray {
             val bos = ByteArrayOutputStream()
             GZIPOutputStream(bos).use { it.write(data) }
             return bos.toByteArray()
         }
 
-        private fun gzipDecompress(data: ByteArray): ByteArray {
+        internal fun gzipDecompress(data: ByteArray): ByteArray {
             return GZIPInputStream(data.inputStream()).use { it.readBytes() }
         }
     }

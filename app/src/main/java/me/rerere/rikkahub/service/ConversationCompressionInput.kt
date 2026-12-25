@@ -16,21 +16,29 @@ internal fun renderConversationCompressionInput(
     today: LocalDate = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date,
     speakers: CompressionSpeakers? = null,
     timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
-): String = renderConversationCompressionMessages(messages, today, speakers, timeMode).joinToString("\n\n")
+    audioTranscriptResolver: (String) -> String? = { null },
+): String = renderConversationCompressionMessages(
+    messages, today, speakers, timeMode, audioTranscriptResolver = audioTranscriptResolver,
+).joinToString("\n\n")
 
 internal fun renderConversationCompressionMessages(
     messages: List<UIMessage>,
     today: LocalDate,
     speakers: CompressionSpeakers? = null,
     timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
-): List<String> = renderConversationCompressionMessages(messages, today, speakers, timeMode) { header, body -> header + body }
+    audioTranscriptResolver: (String) -> String? = { null },
+): List<String> = renderConversationCompressionMessages(
+    messages, today, speakers, timeMode, audioTranscriptResolver,
+) { header, body -> header + body }
 
 internal fun <T> renderConversationCompressionMessages(
     messages: List<UIMessage>,
     today: LocalDate,
     speakers: CompressionSpeakers?,
     render: (String, String) -> T,
-): List<T> = renderConversationCompressionMessages(messages, today, speakers, CompressionTimeMode.REAL_TIME, render)
+): List<T> = renderConversationCompressionMessages(
+    messages, today, speakers, CompressionTimeMode.REAL_TIME, { null }, render,
+)
 
 @Suppress("UNUSED_PARAMETER")
 internal fun <T> renderConversationCompressionMessages(
@@ -38,13 +46,15 @@ internal fun <T> renderConversationCompressionMessages(
     today: LocalDate,
     speakers: CompressionSpeakers?,
     timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
+    audioTranscriptResolver: (String) -> String? = { null },
     render: (String, String) -> T,
 ): List<T> = buildList {
     val systemReceipts = mutableSetOf<String>()
     // Use the same request-only user anchors as ordinary chat, keeping stored messages intact.
     val projected = if (timeMode == CompressionTimeMode.REAL_TIME) applyTimeReminder(messages) else messages
     for ((index, message) in messages.withIndex()) {
-        val originalBody = message.parts.mapNotNull(::compressionPartText).filter { it.isNotBlank() }.joinToString("\n")
+        val originalBody = message.parts.mapNotNull { compressionPartText(it, audioTranscriptResolver) }
+            .filter { it.isNotBlank() }.joinToString("\n")
         if (originalBody.isBlank()) continue
         if (message.role == MessageRole.SYSTEM && !systemReceipts.add(originalBody)) continue
         val reminder = projected[index]
@@ -64,13 +74,17 @@ internal fun <T> renderConversationCompressionMessages(
 }
 
 @Suppress("DEPRECATION")
-private fun compressionPartText(part: UIMessagePart): String? = when (part) {
+private fun compressionPartText(
+    part: UIMessagePart,
+    audioTranscriptResolver: (String) -> String?,
+): String? = when (part) {
     is UIMessagePart.Text -> cleanCompressionSummary(part.text).takeIf { it.isNotBlank() }
     is UIMessagePart.Tool -> toolPlaceholder(part.toolName, executed = part.isExecuted)
     is UIMessagePart.ToolCall -> toolPlaceholder(part.toolName, executed = true)
     is UIMessagePart.ToolResult -> toolPlaceholder(part.toolName, executed = true)
     is UIMessagePart.Image -> "[Image]"
-    is UIMessagePart.Audio -> "[Audio]"
+    is UIMessagePart.Audio -> audioTranscriptResolver(part.url)?.takeIf(String::isNotBlank)
+        ?.let { "[语音消息] $it" } ?: "[Audio]"
     is UIMessagePart.Video -> "[Video]"
     is UIMessagePart.Document -> "[Document: ${part.fileName.take(100)}]"
     else -> null

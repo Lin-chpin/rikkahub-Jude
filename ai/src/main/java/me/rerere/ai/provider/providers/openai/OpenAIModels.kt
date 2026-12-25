@@ -67,9 +67,18 @@ internal fun parseOpenAIModels(body: String, authType: OpenAIAuthType = OpenAIAu
         val vision = (modelObj["supports_vision"] as? JsonPrimitive)?.booleanOrNull
             ?: modalities?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 ?.takeIf { it.isNotEmpty() }?.any { it.equals("image", ignoreCase = true) }
+        val audio = (modelObj["supports_audio"] as? JsonPrimitive)?.booleanOrNull
+            ?: modalities?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?.takeIf { it.isNotEmpty() }?.any { it.equals("audio", ignoreCase = true) }
         val reasoning = (modelObj["supports_reasoning"] as? JsonPrimitive)?.booleanOrNull
             ?: (modelObj["supported_reasoning_levels"] as? JsonArray)?.isNotEmpty()
         val defaults = ModelRegistry.MODEL_ABILITIES.getData(id)
+        val registryInputs = ModelRegistry.MODEL_INPUT_MODALITIES.getData(id)
+        val resolvedInputs = buildList {
+            add(Modality.TEXT)
+            if (vision == true || (vision == null && Modality.IMAGE in registryInputs)) add(Modality.IMAGE)
+            if (audio == true || (audio == null && Modality.AUDIO in registryInputs)) add(Modality.AUDIO)
+        }
         Model(
             modelId = id,
             displayName = displayName,
@@ -78,11 +87,7 @@ internal fun parseOpenAIModels(body: String, authType: OpenAIAuthType = OpenAIAu
             type = type,
             visionFromApi = vision,
             reasoningFromApi = reasoning,
-            inputModalities = when (vision) {
-                true -> listOf(Modality.TEXT, Modality.IMAGE)
-                false -> listOf(Modality.TEXT)
-                null -> ModelRegistry.MODEL_INPUT_MODALITIES.getData(id)
-            },
+            inputModalities = resolvedInputs,
             abilities = when (reasoning) {
                 true -> if (ModelAbility.REASONING in defaults) defaults else defaults + ModelAbility.REASONING
                 false -> defaults - ModelAbility.REASONING

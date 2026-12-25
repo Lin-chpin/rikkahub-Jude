@@ -625,8 +625,14 @@ private fun ModelSettingsForm(
                         ModelModalitySelector(
                             model = model,
                             inputModalities = model.inputModalities,
-                            onUpdateInputModalities = {
-                                onModelChange(model.copy(inputModalities = it))
+                            onUpdateInputModalities = { updated ->
+                                val audioChanged = (Modality.AUDIO in updated) != (Modality.AUDIO in model.inputModalities)
+                                onModelChange(
+                                    model.copy(
+                                        inputModalities = updated,
+                                        audioFromApi = if (audioChanged) Modality.AUDIO in updated else model.audioFromApi,
+                                    )
+                                )
                             },
                             outputModalities = model.outputModalities,
                             onUpdateOutputModalities = {
@@ -1080,6 +1086,7 @@ private fun ModelModalitySelector(
                             when (modality) {
                                 Modality.TEXT -> R.string.setting_provider_page_text
                                 Modality.IMAGE -> R.string.setting_provider_page_image
+                                Modality.AUDIO -> R.string.setting_provider_page_audio
                             }
                         )
                     )
@@ -1094,10 +1101,11 @@ private fun ModelModalitySelector(
         MultiChoiceSegmentedButtonRow(
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Modality.entries.forEachIndexed { index, modality ->
+            val outputOptions = listOf(Modality.TEXT, Modality.IMAGE)
+            outputOptions.forEachIndexed { index, modality ->
                 SegmentedButton(
                     checked = modality in outputModalities,
-                    shape = SegmentedButtonDefaults.itemShape(index, Modality.entries.size),
+                    shape = SegmentedButtonDefaults.itemShape(index, outputOptions.size),
                     onCheckedChange = {
                         if (it) {
                             onUpdateOutputModalities(outputModalities + modality)
@@ -1111,6 +1119,7 @@ private fun ModelModalitySelector(
                             when (modality) {
                                 Modality.TEXT -> R.string.setting_provider_page_text
                                 Modality.IMAGE -> R.string.setting_provider_page_image
+                                Modality.AUDIO -> R.string.setting_provider_page_audio
                             }
                         )
                     )

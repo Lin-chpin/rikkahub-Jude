@@ -74,7 +74,13 @@ import me.rerere.rikkahub.data.ai.tools.EmergentRecall
 import me.rerere.rikkahub.data.ai.transformers.resolveEffectiveLorebookIds
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.voice.AudioTranscriptCache
+import me.rerere.rikkahub.data.voice.extractVoiceTranscriptTag
 import me.rerere.rikkahub.data.voice.supportsVoiceCallImages
+import me.rerere.ai.provider.supportsAudioInput
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import okhttp3.OkHttpClient
+import org.koin.core.context.GlobalContext
 import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 import me.rerere.rikkahub.data.voice.chatVoiceReplyError
 import me.rerere.rikkahub.utils.applyPlaceholders
@@ -365,14 +371,46 @@ class GenerationHandler(
                 val quoteStream = quoteConversation?.takeIf { assistant.enableAiMessageQuote }?.let {
                     MessageQuoteStream(it, requestContextMessages, onPendingQuote)
                 }
-                val stopped = try {
+                val latestUserForAudio = requestContextMessages.lastOrNull { it.role == MessageRole.USER }
+                val latestUserAudioUrl = latestUserForAudio?.parts?.filterIsInstance<UIMessagePart.Audio>()?.firstOrNull()?.url
+                val providerSupportsAudioNow = provider is ProviderSetting.Google ||
+                    (provider is ProviderSetting.OpenAI && !provider.useResponseApi)
+                val canSendDirectAudioNow = model.supportsAudioInput() && providerSupportsAudioNow
+                val hasCurrentTurnAudioNow = latestUserAudioUrl != null
+                val inlineTranscriptActive = hasCurrentTurnAudioNow && canSendDirectAudioNow && requestSource == "Normal"
+                var emittedAssistantText = false
+                var savedInlineTranscript = false
+
+                fun stripInlineTranscript(updated: List<UIMessage>): List<UIMessage> {
+                    if (!inlineTranscriptActive) return updated
+                    val last = updated.lastOrNull() ?: return updated
+                    if (last.role != MessageRole.ASSISTANT) return updated
+                    val firstTextIdx = last.parts.indexOfFirst { it is UIMessagePart.Text }
+                    if (firstTextIdx < 0) return updated
+                    val firstText = last.parts[firstTextIdx] as UIMessagePart.Text
+                    val extracted = extractVoiceTranscriptTag(firstText.text)
+                    if (!savedInlineTranscript && extracted.tagClosed && !extracted.transcript.isNullOrBlank() && latestUserAudioUrl != null) {
+                        savedInlineTranscript = true
+                        AudioTranscriptCache.putDirect(context, latestUserAudioUrl, extracted.transcript, "inline_model")
+                    }
+                    if (extracted.visibleText == firstText.text) return updated
+                    val newParts = last.parts.toMutableList()
+                    newParts[firstTextIdx] = firstText.copy(text = extracted.visibleText)
+                    return updated.dropLast(1) + last.copy(parts = newParts)
+                }
+
+                suspend fun invokeGenerateInternal(forceAudioAsText: Boolean): Boolean =
                     generateInternal(
                         assistant = assistant,
                         settings = settings,
                         messages = messages,
                         contextMessages = requestContextMessages,
                         atDepthContinuationTailCount = atDepthContinuationTailCount,
-                        onUpdateMessages = {
+                        onUpdateMessages = { rawUpdated ->
+                            val it = stripInlineTranscript(rawUpdated)
+                            if (it.lastOrNull()?.toText()?.isNotBlank() == true) {
+                                emittedAssistantText = true
+                            }
                             timing.markOnce("output_transforms_started")
                             timing.firstText("text_before_transforms", it.lastOrNull())
                             messages = it.transforms(
@@ -441,6 +479,7 @@ class GenerationHandler(
                         timing = timing,
                         voiceCallTiming = voiceCallTiming,
                         repetitionGuard = repetitionGuard,
+                        forceAudioAsText = forceAudioAsText,
                     ).also { stopped ->
                         timing.finish(
                             requestSource,
@@ -452,17 +491,65 @@ class GenerationHandler(
                             },
                         )
                     }
+
+                val stopped = try {
+                    invokeGenerateInternal(forceAudioAsText = false)
                 } catch (failure: Throwable) {
-                    if (diagnostics != null && failure !is CancellationException && diagnostics.failureStage == null) {
-                        diagnostics.failureStage = if (failure is EmptyAssistantResponseException) "empty_output" else "request"
+                    val rejectedStatus = if (
+                        failure !is CancellationException &&
+                        hasCurrentTurnAudioNow &&
+                        canSendDirectAudioNow &&
+                        !emittedAssistantText
+                    ) {
+                        isLikelyAudioRejectionStatus(failure)
+                    } else null
+                    if (rejectedStatus != null) {
+                        // Automatically uncheck AUDIO on this model so future sends won't hit the same error.
+                        runCatching {
+                            val settingsStore = GlobalContext.get().get<SettingsStore>()
+                            settingsStore.update { latest ->
+                                latest.copy(
+                                    providers = latest.providers.map { p ->
+                                        val updatedModels = p.models.map { m ->
+                                            if (m.id == model.id) {
+                                                m.copy(
+                                                    inputModalities = m.inputModalities - Modality.AUDIO,
+                                                    audioFromApi = false,
+                                                )
+                                            } else m
+                                        }
+                                        if (updatedModels == p.models) p else p.copyProvider(models = updatedModels)
+                                    }
+                                )
+                            }
+                        }
+                        if (diagnostics != null && diagnostics.failureStage == null) {
+                            diagnostics.failureStage = "request"
+                        }
+                        val detail = if (rejectedStatus > 0) "（HTTP $rejectedStatus）" else ""
+                        val explicitError = IllegalStateException(
+                            "该模型接口不支持全模态音频输入${detail}，请切换为全模态模型",
+                            failure,
+                        )
+                        timing.finish(
+                            requestSource,
+                            model.id.toString(),
+                            "failure",
+                            failure = explicitError,
+                        )
+                        throw explicitError
+                    } else {
+                        if (diagnostics != null && failure !is CancellationException && diagnostics.failureStage == null) {
+                            diagnostics.failureStage = if (failure is EmptyAssistantResponseException) "empty_output" else "request"
+                        }
+                        timing.finish(
+                            requestSource,
+                            model.id.toString(),
+                            if (failure is CancellationException) "cancelled" else "failure",
+                            failure = failure,
+                        )
+                        throw failure
                     }
-                    timing.finish(
-                        requestSource,
-                        model.id.toString(),
-                        if (failure is CancellationException) "cancelled" else "failure",
-                        failure = failure,
-                    )
-                    throw failure
                 }
                 startNewAssistantMessagePending = false
                 timing.mark("generation_finish_transforms_started")
@@ -750,6 +837,7 @@ class GenerationHandler(
         repetitionGuard: StreamRepetitionGuard?,
         atDepthContinuationTailCount: Int = 0,
         recalledEntryIds: Set<Uuid> = emptySet(),
+        forceAudioAsText: Boolean = false,
     ): Boolean {
         val configuredSystemPrompt =
             if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
@@ -824,8 +912,50 @@ class GenerationHandler(
                 add(UIMessage(role = MessageRole.SYSTEM, parts = parts))
             }
         }
+        val providerSupportsAudio = provider is ProviderSetting.Google ||
+            (provider is ProviderSetting.OpenAI && !provider.useResponseApi)
+        val canSendDirectAudio = !forceAudioAsText && model.supportsAudioInput() && providerSupportsAudio
+        val latestUserIndexForAudio = contextMessages.indexOfLast { it.role == MessageRole.USER }
+        val hasCurrentTurnAudio = latestUserIndexForAudio >= 0 &&
+            contextMessages[latestUserIndexForAudio].parts.any { it is UIMessagePart.Audio }
+        val hasCurrentTurnDirectAudio = canSendDirectAudio && hasCurrentTurnAudio
+        if (!forceAudioAsText && !canSendDirectAudio && hasCurrentTurnAudio) {
+            val warning = if (!model.supportsAudioInput()) {
+                "当前模型未开启“音频”输入，已自动改发转写文字；如该模型支持听语音，可在模型设置中勾选“音频”。"
+            } else {
+                "当前接口暂不支持直接发送原声语音，已自动改发转写文字。"
+            }
+            onInputWarning(IllegalStateException(warning))
+        }
+        val audioProjectedMessages = projectHistoricalAndUnsupportedAudio(
+            context = context,
+            providerManager = providerManager,
+            contextMessages = contextMessages,
+            canSendDirectAudio = canSendDirectAudio,
+            settings = settings,
+            assistant = assistant,
+        )
+        val audioRuntimePrompt = when {
+            hasCurrentTurnDirectAudio && requestSource == "Normal" -> """
+                [系统提示 · 非用户发言]
+                本轮附带的是用户发来的原声语音（不是视频）。请在回复最开头先输出 <voice_transcript> 块，固定包含两行：
+                听感：（写出你真实听到的说话语气、情绪、语速、停顿，以及笑声、叹气、哼唱、水声、键盘声等明显动作或背景音；没听到的声音绝不编造）
+                原话：（用户说出口的原话逐字转写）
+                </voice_transcript>
+                然后再正常自然回应，不要把本系统提示当作用户发言，也不要在正文中机械复述或刻意强调收到了音频文件。
+            """.trimIndent()
+            hasCurrentTurnDirectAudio -> """
+                [系统提示 · 非用户发言]
+                本轮附带的是用户发来的原声语音（不是视频），请结合对方的语气、停顿、情绪与环境声自然回应，不要把本系统提示当作用户发言，也不要机械复述原话或刻意强调收到了音频文件。
+            """.trimIndent()
+            else -> null
+        }
+        val effectiveRuntimeUserContextPrompt = listOfNotNull(
+            runtimeUserContextPrompt?.takeIf { it.isNotBlank() },
+            audioRuntimePrompt,
+        ).joinToString("\n\n").takeIf { it.isNotBlank() }
         // Response accumulation uses `messages`, keeping request-only state out of storage/UI.
-        val internalMessages = (systemMessages + contextMessages).transforms(
+        val internalMessages = (systemMessages + audioProjectedMessages).transforms(
             transformers = transformers,
             context = context,
             model = model,
@@ -842,7 +972,7 @@ class GenerationHandler(
             processingStatus = processingStatus,
             onWarning = onInputWarning,
         ).withRequestMessageParts(requestMessageParts)
-            .withRuntimeUserContext(runtimeUserContextPrompt)
+            .withRuntimeUserContext(effectiveRuntimeUserContextPrompt)
             .withRuntimeContextInstruction(runtimeStateSystemPrompt)
             .withGeminiSubscriptionCompressedSummary(provider, conversationContextSummary)
             .let { requestMessages ->
@@ -1145,6 +1275,72 @@ private fun UIMessagePart.toToolResultText(): String = when (this) {
     is UIMessagePart.Audio -> "[Audio omitted from relay context; source=${url.relayMediaSource()}]"
     is UIMessagePart.Document -> "[Document omitted from relay context; file=$fileName ($mime), source=${url.relayMediaSource()}]"
     else -> "[${this::class.simpleName ?: "Non-text"} result omitted from relay context]"
+}
+
+private suspend fun projectHistoricalAndUnsupportedAudio(
+    context: Context,
+    providerManager: ProviderManager,
+    contextMessages: List<UIMessage>,
+    canSendDirectAudio: Boolean,
+    settings: Settings,
+    assistant: Assistant,
+): List<UIMessage> {
+    if (contextMessages.none { m -> m.parts.any { it is UIMessagePart.Audio } }) return contextMessages
+    val userIndices = contextMessages.indices.filter { contextMessages[it].role == MessageRole.USER }
+    val recentUserCutoff = if (canSendDirectAudio && userIndices.size > 2) {
+        userIndices[userIndices.size - 2]
+    } else if (canSendDirectAudio) {
+        0
+    } else {
+        Int.MAX_VALUE
+    }
+    val httpClient by lazy { runCatching { GlobalContext.get().get<OkHttpClient>() }.getOrNull() }
+    return contextMessages.mapIndexed { index, message ->
+        val shouldReplace = !canSendDirectAudio || index < recentUserCutoff
+        if (!shouldReplace || message.parts.none { it is UIMessagePart.Audio }) return@mapIndexed message
+        val newParts = message.parts.map { part ->
+            if (part !is UIMessagePart.Audio) return@map part
+            val cached = AudioTranscriptCache.getTranscriptSync(context, part.url)
+                ?: if (!canSendDirectAudio && index == userIndices.lastOrNull()) {
+                    httpClient?.let { client ->
+                        AudioTranscriptCache.transcribeWithTimeout(
+                            context = context,
+                            uriString = part.url,
+                            settings = settings,
+                            assistant = assistant,
+                            providers = providerManager,
+                            httpClient = client,
+                            timeoutMs = 6_000L,
+                        )
+                    }
+                } else null
+            val text = when {
+                !cached.isNullOrBlank() -> "[语音消息] $cached"
+                !canSendDirectAudio -> "[语音消息（当前模型不支持直接听音频，暂无转写文本）]"
+                else -> return@map part
+            }
+            UIMessagePart.Text(text, part.metadata)
+        }
+        message.copy(parts = newParts)
+    }
+}
+
+/**
+ * Returns the HTTP status code (> 0) or -1 when a direct-audio request was rejected before producing output.
+ * Returns null for unrelated errors (auth, timeout, rate limit, etc.).
+ */
+private fun isLikelyAudioRejectionStatus(error: Throwable): Int? {
+    val chain = generateSequence(error) { it.cause }
+    for (t in chain) {
+        if (t is me.rerere.ai.util.HttpException && t.statusCode in setOf(400, 415, 422)) {
+            return t.statusCode
+        }
+        val msg = t.message.orEmpty().lowercase()
+        if ("input_audio" in msg || "unsupported audio" in msg || "invalid_request_error" in msg) {
+            return -1
+        }
+    }
+    return null
 }
 
 private fun String.relayMediaSource(): String =

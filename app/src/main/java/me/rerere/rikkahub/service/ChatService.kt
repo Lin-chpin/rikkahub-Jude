@@ -112,6 +112,8 @@ import me.rerere.rikkahub.data.voice.chatVoiceReply
 import me.rerere.rikkahub.data.voice.withEditedChatVoiceReplyText
 import me.rerere.rikkahub.data.voice.updateChatVoiceReplySegment
 import me.rerere.rikkahub.data.voice.VoiceCallCompletion
+import me.rerere.ai.provider.supportsAudioInput
+import me.rerere.rikkahub.data.voice.AudioTranscriptCache
 import me.rerere.rikkahub.data.voice.VoiceCallVisualSendStatus
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.standaloneVoiceCallRecord
@@ -584,6 +586,27 @@ class ChatService(
                     assistantId = conversationBeforeSend.assistantId,
                 )
                 timing?.mark("user_message_hook_finished")
+                val audioUrls = userMessage.parts.filterIsInstance<UIMessagePart.Audio>().map { it.url }.distinct()
+                val activeModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+                val deferTranscriptForInlineTag = requestMode == ChatRequestMode.Normal && answer &&
+                    activeModel?.supportsAudioInput() == true
+                if (deferTranscriptForInlineTag && audioUrls.isNotEmpty()) {
+                    audioUrls.forEach(AudioTranscriptCache::markWaitingForAi)
+                } else if (audioUrls.isNotEmpty() && !deferTranscriptForInlineTag) {
+                    runCatching { org.koin.core.context.GlobalContext.get().get<okhttp3.OkHttpClient>() }.getOrNull()?.let { httpClient ->
+                        audioUrls.forEach { audioUrl ->
+                            AudioTranscriptCache.enqueue(
+                                context = context,
+                                uriString = audioUrl,
+                                settings = settings,
+                                assistant = assistant,
+                                providers = providerManager,
+                                httpClient = httpClient,
+                                appScope = appScope,
+                            )
+                        }
+                    }
+                }
                 compressionDiagnostics.record(
                     conversationId = conversationId,
                     stage = "send.saved",
@@ -592,36 +615,60 @@ class ChatService(
 
                 // 开始补全
                 if (answer) {
-                    timing?.mark("auto_compression_started")
-                    autoCompressConversationIfNeeded(
-                        conversationId = conversationId,
-                        conversation = getConversationFlow(conversationId).value
-                    )
-                    timing?.mark("auto_compression_finished")
-                    val voiceCallRuntimeState = if (notifyEndedEvent) {
-                        VoiceCallRuntimeState.ENDED
-                    } else {
-                        requestMode.defaultVoiceCallRuntimeState()
-                    }
-                    val voiceCallUserEventState = when {
-                        notifyEndedEvent -> VoiceCallRuntimeState.ENDED
-                        includeVoiceCallConnectedEvent && requestMode == ChatRequestMode.VoiceCall ->
-                            VoiceCallRuntimeState.ACTIVE
+                    try {
+                        timing?.mark("auto_compression_started")
+                        autoCompressConversationIfNeeded(
+                            conversationId = conversationId,
+                            conversation = getConversationFlow(conversationId).value
+                        )
+                        timing?.mark("auto_compression_finished")
+                        val voiceCallRuntimeState = if (notifyEndedEvent) {
+                            VoiceCallRuntimeState.ENDED
+                        } else {
+                            requestMode.defaultVoiceCallRuntimeState()
+                        }
+                        val voiceCallUserEventState = when {
+                            notifyEndedEvent -> VoiceCallRuntimeState.ENDED
+                            includeVoiceCallConnectedEvent && requestMode == ChatRequestMode.VoiceCall ->
+                                VoiceCallRuntimeState.ACTIVE
 
-                        else -> null
+                            else -> null
+                        }
+                        val requestParts = if (requestMode == ChatRequestMode.VoiceCall) {
+                            requestMessagePartsProvider?.invoke().orEmpty()
+                        } else emptyList()
+                        handleMessageComplete(
+                            conversationId = conversationId,
+                            requestMode = requestMode,
+                            voiceCallRuntimeState = voiceCallRuntimeState,
+                            voiceCallUserEventState = voiceCallUserEventState,
+                            requestTiming = timing,
+                            requestMessageParts = requestParts,
+                            onVoiceCallVisualSendStatus = onVoiceCallVisualSendStatus,
+                        )
+                    } finally {
+                        if (deferTranscriptForInlineTag && audioUrls.isNotEmpty()) {
+                            audioUrls.forEach(AudioTranscriptCache::clearWaitingForAi)
+                        }
                     }
-                    val requestParts = if (requestMode == ChatRequestMode.VoiceCall) {
-                        requestMessagePartsProvider?.invoke().orEmpty()
-                    } else emptyList()
-                    handleMessageComplete(
-                        conversationId = conversationId,
-                        requestMode = requestMode,
-                        voiceCallRuntimeState = voiceCallRuntimeState,
-                        voiceCallUserEventState = voiceCallUserEventState,
-                        requestTiming = timing,
-                        requestMessageParts = requestParts,
-                        onVoiceCallVisualSendStatus = onVoiceCallVisualSendStatus,
-                    )
+                    if (deferTranscriptForInlineTag && audioUrls.isNotEmpty()) {
+                        val missingAudioUrls = audioUrls.filter { AudioTranscriptCache.getTranscriptSync(context, it) == null }
+                        if (missingAudioUrls.isNotEmpty()) {
+                            runCatching { org.koin.core.context.GlobalContext.get().get<okhttp3.OkHttpClient>() }.getOrNull()?.let { httpClient ->
+                                missingAudioUrls.forEach { audioUrl ->
+                                    AudioTranscriptCache.enqueue(
+                                        context = context,
+                                        uriString = audioUrl,
+                                        settings = settings,
+                                        assistant = assistant,
+                                        providers = providerManager,
+                                        httpClient = httpClient,
+                                        appScope = appScope,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 _generationDoneFlow.emit(
@@ -2050,7 +2097,13 @@ class ChatService(
             try {
                 val knownContext = compressionReferences(settings, compressionAssistant, compressionBase)
                 val compressionResult = compressionWorkflow(settings, compressionAssistant, speakers, compressionBase.compressionTimeMode).compress(
-                    messageTexts = renderConversationCompressionMessages(messagesToCompress, compressionToday, speakers, compressionBase.compressionTimeMode),
+                    messageTexts = renderConversationCompressionMessages(
+                        messagesToCompress,
+                        compressionToday,
+                        speakers,
+                        compressionBase.compressionTimeMode,
+                        audioTranscriptResolver = { AudioTranscriptCache.getTranscriptSync(context, it) },
+                    ),
                     previousSummary = expectedSummary,
                     previousStateJson = compressionBase.compressedSummaryStateJson,
                     previousSummaryRange = summaryRange,

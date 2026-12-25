@@ -56,6 +56,7 @@ import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.EncodedImage
+import me.rerere.ai.util.encodeAudioBase64
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
@@ -986,11 +987,11 @@ class GoogleProvider(
         }
 
         is UIMessagePart.Audio -> {
-            encodeBase64(false).getOrNull()?.let { base64Data ->
+            encodeAudioBase64(withPrefix = false).getOrNull()?.let { encoded ->
                 buildJsonObject {
                     put("inlineData", buildJsonObject {
-                        put("mimeType", "audio/mp3")
-                        put("data", base64Data)
+                        put("mimeType", encoded.mimeType)
+                        put("data", encoded.base64)
                     })
                 }
             }

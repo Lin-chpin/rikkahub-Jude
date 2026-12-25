@@ -33,7 +33,11 @@ internal suspend fun compressVoiceCall(
     generate: suspend (String) -> String?,
 ): String {
     val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
-    val transcript = renderConversationCompressionMessages(messages, today, speakers, timeMode, ::VoiceTranscriptEntry)
+    val transcript = renderConversationCompressionMessages(
+        messages, today, speakers, timeMode,
+        audioTranscriptResolver = { me.rerere.rikkahub.data.voice.AudioTranscriptCache.getTranscriptSync(null, it) },
+        render = ::VoiceTranscriptEntry,
+    )
     check(transcript.isNotEmpty()) { "通话记录没有可压缩的对话内容" }
 
     fun prompt(content: String, instructions: String) =

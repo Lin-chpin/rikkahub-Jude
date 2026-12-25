@@ -3,7 +3,10 @@ package me.rerere.rikkahub.ui.pages.chat
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.VoiceCallAudioSegment
+import me.rerere.rikkahub.data.voice.AudioTranscriptCache
+import me.rerere.rikkahub.data.voice.AudioTranscriptState
 import me.rerere.rikkahub.data.voice.voiceCallDisplayTextOrPlainText
 import me.rerere.rikkahub.data.voice.withoutVoiceCallRealtimeEmotionMarker
 
@@ -86,7 +89,22 @@ internal fun UIMessage.voiceCallDisplayItems(
             MessageRole.ASSISTANT ->
                 fullText.splitVoiceCallDisplayItems(asVoice = true, audioSegments = audioSegments)
 
-            else -> listOfNotNull(fullText.takeIf { it.isNotBlank() }?.let(VoiceCallDisplayItem::Text))
+            else -> {
+                val textItems = listOfNotNull(fullText.takeIf { it.isNotBlank() }?.let(VoiceCallDisplayItem::Text))
+                if (textItems.isNotEmpty()) textItems else {
+                    val audioParts = parts.filterIsInstance<UIMessagePart.Audio>()
+                    audioParts.map { audio ->
+                        val label = when (val st = AudioTranscriptCache.getState(audio.url)) {
+                            is AudioTranscriptState.Ready -> st.text
+                            AudioTranscriptState.WaitingForAi -> "语音消息（等待 AI 听感…）"
+                            is AudioTranscriptState.Pending -> "语音消息（转写中…）"
+                            is AudioTranscriptState.Failed -> "语音消息"
+                            AudioTranscriptState.Idle -> AudioTranscriptCache.getTranscriptSync(null, audio.url) ?: "语音消息"
+                        }
+                        VoiceCallDisplayItem.Text(label)
+                    }
+                }
+            }
         }
         val archiveImages = annotations
             .filterIsInstance<UIMessageAnnotation.VoiceCallImageAttachment>()

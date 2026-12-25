@@ -1,6 +1,9 @@
 package me.rerere.ai.util
 
 import android.media.ExifInterface
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -21,6 +24,12 @@ private val supportedTypes = setOf(
 data class EncodedImage(
     val base64: String,
     val mimeType: String
+)
+
+data class EncodedAudio(
+    val base64: String,
+    val mimeType: String,
+    val format: String,
 )
 
 internal enum class ExifTransformType {
@@ -97,7 +106,7 @@ fun UIMessagePart.Video.encodeBase64(withPrefix: Boolean = true): Result<String>
     }
 }
 
-fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String> = runCatching {
+fun UIMessagePart.Audio.encodeAudioBase64(withPrefix: Boolean = false): Result<EncodedAudio> = runCatching {
     when {
         this.url.startsWith("file://") -> {
             val filePath =
@@ -106,12 +115,246 @@ fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String>
             if (!file.exists()) {
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }
+            val (mimeType, format) = file.guessAudioFormat()
             val encoded = file.encodeToBase64Streaming()
-            if (withPrefix) "data:audio/mp3;base64,$encoded" else encoded
+            EncodedAudio(
+                base64 = if (withPrefix) "data:$mimeType;base64,$encoded" else encoded,
+                mimeType = mimeType,
+                format = format,
+            )
+        }
+
+        this.url.startsWith("data:audio/", ignoreCase = true) -> {
+            val mimeType = url.substringAfter("data:").substringBefore(";").lowercase()
+            val raw = url.substringAfter("base64,", "")
+            val format = audioFormatFromMime(mimeType)
+            EncodedAudio(
+                base64 = if (withPrefix) url else raw,
+                mimeType = mimeType,
+                format = format,
+            )
         }
 
         else -> throw IllegalArgumentException("Unsupported URL format: $url")
     }
+}
+
+fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String> =
+    encodeAudioBase64(withPrefix = withPrefix).map { it.base64 }
+
+fun File.guessAudioFormat(): Pair<String, String> {
+    val header = ByteArray(16)
+    val read = runCatching {
+        inputStream().use { it.read(header) }
+    }.getOrDefault(0)
+    if (read >= 12) {
+        val riff = String(header, 0, 4, Charsets.US_ASCII)
+        val wave = String(header, 8, 4, Charsets.US_ASCII)
+        if (riff == "RIFF" && wave == "WAVE") return "audio/wav" to "wav"
+        val ftyp = String(header, 4, 4, Charsets.US_ASCII)
+        if (ftyp == "ftyp") return "audio/mp4" to "mp4"
+        if (String(header, 0, 4, Charsets.US_ASCII) == "OggS") return "audio/ogg" to "ogg"
+        if (String(header, 0, 4, Charsets.US_ASCII) == "fLaC") return "audio/flac" to "flac"
+    }
+    if (read >= 3 && String(header, 0, 3, Charsets.US_ASCII) == "ID3") {
+        return "audio/mpeg" to "mp3"
+    }
+    if (read >= 2 && (header[0].toInt() and 0xFF) == 0xFF) {
+        val second = header[1].toInt() and 0xFF
+        if ((second and 0xF6) == 0xF0) return "audio/aac" to "aac"
+        if ((second and 0xE0) == 0xE0) return "audio/mpeg" to "mp3"
+    }
+    return when (extension.lowercase()) {
+        "wav", "wave" -> "audio/wav" to "wav"
+        "m4a", "mp4" -> "audio/mp4" to "mp4"
+        "aac" -> "audio/aac" to "aac"
+        "ogg", "oga", "opus" -> "audio/ogg" to "ogg"
+        "mp3", "mpeg" -> "audio/mpeg" to "mp3"
+        "flac" -> "audio/flac" to "flac"
+        else -> "audio/mp4" to "mp4"
+    }
+}
+
+private fun audioFormatFromMime(mimeType: String): String = when (mimeType.lowercase()) {
+    "audio/wav", "audio/x-wav", "audio/wave" -> "wav"
+    "audio/mpeg", "audio/mp3" -> "mp3"
+    "audio/mp4", "audio/x-m4a", "audio/m4a" -> "mp4"
+    "audio/aac" -> "aac"
+    "audio/ogg", "audio/opus" -> "ogg"
+    "audio/flac" -> "flac"
+    else -> "mp4"
+}
+
+/**
+ * Decodes a local audio file to 16kHz mono 16-bit PCM WAV bytes.
+ * Returns raw bytes unchanged when the file is already WAV.
+ * Returns null if decoding fails or Android codecs are unavailable.
+ */
+fun decodeAudioFileToWavBytes(file: File): ByteArray? = runCatching {
+    if (!file.exists() || file.length() == 0L) return null
+    val (_, format) = file.guessAudioFormat()
+    if (format == "wav") return file.readBytes()
+    val pcm = decodeAudioFileToPcm16kMono(file) ?: return null
+    wrapPcmAsWav(pcm, sampleRate = 16_000, channels = 1)
+}.getOrNull()
+
+fun decodeAudioFileToPcm16kMono(file: File): ByteArray? = runCatching {
+    if (!file.exists() || file.length() == 0L) return null
+    val extractor = MediaExtractor()
+    var codec: MediaCodec? = null
+    try {
+        extractor.setDataSource(file.absolutePath)
+        var trackIndex = -1
+        var inputFormat: MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val fmt = extractor.getTrackFormat(i)
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("audio/")) {
+                trackIndex = i
+                inputFormat = fmt
+                break
+            }
+        }
+        if (trackIndex < 0 || inputFormat == null) return null
+        val mime = inputFormat.getString(MediaFormat.KEY_MIME) ?: return null
+        extractor.selectTrack(trackIndex)
+        codec = MediaCodec.createDecoderByType(mime)
+        codec.configure(inputFormat, null, null, 0)
+        codec.start()
+
+        val pcmOut = ByteArrayOutputStream()
+        val bufferInfo = MediaCodec.BufferInfo()
+        var srcSampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        var srcChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        var inputDone = false
+        var outputDone = false
+        val timeoutUs = 10_000L
+
+        while (!outputDone) {
+            if (!inputDone) {
+                val inputIndex = codec.dequeueInputBuffer(timeoutUs)
+                if (inputIndex >= 0) {
+                    val inputBuffer = codec.getInputBuffer(inputIndex)
+                    val sampleSize = if (inputBuffer != null) extractor.readSampleData(inputBuffer, 0) else -1
+                    if (sampleSize < 0) {
+                        codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        codec.queueInputBuffer(inputIndex, 0, sampleSize, extractor.sampleTime, 0)
+                        extractor.advance()
+                    }
+                }
+            }
+            val outputIndex = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
+            when {
+                outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        srcSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                }
+                outputIndex >= 0 -> {
+                    val outBuffer = codec.getOutputBuffer(outputIndex)
+                    if (outBuffer != null && bufferInfo.size > 0) {
+                        outBuffer.position(bufferInfo.offset)
+                        outBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                        val chunk = ByteArray(bufferInfo.size)
+                        outBuffer.get(chunk)
+                        pcmOut.write(chunk)
+                    }
+                    codec.releaseOutputBuffer(outputIndex, false)
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        outputDone = true
+                    }
+                }
+            }
+        }
+        val raw = pcmOut.toByteArray()
+        if (raw.isEmpty()) return null
+        resamplePcm16ToMono16k(raw, srcSampleRate, srcChannels)
+    } finally {
+        runCatching { codec?.stop() }
+        runCatching { codec?.release() }
+        runCatching { extractor.release() }
+    }
+}.getOrNull()
+
+private fun resamplePcm16ToMono16k(pcm: ByteArray, srcRate: Int, srcChannels: Int): ByteArray {
+    val channels = srcChannels.coerceAtLeast(1)
+    val totalFrames = pcm.size / (2 * channels)
+    if (totalFrames <= 0) return ByteArray(0)
+    val mono = ShortArray(totalFrames) { frame ->
+        var sum = 0
+        val base = frame * channels * 2
+        for (ch in 0 until channels) {
+            val idx = base + ch * 2
+            val sample = ((pcm[idx + 1].toInt() shl 8) or (pcm[idx].toInt() and 0xFF)).toShort()
+            sum += sample
+        }
+        (sum / channels).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+    }
+    val targetRate = 16_000
+    val outSamples = if (srcRate == targetRate || srcRate <= 0) {
+        mono
+    } else {
+        val outLen = ((totalFrames.toLong() * targetRate) / srcRate).toInt().coerceAtLeast(1)
+        val ratio = srcRate.toDouble() / targetRate.toDouble()
+        ShortArray(outLen) { i ->
+            val srcPos = i * ratio
+            val idx0 = srcPos.toInt().coerceIn(0, mono.lastIndex)
+            val idx1 = (idx0 + 1).coerceAtMost(mono.lastIndex)
+            val frac = srcPos - idx0
+            (mono[idx0] + (mono[idx1] - mono[idx0]) * frac)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+        }
+    }
+    val out = ByteArray(outSamples.size * 2)
+    for (i in outSamples.indices) {
+        val s = outSamples[i].toInt()
+        out[i * 2] = (s and 0xFF).toByte()
+        out[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+    }
+    return out
+}
+
+fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int = 16_000, channels: Int = 1, bitsPerSample: Int = 16): ByteArray {
+    val byteRate = sampleRate * channels * bitsPerSample / 8
+    val blockAlign = channels * bitsPerSample / 8
+    val dataSize = pcm.size
+    val totalDataLen = dataSize + 36
+    val header = ByteArray(44)
+    fun putAscii(offset: Int, value: String) {
+        for (i in value.indices) header[offset + i] = value[i].code.toByte()
+    }
+    fun putIntLE(offset: Int, v: Int) {
+        header[offset] = (v and 0xFF).toByte()
+        header[offset + 1] = ((v shr 8) and 0xFF).toByte()
+        header[offset + 2] = ((v shr 16) and 0xFF).toByte()
+        header[offset + 3] = ((v shr 24) and 0xFF).toByte()
+    }
+    fun putShortLE(offset: Int, v: Int) {
+        header[offset] = (v and 0xFF).toByte()
+        header[offset + 1] = ((v shr 8) and 0xFF).toByte()
+    }
+    putAscii(0, "RIFF")
+    putIntLE(4, totalDataLen)
+    putAscii(8, "WAVE")
+    putAscii(12, "fmt ")
+    putIntLE(16, 16)
+    putShortLE(20, 1) // PCM
+    putShortLE(22, channels)
+    putIntLE(24, sampleRate)
+    putIntLE(28, byteRate)
+    putShortLE(32, blockAlign)
+    putShortLE(34, bitsPerSample)
+    putAscii(36, "data")
+    putIntLE(40, dataSize)
+    return header + pcm
 }
 
 private fun File.compressAndEncode(

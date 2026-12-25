@@ -65,6 +65,24 @@ object ModelRegistry {
         toolAbility()
     }
 
+    private val GPT4O_AUDIO = defineModel {
+        tokens("gpt", "4", "o", "audio")
+        audioInput()
+        toolAbility()
+    }
+
+    private val GPT4O_MINI_AUDIO = defineModel {
+        tokens("gpt", "4", "o", "mini", "audio")
+        audioInput()
+        toolAbility()
+    }
+
+    private val QWEN_OMNI = defineModel {
+        tokens("qwen", "omni")
+        visionAudioInput()
+        toolAbility()
+    }
+
     private val GPT_4_1 = defineModel {
         tokens("gpt", "4", "1")
         visionInput()
@@ -171,26 +189,26 @@ object ModelRegistry {
 
     private val GEMINI_20_FLASH = defineModel {
         tokens("gemini", "2", "0", "flash")
-        visionInput()
+        visionAudioInput()
         toolAbility()
     }
 
     val GEMINI_2_5_FLASH = defineModel {
         tokens("gemini", "2", "5", "flash")
         notTokens("image")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_2_5_PRO = defineModel {
         tokens("gemini", "2", "5", "pro")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_4 = defineModel {
         tokens("gemini", "4")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
@@ -222,37 +240,37 @@ object ModelRegistry {
 
     val GEMINI_3_PRO = defineModel {
         tokens("gemini", "3", "pro")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_3_FLASH = defineModel {
         tokens("gemini", "3", "flash")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_3_7_FLASH = defineModel {
         tokens("gemini", "3", "7", "flash")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_3_6_FLASH = defineModel {
         tokens("gemini", "3", "6", "flash")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_3_1_PRO_PREVIEW = defineModel {
         tokens("gemini", "3", "1", "pro", "preview")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS = defineModel {
         tokens("gemini", "3", "1", "pro", "preview", "customtools")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
@@ -265,25 +283,25 @@ object ModelRegistry {
 
     val GEMINI_3_5 = defineModel {
         tokens("gemini", "3", "5")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_3_8_FLASH = defineModel {
         tokens("gemini", "3", "8", "flash")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_FLASH_LATEST = defineModel {
         exact("gemini-flash-latest")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
     val GEMINI_PRO_LATEST = defineModel {
         exact("gemini-pro-latest")
-        visionInput()
+        visionAudioInput()
         toolReasoningAbility()
     }
 
@@ -559,6 +577,9 @@ object ModelRegistry {
 
     private val ALL_MODELS = listOf(
         GPT4O,
+        GPT4O_AUDIO,
+        GPT4O_MINI_AUDIO,
+        QWEN_OMNI,
         GPT_4_1,
         OPENAI_O_MODELS,
         GPT_OSS,
@@ -691,12 +712,20 @@ object ModelRegistry {
         return if (modalities.isEmpty()) {
             listOf(Modality.TEXT)
         } else {
-            listOf(Modality.TEXT, Modality.IMAGE).filter { it in modalities }
+            listOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO).filter { it in modalities }
         }
     }
 
     private fun ModelDefinitionBuilder.visionInput() {
         input(Modality.TEXT, Modality.IMAGE)
+    }
+
+    private fun ModelDefinitionBuilder.audioInput() {
+        input(Modality.TEXT, Modality.AUDIO)
+    }
+
+    private fun ModelDefinitionBuilder.visionAudioInput() {
+        input(Modality.TEXT, Modality.IMAGE, Modality.AUDIO)
     }
 
     private fun ModelDefinitionBuilder.imageOutput() {
