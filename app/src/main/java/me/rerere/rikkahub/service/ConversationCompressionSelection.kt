@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.voice.isStandaloneVoiceCallRecord
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.voiceCallRecordNodeIdsFullyCoveredBy
+import me.rerere.rikkahub.data.voice.withCallSummaryLabel
 
 internal data class ConversationCompressionSelection(
     val nodes: List<MessageNode>,
@@ -46,7 +47,7 @@ internal fun Conversation.selectCompressionHistory(
         when {
             message.isStandaloneVoiceCallRecord() -> {
                 val summary = message.voiceCallRecord()?.summary?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                message.copy(parts = listOf(UIMessagePart.Text("[语音通话摘要] " + summary.trim())))
+                message.copy(parts = listOf(UIMessagePart.Text(summary.withCallSummaryLabel("[语音通话摘要]"))))
             }
             message.id.toString() in replaced -> null
             else -> message.forConversationCompression(message.id.toString() in transcriptIds)

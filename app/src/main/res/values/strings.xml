@@ -115,6 +115,8 @@
   <string name="assistant_page_local_tools_weather_title">天气</string>
   <string name="assistant_page_local_tools_voice_call_desc">允许 AI 在适合时主动邀请你进行语音通话</string>
   <string name="assistant_page_local_tools_voice_call_title">主动语音通话</string>
+  <string name="assistant_page_local_tools_interactive_widget_title">Interactive Widget</string>
+  <string name="assistant_page_local_tools_interactive_widget_desc">Allow the AI to render interactive HTML widgets in chat bubbles with safe prompt callbacks</string>
   <string name="assistant_page_local_tools_voice_call_visual_title">Call Video and Screen Sharing</string>
   <string name="assistant_page_local_tools_voice_call_visual_desc">Allow video and screen sharing during calls.</string>
   <string name="assistant_page_local_tools_voice_call_visual_camera_granted">Allow video and screen sharing during calls.</string>

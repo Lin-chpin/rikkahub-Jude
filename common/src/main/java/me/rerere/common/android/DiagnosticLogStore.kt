@@ -57,6 +57,8 @@ enum class DiagnosticField {
     COUNT,
     SIZE_BYTES,
     MESSAGE_LENGTH,
+    SPEED,
+    LINE,
     MODEL_ID,
     PROVIDER,
     PROVIDER_STATUS,
@@ -243,7 +245,16 @@ internal fun createTextLogRecord(tag: String, message: String): DiagnosticRecord
     val fields = buildMap {
         put(DiagnosticField.TAG, DiagnosticValue.EnumValue(tag))
         put(DiagnosticField.MESSAGE_LENGTH, DiagnosticValue.NumberValue(message.length.toLong()))
-        putAll(extractSafeLogFields(message.take(MAX_TEXT_SCAN_LENGTH)))
+        val summary = message.take(MAX_TEXT_SCAN_LENGTH)
+        putAll(extractSafeLogFields(summary))
+        if (tag == "VoiceCallFlow") {
+            PLAYBACK_SPEED.find(summary)?.let { put(DiagnosticField.SPEED, DiagnosticValue.EnumValue(it.groupValues[1])) }
+        }
+        if (tag == "InteractiveWidget") {
+            SCRIPT_LINE.find(summary)?.groupValues?.get(1)?.toLongOrNull()?.let {
+                put(DiagnosticField.LINE, DiagnosticValue.NumberValue(it))
+            }
+        }
     }
     val cleanFields = sanitizeFields(DiagnosticEventKind.TEXT_LOG, fields)
     if (cleanFields.keys.none { it !in EMPTY_TEXT_LOG_FIELDS }) return null
@@ -307,6 +318,8 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.COUNT,
         DiagnosticField.SIZE_BYTES,
         DiagnosticField.MESSAGE_LENGTH,
+        DiagnosticField.SPEED,
+        DiagnosticField.LINE,
         DiagnosticField.HOST,
         DiagnosticField.PATH,
         DiagnosticField.METHOD,
@@ -516,6 +529,10 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.METHOD -> (value as? DiagnosticValue.EnumValue)?.value?.uppercase()
         ?.takeIf { it in HTTP_METHODS }?.let(::JsonPrimitive)
 
+    DiagnosticField.SPEED -> (value as? DiagnosticValue.EnumValue)?.value?.toFloatOrNull()
+        ?.takeIf { it in 0.75f..1.35f }?.let(::JsonPrimitive)
+    DiagnosticField.LINE -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.let(::JsonPrimitive)
     DiagnosticField.STATUS_CODE -> (value as? DiagnosticValue.NumberValue)?.value
         ?.takeIf { it in 100L..599L }?.let(::JsonPrimitive)
 
@@ -900,6 +917,8 @@ private const val MAX_STRUCTURED_DIAGNOSTIC_COUNT = 10_000L
 private const val MAX_FIRST_TOKEN_MILLIS = 86_400_000L
 private val UNKNOWN_SCHEMA_KEY_PATTERN = Regex("[A-Za-z0-9_${'$'}]{1,32}")
 private val SAFE_ENUM_PATTERN = Regex("[A-Za-z][A-Za-z0-9_.:-]{0,63}")
+private val PLAYBACK_SPEED = Regex("""(?:^|\s)speed=([01](?:\.\d{1,8})?)(?=\s|$|,)""")
+private val SCRIPT_LINE = Regex("""(?:^|\s)line=(\d+)(?=\s|$)""")
 private val SAFE_LOG_FIELD_PATTERN = Regex("(?i)([a-z][a-z0-9_]*)=([A-Za-z0-9_.:+/-]{1,128})")
 private val HOST_PATTERN = Regex("[A-Za-z0-9.-]+")
 private val MODEL_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}")
@@ -975,6 +994,7 @@ private val SAFE_VOICE_ERRORS = setOf(
     "RESPONSE_PARSING", "REQUEST_TOO_LARGE", "SERVER_ERROR", "TOOL_FAILURE", "UNKNOWN",
 )
 private val SAFE_TEXT_LOG_STAGES = setOf(
+    "widget_js_error",
     "request_started", "request_completed", "request_failed", "provider_started", "provider_failed",
     "stream_open", "stream_closed", "response_received", "response_parsed", "generation_started",
     "generation_completed", "compression_started", "compression_completed", "compression_failed",
@@ -1037,6 +1057,7 @@ private val SAFE_TEXT_LOG_SOURCES = setOf(
     "compression", "system", "client_privacy_policy", "unknown",
 )
 private val SAFE_TEXT_LOG_TAGS = setOf(
+    "InteractiveWidget",
     "AIRequest", "ChatService", "CompressionDiagnostics", "FilesManager", "GenerationHandler",
     "Heartbeat", "Sentinel", "UsageLock", "VoiceCallFlow", "VoiceCallRequest", "VoiceCallText",
 )

@@ -102,10 +102,27 @@ internal fun stickerDescriptionMatchesQuery(
     return words.size > 1 && words.all { it.isNotEmpty() && matches(it) }
 }
 
+private fun String.negates(term: String): Boolean =
+    term.isNotEmpty() && negativePrefixes.any { it + term in this }
+
+private fun String.moodTerms() = emotions.filter { this in it }.flatten().ifEmpty { listOf(this) }
+
+private fun contradicts(key: String, terms: List<String>, text: String, tags: List<String>): Boolean =
+    key.negates(text) || tags.any { key.negates(it) } ||
+        terms.any { term -> text.negates(term) || tags.any { it.negates(term) } }
+
+internal fun Sticker.contradictsStickerQuery(query: String): Boolean {
+    val key = query.terms()
+    return key.isEmpty() || contradicts(key, key.moodTerms(), description.terms(), emotionTags.map { it.terms() })
+}
+
 internal fun localStickerMatches(query: String, library: List<Sticker>): List<Sticker> {
     val key = query.terms()
     if (key.isEmpty()) return emptyList()
     val moods = key.moods()
+    val moodTerms = key.moodTerms()
+    val emotionQuery = moodTerms.size > 1 ||
+        library.any { it.enabled && it.emotionTags.any { tag -> tag.terms() == key } }
     // 量词与后续形容词拼出的“只小”等片段不能让两张无关图片命中。
     val words = key.removePrefix("一只").removePrefix("一个").removePrefix("一张")
         .windowed(2).distinct().filterNot { it in genericWords }
@@ -113,8 +130,9 @@ internal fun localStickerMatches(query: String, library: List<Sticker>): List<St
         val text = item.description.terms()
         val tags = item.emotionTags.map { it.terms() }.filter { it.isNotEmpty() }
         val score = when {
+            emotionQuery && contradicts(key, moodTerms, text, tags) -> 0
             text.isNotEmpty() && key == text -> 10000
-            text.isNotEmpty() && ("不$key" in text || "不$text" in key) -> 0
+            text.negates(key) || key.negates(text) -> 0
             text.isNotEmpty() && (key in text || text in key) -> 1000 + minOf(key.length, text.length)
             else -> {
                 val sharedMoods = moods.count { i ->
@@ -129,9 +147,13 @@ internal fun localStickerMatches(query: String, library: List<Sticker>): List<St
         item to score
     }.filter { it.second > 0 }.toList()
     val best = scored.maxOfOrNull { it.second } ?: return emptyList()
-    // Similar reliable matches can rotate; a weak character overlap keeps the original best-score rule.
-    val window = if (best >= LOCAL_STICKER_MOOD_SCORE) LOCAL_STICKER_SCORE_WINDOW else 0
-    return scored.filter { it.second >= best - window }.map { it.first }
+    // Only a whole mood or tag is interchangeable across descriptions. Scenes keep their score window.
+    val cutoff = when {
+        emotionQuery -> LOCAL_STICKER_MOOD_SCORE
+        best >= LOCAL_STICKER_MOOD_SCORE -> best - LOCAL_STICKER_SCORE_WINDOW
+        else -> best
+    }
+    return scored.filter { it.second >= cutoff }.map { it.first }
 }
 
 private val stickerVectors = object : LinkedHashMap<String, List<Float>>(128, .75f, true) {

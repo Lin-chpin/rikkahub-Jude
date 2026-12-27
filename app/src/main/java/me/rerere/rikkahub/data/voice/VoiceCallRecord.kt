@@ -73,6 +73,12 @@ fun Conversation.voiceCallSummaryRecordsForGeneration(
     }
 }
 
+internal fun String.withCallSummaryLabel(label: String): String {
+    val body = trim()
+    val separator = if (body.startsWith("- ") || '\n' in body || '\r' in body) "\n" else " "
+    return label + separator + body
+}
+
 fun Conversation.voiceCallSummaryPrompt(messageRange: ClosedRange<Int>? = null): String? {
     val records = voiceCallSummaryRecordsForGeneration(messageRange)
     if (records.isEmpty()) return null
@@ -82,8 +88,7 @@ fun Conversation.voiceCallSummaryPrompt(messageRange: ClosedRange<Int>? = null):
         records.forEachIndexed { index, record ->
             appendLine()
             appendLine()
-            append("Call ${index + 1}: ")
-            append(record.summary.orEmpty().trim())
+            append(record.summary.orEmpty().withCallSummaryLabel("Call ${index + 1}:"))
         }
     }
 }

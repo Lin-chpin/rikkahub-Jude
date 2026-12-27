@@ -121,7 +121,13 @@ class VoiceCallRecordTest {
         val summarized = conversation.withStandaloneVoiceCallSummary("call-summary", summary)!!
 
         assertEquals(listOf(followUpMessage), summarized.messagesForGeneration())
-        assertTrue(summarized.voiceCallSummaryPrompt()!!.contains(summary))
+        assertTrue(summarized.voiceCallSummaryPrompt()!!.endsWith("Call 1: $summary"))
+        val old = summarized.withStandaloneVoiceCallSummary("call-summary", "-2 度，计划改期。")!!
+        assertTrue(old.voiceCallSummaryPrompt()!!.endsWith("Call 1: -2 度，计划改期。"))
+        for (events in listOf("- 进度：已完成", "进度：已完成\n复核：周五", "- 进度：已完成\n- 复核：周五")) {
+            val updated = summarized.withStandaloneVoiceCallSummary("call-summary", events)!!
+            assertTrue(updated.voiceCallSummaryPrompt()!!.endsWith("Call 1:\n$events"))
+        }
         assertFalse(summarized.voiceCallSummaryPrompt()!!.contains("通话原文内容"))
         assertTrue(summarized.messageNodes.any { node ->
             node.messages.any { it.id == userMessage.id || it.id == assistantMessage.id }

@@ -39,6 +39,7 @@ data class CachedAudioSource(
     val audioUri: String,
     val format: AudioFormat,
     val sampleRate: Int? = null,
+    val playbackSpeed: Float? = null,
 )
 
 @Serializable

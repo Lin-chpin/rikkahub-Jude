@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
 import me.rerere.rikkahub.data.model.undoLastCompression
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.repository.PersistedConversationNodes
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
@@ -61,6 +62,13 @@ class ConversationSession(
 
     @Volatile
     private var stateInitialized = false
+
+    // A pending node belongs only to the display, never to generation or persistent history.
+    internal val pendingUserNode = MutableStateFlow<MessageNode?>(null)
+
+    internal fun initializedConversation(): Conversation? = synchronized(stateLock) {
+        if (stateInitialized && !deleted) state.value else null
+    }
 
     suspend fun initializeState(load: suspend () -> Conversation): Conversation =
         initializationMutex.withLock {

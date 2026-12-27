@@ -261,6 +261,20 @@ private fun AssistantLocalToolContent(
                 }
             )
             item(
+                headlineContent = {
+                    Text(stringResource(R.string.assistant_page_local_tools_interactive_widget_title))
+                },
+                supportingContent = {
+                    Text(stringResource(R.string.assistant_page_local_tools_interactive_widget_desc))
+                },
+                trailingContent = {
+                    Switch(
+                        checked = assistant.localTools.contains(LocalToolOption.InteractiveWidget),
+                        onCheckedChange = { toggleLocalTool(LocalToolOption.InteractiveWidget, it) }
+                    )
+                }
+            )
+            item(
                 headlineContent = { Text(stringResource(R.string.quote_ai_title)) },
                 supportingContent = { Text(stringResource(R.string.quote_ai_description)) },
                 trailingContent = {

@@ -237,6 +237,7 @@ class TtsController(
         emotion: String? = null,
         onTiming: ((TtsTimingStage) -> Unit)? = null,
         preferStreaming: Boolean = false,
+        playbackSpeed: Float? = null,
     ) {
         if (text.isBlank()) return
         val provider = currentProvider
@@ -245,11 +246,8 @@ class TtsController(
             return
         }
 
-        val newChunks = if (chunked) {
-            chunker.split(text).map { chunk -> chunk.copy(emotion = emotion, preferStreaming = preferStreaming) }
-        } else {
-            listOf(TtsChunk(text = text.trim(), index = 0, emotion = emotion, preferStreaming = preferStreaming))
-        }
+        // Appending a later sentence must not change the speed of the one playing now.
+        val newChunks = chunker.playbackChunks(text, chunked, emotion, preferStreaming, playbackSpeed)
         if (newChunks.isEmpty()) return
 
         if (flush) {
@@ -447,7 +445,8 @@ class TtsController(
             try {
                 while (isActive) {
                     val response = cachedAudioQueue.poll() ?: break
-                    audio.play(response)
+                    val segmentSpeed = response.metadata["playbackSpeed"]?.toFloatOrNull()
+                    audio.play(response, playbackSpeed = segmentSpeed)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -566,7 +565,7 @@ class TtsController(
                                 if (sampleRate == null) sampleRate = audioChunk.sampleRate
                                 captured.write(audioChunk.data)
                             }
-                            audio.play(capturedFlow, onTiming)
+                            audio.play(capturedFlow, onTiming, playbackSpeed = chunk.playbackSpeed)
                             val response = TTSResponse(
                                 audioData = captured.toByteArray(),
                                 format = format ?: me.rerere.tts.model.AudioFormat.MP3,
@@ -583,7 +582,7 @@ class TtsController(
                             audioReadyWithChunkCallbacks.remove(chunk.id)?.let { callback ->
                                 callback.callback(chunk, callback.chunkIndex, callback.totalChunks, response)
                             }
-                            audio.play(response, onTiming = onTiming)
+                            audio.play(response, onTiming = onTiming, playbackSpeed = chunk.playbackSpeed)
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e

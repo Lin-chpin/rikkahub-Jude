@@ -22,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -34,7 +35,13 @@ import kotlinx.coroutines.isActive
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.FileZip
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.service.estimateCompressionTokens
 import me.rerere.rikkahub.ui.components.ui.Tooltip
+
+internal fun formatSummaryStatusWithTokens(baseStatus: String, summaryText: String): String {
+    val tokens = if (summaryText.isBlank()) 0 else estimateCompressionTokens(summaryText)
+    return if (tokens == 0) "$baseStatus · 0 tokens" else "$baseStatus · 约 $tokens tokens"
+}
 
 @Composable
 fun ConversationSummaryButton(
@@ -96,8 +103,12 @@ fun ConversationSummaryButton(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(title)
+                        val baseStatus = statusLabel ?: if (autoCompressEnabled) "自动更新" else "手动摘要"
+                        val statusText = remember(baseStatus, editText) {
+                            formatSummaryStatusWithTokens(baseStatus, editText)
+                        }
                         Text(
-                            text = statusLabel ?: if (autoCompressEnabled) "自动更新" else "手动摘要",
+                            text = statusText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -98,8 +98,15 @@ data class Conversation(
     val hasCompressedMessages: Boolean
         get() = hasUnloadedCompressedNodes || activeCompressedMessageNodeIds.isNotEmpty()
 
+    // Usage stamps must not change when the same archived rows are loaded into memory.
+    internal val compressionContextNodeIds: Set<Uuid>
+        get() = if (hasUnloadedCompressedNodes) compressedMessageNodeIds else activeCompressedMessageNodeIds
+
     val activeCompressedMessageNodeIds: Set<Uuid>
         get() {
+            if (hasUnloadedCompressedNodes && unloadedCompressedNodeCount == compressedMessageNodeIds.size) {
+                return emptySet()
+            }
             if (messageNodes.isEmpty() || compressedMessageNodeIds.isEmpty()) {
                 return emptySet()
             }

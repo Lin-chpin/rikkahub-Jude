@@ -12,10 +12,15 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.voice.stripVoiceCallAudioTagsForDisplay
 import me.rerere.rikkahub.data.voice.withoutFlexibleVoiceCallAudioTags
+import me.rerere.rikkahub.data.voice.withoutLeakedVoicePace
+import me.rerere.rikkahub.data.voice.withoutVoicePaceMarkers
 import java.util.Locale
 
-internal fun ChatVoiceReplySegment.transcriptForDisplay(hideAudioTags: Boolean): String =
-    if (hideAudioTags && type == ChatVoiceReplySegmentType.VOICE) text.stripVoiceCallAudioTagsForDisplay() else text
+internal fun ChatVoiceReplySegment.transcriptForDisplay(hideAudioTags: Boolean): String {
+    if (type == ChatVoiceReplySegmentType.TEXT) return text.withoutLeakedVoicePace()
+    val transcript = text.withoutVoicePaceMarkers()
+    return if (hideAudioTags) transcript.stripVoiceCallAudioTagsForDisplay() else transcript
+}
 
 @Composable
 internal fun ChatVoiceReplyContent(
@@ -51,7 +56,7 @@ internal fun ChatVoiceReplyContent(
                     segment = segment,
                     hasTail = index == reply.segments.lastIndex,
                     onTranslate = onTranslateSegment?.let { callback ->
-                        { locale -> callback(message, index, segment.text.withoutFlexibleVoiceCallAudioTags(), locale) }
+                        { locale -> callback(message, index, segment.text.withoutVoicePaceMarkers().withoutFlexibleVoiceCallAudioTags(), locale) }
                     },
                     onClearTranslation = onClearSegmentTranslation?.let { callback ->
                         { callback(message, index) }

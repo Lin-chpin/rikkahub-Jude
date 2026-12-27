@@ -22,6 +22,7 @@ import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.voice.VoiceCallSpeechInput
+import me.rerere.rikkahub.data.voice.withoutVoiceCallPaceMarkers
 import me.rerere.rikkahub.data.voice.withoutIncompleteVoiceCallAudioTag
 import me.rerere.rikkahub.data.voice.withoutVoiceCallRealtimeEmotionMarker
 import me.rerere.rikkahub.service.sanitizeRealtimeVoiceCallTextForSpeech
@@ -59,6 +60,8 @@ internal fun BindVoiceCallRealtimeTtsPlayback(
             var messageId: String? = null
             val speechChannel = Channel<String>(Channel.UNLIMITED)
             var sentSpeechText = ""
+            var playbackSegments = emptyList<VoiceCallSpeechSegment>()
+            var currentSpeed = 1f
             var finalSpeechText = ""
             var completed = false
             val audioSaved = CompletableDeferred<Unit>()
@@ -112,6 +115,20 @@ internal fun BindVoiceCallRealtimeTtsPlayback(
                             lastProgressMode = mode
                         }
                         val visibleLength = alignedLength ?: estimatedVoiceCallVisibleTextLength(displayText, playback.positionMs, input.finished)
+                        if (playbackSegments.size > 1) {
+                            val spokenLength = if (displayText == sentSpeechText && input.finished) alignedLength
+                                else alignment.visibleTextLength(sentSpeechText, playback.positionMs)
+                            val speed = playbackSegments.voiceCallSpeedAt(
+                                positionMs = playback.positionMs,
+                                durationMs = if (input.finished) playback.durationMs else 0L,
+                                alignedLength = spokenLength,
+                            )
+                            if (speed != currentSpeed) {
+                                tts.setSpeed(speed)
+                                currentSpeed = speed
+                                recordFlow("实时 TTS调速 session=$playbackSessionId positionMs=${playback.positionMs} speed=$speed")
+                            }
+                        }
                         if (visibleLength > state.visibleTextLength) {
                             state.revealThrough(visibleLength)
                             recordFlow("实时气泡已更新 session=$playbackSessionId positionMs=${playback.positionMs} visibleChars=$visibleLength")
@@ -208,6 +225,7 @@ internal fun BindVoiceCallRealtimeTtsPlayback(
                     val stableRawText = rawText
                         .withoutIncompleteVoiceCallAudioTag()
                         .withoutVoiceCallRealtimeEmotionMarker()
+                        .withoutVoiceCallPaceMarkers()
                     val speechText = stableRawText
                         .sanitizeRealtimeVoiceCallTextForSpeech(
                             ttsOnlyReadQuoted = ttsOnlyReadQuoted,
@@ -219,7 +237,15 @@ internal fun BindVoiceCallRealtimeTtsPlayback(
                     if (speechText.startsWith(sentSpeechText)) {
                         val delta = speechText.substring(sentSpeechText.length)
                         if (delta.isNotEmpty()) {
+                            playbackSegments = speechText.voiceCallPlaybackSegments(
+                                original = rawText,
+                                quotedOnly = ttsOnlyReadQuoted && !fullDuplex,
+                            )
                             if (sentSpeechText.isEmpty()) {
+                                if (tts.playbackSessionId.value != playbackSessionId) return@LaunchedEffect
+                                currentSpeed = playbackSegments.firstOrNull()?.playbackSpeed ?: 1f
+                                tts.setSpeed(currentSpeed)
+                                recordFlow("实时 TTS首段 session=$playbackSessionId messageId=$candidateId speed=$currentSpeed")
                                 turnTiming.set(input.timing)
                                 input.timing?.markOnce("tts_input_submitted", candidateId, delta.length)
                                 Log.i(

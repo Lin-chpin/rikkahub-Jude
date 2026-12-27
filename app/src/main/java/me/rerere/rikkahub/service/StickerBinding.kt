@@ -13,6 +13,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Sticker
 import me.rerere.rikkahub.data.model.canSuggestStickers
+import kotlin.math.ceil
+import kotlin.random.Random
 import kotlin.uuid.Uuid
 
 internal val stickerMarker = Regex("""\[表情[:：]\s*([^\]\r\n]{1,100})]""")
@@ -30,38 +32,69 @@ internal fun UIMessage.withUserStickers(stickers: List<Sticker>): UIMessage {
     return copy(parts = body + selected.map { UIMessagePart.Text(it.label) }, annotations = annotations + selected)
 }
 
-internal fun UIMessage.bindStickers(
-    library: List<Sticker>,
-    used: MutableSet<String>,
-    previous: UIMessage? = null,
-    unmatched: MutableSet<String>? = null,
-    semantic: Map<String, Set<String>> = emptyMap(),
-): UIMessage {
-    if (role != MessageRole.ASSISTANT) return this
-    // 审批后工具续轮可追加到同一个助手消息。旧标签即使当时没有匹配也不能重新抽取。
+private data class StickerSlot(val ordinal: Int, val label: String, val query: String)
+
+private fun UIMessage.newStickerSlots(previous: UIMessage?): List<StickerSlot> {
+    if (role != MessageRole.ASSISTANT) return emptyList()
+    // 工具续轮只考虑追加的标签，旧标签即使没有绑定也不能重新抽取。
     val oldCount = previous?.takeIf { it.id == id }?.parts?.filterIsInstance<UIMessagePart.Text>()
         ?.sumOf { stickerMarker.findAll(it.text).count() } ?: 0
-    val existing = annotations.filterIsInstance<UIMessageAnnotation.Sticker>()
-    var ordinal = 0
-    val bindings = mutableListOf<UIMessageAnnotation.Sticker>()
-    for (part in parts.filterIsInstance<UIMessagePart.Text>()) {
-        for (match in stickerMarker.findAll(part.text)) {
-            val position = ordinal++
-            if (position < oldCount || existing.any { it.ordinal == position }) continue
-            val label = match.value
+    val existing = annotations.filterIsInstance<UIMessageAnnotation.Sticker>().mapTo(hashSetOf()) { it.ordinal }
+    return parts.asSequence().filterIsInstance<UIMessagePart.Text>()
+        .flatMap { stickerMarker.findAll(it.text) }
+        .mapIndexedNotNull { index, match ->
             val query = match.groupValues[1].trim()
-            val candidates = if (semantic.isEmpty()) localStickerMatches(query, library)
-                else library.filter { it.enabled && it.id in semantic[query].orEmpty() }
-            if (candidates.isEmpty()) {
-                if (query.isNotBlank()) unmatched?.add(query)
-                continue
-            }
-            val fresh = candidates.filterNot { it.id in used }.ifEmpty { candidates }
-            val oldest = fresh.minOf { it.lastUsedAt }
-            val chosen = fresh.filter { it.lastUsedAt == oldest }.random()
-            used += chosen.id
-            bindings += UIMessageAnnotation.Sticker(chosen.id, chosen.url, label, id.toString(), position)
-        }
+            if (index < oldCount || index in existing || query.isBlank()) null
+            else StickerSlot(index, match.value, query)
+        }.toList()
+}
+
+private const val SMALL_POOL_SIZE = 3
+
+internal suspend fun bindStickerMessages(
+    messages: List<UIMessage>,
+    library: List<Sticker>,
+    previous: UIMessage?,
+    random: Random = Random.Default,
+    lookup: suspend (Set<String>) -> Map<String, Set<String>>,
+): Map<UIMessage, UIMessage> {
+    val slots = messages.associateWith { it.newStickerSlots(previous) }
+    val local = slots.values.flatten().map { it.query }.distinct().associateWith { localStickerMatches(it, library) }
+    // 原有检索每轮至多处理三个标签，先给完全没有本地候选的标签留位置。
+    val small = local.keys.filter { local.getValue(it).size < SMALL_POOL_SIZE }
+        .sortedBy { local.getValue(it).size }.toSet()
+    val semantic = if (small.isEmpty()) emptyMap() else lookup(small)
+    val pools = local.mapValues { (query, matches) ->
+        val ids = semantic[query].orEmpty()
+        if (ids.isEmpty() || query !in small) matches
+        else (matches + library.filter {
+            it.enabled && it.id in ids && !it.contradictsStickerQuery(query)
+        }).distinctBy { it.id }
+    }
+    val used = mutableSetOf<String>()
+    return slots.mapValues { (message, pending) ->
+        message.bindStickerSlots(pending, pools, used, random)
+    }.filter { (old, bound) -> old !== bound }
+}
+
+private fun UIMessage.bindStickerSlots(
+    slots: List<StickerSlot>,
+    pools: Map<String, List<Sticker>>,
+    used: MutableSet<String>,
+    random: Random,
+): UIMessage {
+    val usedInMessage = annotations.filterIsInstance<UIMessageAnnotation.Sticker>().mapTo(hashSetOf()) { it.stickerId }
+    val bindings = slots.mapNotNull { slot ->
+        val candidates = pools.getValue(slot.query)
+        if (candidates.isEmpty()) return@mapNotNull null
+        // 跨消息去重不能挤掉本条消息尚未用过的图片。
+        val available = candidates.filterNot { it.id in usedInMessage }.ifEmpty { candidates }
+        val fresh = available.filterNot { it.id in used }.ifEmpty { available }
+        val count = maxOf(SMALL_POOL_SIZE, ceil(fresh.size * 0.4).toInt())
+        val chosen = fresh.sortedBy { it.lastUsedAt }.take(count).random(random)
+        usedInMessage += chosen.id
+        used += chosen.id
+        UIMessageAnnotation.Sticker(chosen.id, chosen.url, slot.label, id.toString(), slot.ordinal)
     }
     return if (bindings.isEmpty()) this else copy(annotations = annotations + bindings)
 }
@@ -82,15 +115,10 @@ internal suspend fun ConversationSession.bindNewStickers(
     val settings = store.settingsFlowRaw.first()
     val assistant = settings.assistants.find { it.id == assistantId } ?: return
     if (!assistant.canSuggestStickers(settings.stickers)) return
-    val used = mutableSetOf<String>()
-    val unmatched = linkedSetOf<String>()
-    val local = state.value.currentMessages.filter { it.id in ids }
-        .associateWith { it.bindStickers(settings.stickers, used, tail, unmatched) }
-    val semantic = semanticStickerMatches(settings, providers, unmatched, appScope, filesDir, legacyCacheDir)
-    val changes = (if (semantic.isEmpty()) local else local.mapValues { (_, message) ->
-        message.bindStickers(settings.stickers, used, tail, semantic = semantic)
-    }).filter { (old, bound) -> old !== bound }
-    if (used.isEmpty()) return
+    val changes = bindStickerMessages(state.value.currentMessages.filter { it.id in ids }, settings.stickers, tail) { queries ->
+        semanticStickerMatches(settings, providers, queries, appScope, filesDir, legacyCacheDir)
+    }
+    if (changes.isEmpty()) return
     val applied = mutableSetOf<String>()
     updateGenerationState(job) { current ->
         current.copy(messageNodes = current.messageNodes.map { node ->

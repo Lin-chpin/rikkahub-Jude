@@ -4,6 +4,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
@@ -25,6 +27,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceToolOnDemandTest {
+    @Test
+    fun voiceToolAcceptsAnOptionalPacePerSegment() {
+        val tool = ttsTool(null)
+        val schema = tool.parameters() as InputSchema.Obj
+        val item = schema.properties.getValue("segments").jsonObject.getValue("items").jsonObject
+        assertEquals(listOf(JsonPrimitive("type"), JsonPrimitive("text")), item.getValue("required").jsonArray)
+        val pace = item.getValue("properties").jsonObject.getValue("pace").jsonObject
+        val types = pace.getValue("anyOf").jsonArray.map { it.jsonObject.getValue("type") }
+        assertEquals(listOf(JsonPrimitive("string"), JsonPrimitive("number")), types)
+        assertTrue("Only for type=voice" in tool.description)
+    }
+
     @Test
     fun voiceSchemaAndDirectorGuidanceAreAbsentUntilExplicitlyLoadedWithOrWithoutMcpTools() = runBlocking {
         for (mcpCount in listOf(0, 1, 41)) {

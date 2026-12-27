@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -93,7 +94,16 @@ class ChatVM(
     val updateState = updateCheckRequests
         .flatMapLatest { updateChecker.checkUpdate() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
-    val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
+    private val liveConversation = chatService.getConversationFlow(_conversationId)
+    private val pendingUserNode = chatService.pendingUserNode(_conversationId)
+    val conversation: StateFlow<Conversation> = combine(liveConversation, pendingUserNode) { _, _ ->
+        // Read both latest values so a fast commit cannot briefly remove or duplicate the bubble.
+        val pending = pendingUserNode.value
+        val live = liveConversation.value
+        if (pending == null || live.messageNodes.any { it.id == pending.id }) live
+        else live.copy(messageNodes = live.messageNodes + pending)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, liveConversation.value)
+
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
@@ -110,9 +120,6 @@ class ChatVM(
     val processingStatus: StateFlow<String?> =
         chatService
             .getProcessingStatusFlow(_conversationId)
-
-    val compressionDiagnostics: StateFlow<List<String>> =
-        chatService.getCompressionDiagnosticsFlow(_conversationId)
 
     val conversationJobs = chatService
         .getConversationJobs()
@@ -286,6 +293,17 @@ class ChatVM(
             onVoiceCallArchiveImagesSaved = onVoiceCallArchiveImagesSaved,
             onVoiceCallVisualSendStatus = onVoiceCallVisualSendStatus,
             voiceCallInputTiming = voiceCallInputTiming,
+            onInputRejected = {
+                viewModelScope.launch {
+                    if (!inputState.isEditing() && inputState.isEmpty() && inputState.quotedMessage == null &&
+                        inputState.pendingFileImports == 0
+                    ) {
+                        inputState.setContents(content)
+                        inputState.quotedMessage = quote
+                        stickers.forEach(inputState::addSticker)
+                    }
+                }
+            },
         )
     }
 
@@ -301,7 +319,7 @@ class ChatVM(
     fun saveCompressionTimeMode(mode: CompressionTimeMode, rememberForAssistant: Boolean): Job =
         viewModelScope.launch {
             try {
-                val assistantId = conversation.value.assistantId
+                val assistantId = liveConversation.value.assistantId
                 settingsStore.update {
                     it.updateAssistantCompressionTimeDefault(assistantId, mode, rememberForAssistant)
                 }
@@ -344,7 +362,7 @@ class ChatVM(
                 keepRecentMessages = keepRecentMessages,
                 triggerTokens = triggerTokens,
             )
-            val assistant = settings.value.getAssistantById(conversation.value.assistantId)
+            val assistant = settings.value.getAssistantById(liveConversation.value.assistantId)
             val conversationScoped = assistant?.allowConversationSystemPrompt == true
             chatService.compressConversation(
                 conversationId = _conversationId,
@@ -389,19 +407,10 @@ class ChatVM(
         }
     }
 
-
-    fun recordCompressionDiagnosticSnapshot(stage: String, details: String? = null) {
-        chatService.recordCompressionDiagnosticSnapshot(_conversationId, stage, details)
-    }
-
-    fun clearCompressionDiagnostics() {
-        chatService.clearCompressionDiagnostics(_conversationId)
-    }
-
     fun saveCompressionContext(targetKey: String, contextLength: Int?, fallbackConfirmed: Boolean): Job =
         viewModelScope.launch {
             settingsStore.update { current ->
-                val assistant = current.getAssistantById(conversation.value.assistantId) ?: current.getCurrentAssistant()
+                val assistant = current.getAssistantById(liveConversation.value.assistantId) ?: current.getCurrentAssistant()
                 val chatModel = current.findModelById(assistant.chatModelId ?: current.chatModelId)
                 current.withCompressionContextLength(chatModel, targetKey, contextLength, fallbackConfirmed)
             }
@@ -414,7 +423,7 @@ class ChatVM(
     }
 
     private suspend fun saveAutoCompressConfigInternal(config: AutoCompressConfig) {
-        val currentConversation = conversation.value
+        val currentConversation = liveConversation.value
         val assistant = settings.value.getAssistantById(currentConversation.assistantId)
             ?: return
         if (assistant.allowConversationSystemPrompt) {
@@ -497,7 +506,8 @@ class ChatVM(
     fun cancelGeneration(): Job? = chatService.cancelGeneration(_conversationId)
 
     fun stopGeneration() {
-        val messageId = conversation.value.messageNodes.lastOrNull()?.currentMessage?.id
+        val messageId = pendingUserNode.value?.currentMessage?.id
+            ?: liveConversation.value.messageNodes.lastOrNull()?.currentMessage?.id
         val job = chatService.cancelGeneration(_conversationId) ?: return
         viewModelScope.launch {
             chatService.stopGeneration(_conversationId, expectedJob = job, expectedMessageId = messageId)
@@ -626,7 +636,7 @@ class ChatVM(
                 favoriteRepository.addNodeFavorite(
                     NodeFavoriteTarget(
                         conversationId = _conversationId,
-                        conversationTitle = conversation.value.title,
+                        conversationTitle = liveConversation.value.title,
                         nodeId = node.id,
                         node = node
                     )

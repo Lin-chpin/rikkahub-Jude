@@ -528,20 +528,7 @@ internal fun MessagePartsBlock(
         } else emptyMap()
     }
     val assistantBubblePlans = remember(groupedParts, momentsAssistant, stickerParts) {
-        var remaining = MAX_ASSISTANT_TEXT_BUBBLES
-        if (!momentsAssistant) {
-            emptyMap()
-        } else {
-            buildMap {
-                groupedParts.filterIsInstance<MessagePartBlock.ContentBlock>().forEach { block ->
-                    val text = block.part as? UIMessagePart.Text ?: return@forEach
-                    if (block.index in stickerParts) return@forEach
-                    val segments = text.text.splitAssistantTextSegments(remaining)
-                    remaining -= segments.size
-                    put(block.index, AssistantBubblePlan(text.text, segments))
-                }
-            }
-        }
+        if (momentsAssistant) planAssistantBubbles(groupedParts, stickerParts) else emptyMap()
     }
     val imageStack = remember(groupedParts) { projectMessageImageStack(groupedParts) }
     val imageStackInsertionIndex = remember(groupedParts, imageStack, hideThinkingAndToolCardsInChat) {
@@ -597,158 +584,118 @@ internal fun MessagePartsBlock(
             is MessagePartBlock.ContentBlock -> key(block.index) {
                 when (val part = block.part) {
                     is UIMessagePart.Text -> {
-                        if (role == MessageRole.USER && block.index in stickerParts) {
-                            StickerContent(
-                                stickerParts.getValue(block.index),
-                                onQuote = quoteWhole,
-                                onTextClick = onUserMessageClick,
-                            ) { text -> Text(text) }
-                        } else if (role == MessageRole.USER) {
-                            val userContent = part.text.replaceRegexes(
-                                assistant = assistant,
-                                scope = AssistantAffectScope.USER,
-                                visual = true,
-                            )
-                            if (userContent.isBlank() && parts.any { it !is UIMessagePart.Text }) {
-                                Unit
-                            } else if (assistant?.momentsChatStyle == true) {
-                                UserTextParagraphs(
-                                    imessageStyle = imessageStyle,
-                                    content = userContent,
-                                    onClickCitation = handleClickCitation,
-                                    selectionEnabled = !loading,
-                                    onClick = onUserMessageClick,
-                                    onQuote = onQuote,
+                        val renderText: @Composable (Int, String) -> Unit = { segmentIndex, text ->
+                            if (role == MessageRole.USER) {
+                                val userContent = text.replaceRegexes(
+                                    assistant = assistant,
+                                    scope = AssistantAffectScope.USER,
+                                    visual = true,
                                 )
-                            } else {
-                                val userTextContent = @Composable {
-                                    if (imessageStyle) {
-                                        ImessageBubble(
-                                            isUser = true,
-                                            modifier = Modifier.animateContentSize(),
-                                            onClick = onUserMessageClick,
-                                            onLongClick = quoteWhole,
-                                        ) {
-                                            MarkdownBlock(content = userContent, onClickCitation = handleClickCitation)
-                                        }
-                                    } else {
-                                        MessageBubbleSurface(
-                                            modifier = Modifier.animateContentSize(),
-                                            shape = ChatMessageBubbleShape,
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            onClick = { onUserMessageClick?.invoke() },
-                                            onLongClick = quoteWhole,
-                                        ) {
-                                            Column(modifier = Modifier.padding(8.dp)) {
-                                                MarkdownBlock(
-                                                    content = userContent,
-                                                    onClickCitation = handleClickCitation
-                                                )
+                                if (userContent.isBlank() && parts.any { it !is UIMessagePart.Text }) {
+                                    Unit
+                                } else if (assistant?.momentsChatStyle == true) {
+                                    UserTextParagraphs(
+                                        imessageStyle = imessageStyle,
+                                        content = userContent,
+                                        onClickCitation = handleClickCitation,
+                                        selectionEnabled = !loading,
+                                        onClick = onUserMessageClick,
+                                        onQuote = onQuote,
+                                    )
+                                } else {
+                                    val userTextContent = @Composable {
+                                        if (imessageStyle) {
+                                            ImessageBubble(
+                                                isUser = true,
+                                                modifier = Modifier.animateContentSize(),
+                                                onClick = onUserMessageClick,
+                                                onLongClick = quoteWhole,
+                                            ) {
+                                                MarkdownBlock(content = userContent, onClickCitation = handleClickCitation)
+                                            }
+                                        } else {
+                                            MessageBubbleSurface(
+                                                modifier = Modifier.animateContentSize(),
+                                                shape = ChatMessageBubbleShape,
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                onClick = { onUserMessageClick?.invoke() },
+                                                onLongClick = quoteWhole,
+                                            ) {
+                                                Column(modifier = Modifier.padding(8.dp)) {
+                                                    MarkdownBlock(
+                                                        content = userContent,
+                                                        onClickCitation = handleClickCitation
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                if (loading || onQuote != null) {
-                                    userTextContent()
-                                } else {
-                                    SelectionContainer {
+                                    if (loading || onQuote != null) {
                                         userTextContent()
-                                    }
-                                }
-                            }
-                        } else if (block.index in stickerParts) {
-                            StickerContent(stickerParts.getValue(block.index), onQuote = quoteWhole) { text ->
-                                AssistantTextContent(
-                                    content = if (momentsAssistant) text else text.replaceRegexes(
-                                        assistant, AssistantAffectScope.ASSISTANT, visual = true, lorebooks = settings.lorebooks,
-                                    ),
-                                    onClickCitation = handleClickCitation,
-                                    selectionEnabled = !loading && onQuote == null,
-                                    showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                                    showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
-                                    paragraphBubbleMode = momentsAssistant,
-                                    onTtsSpeak = onTtsSpeak,
-                                    renderScriptedHtml = assistant?.hasScriptedLorebookHtml(settings.lorebooks) == true,
-                                )
-                            }
-                        } else {
-                            val bubblePlan = assistantBubblePlans[block.index]
-                            val assistantContent = bubblePlan?.content ?: part.text.replaceRegexes(
-                                assistant = assistant,
-                                scope = AssistantAffectScope.ASSISTANT,
-                                visual = true,
-                                lorebooks = settings.lorebooks,
-                            )
-                            val renderScriptedHtml = assistant?.hasScriptedLorebookHtml(settings.lorebooks) == true
-                            if (bubblePlan != null && (bubblePlan.segments.isNotEmpty() || !imessageStyle)) {
-                                val segments = bubblePlan.segments
-                                AssistantTextContent(
-                                    content = assistantContent,
-                                    modifier = if (segments.isEmpty()) Modifier.bubbleClicks(null, quoteWhole) else Modifier,
-                                    onClickCitation = handleClickCitation,
-                                    selectionEnabled = !loading && (segments.isNotEmpty() || onQuote == null),
-                                    showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                                    showParagraphTtsButtons = segments.isNotEmpty() &&
-                                        settings.displaySetting.showParagraphTtsButtons,
-                                    paragraphBubbleMode = segments.isNotEmpty(),
-                                    imessageStyle = imessageStyle,
-                                    paragraphSegments = segments,
-                                    onQuote = onQuote,
-                                    onTtsSpeak = onTtsSpeak,
-                                    renderScriptedHtml = renderScriptedHtml,
-                                )
-                            } else if (imessageStyle) {
-                                ImessageBubble(
-                                    isUser = false,
-                                    onLongClick = quoteWhole,
-                                    modifier = Modifier.animateContentSize(),
-                                ) {
-                                    AssistantTextContent(
-                                        content = assistantContent,
-                                        onClickCitation = handleClickCitation,
-                                        selectionEnabled = !loading && onQuote == null,
-                                        showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                                        showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
-                                        paragraphBubbleMode = false,
-                                        onTtsSpeak = onTtsSpeak,
-                                        renderScriptedHtml = renderScriptedHtml,
-                                    )
-                                }
-                            } else if (settings.displaySetting.showAssistantBubble) {
-                                MessageBubbleSurface(
-                                    modifier = Modifier.animateContentSize(),
-                                    shape = ChatMessageBubbleShape,
-                                    containerColor = assistantMessageBubbleColor(),
-                                    onLongClick = quoteWhole,
-                                ) {
-                                    Column(modifier = Modifier.padding(8.dp)) {
-                                        AssistantTextContent(
-                                            content = assistantContent,
-                                            onClickCitation = handleClickCitation,
-                                            selectionEnabled = !loading && onQuote == null,
-                                            showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                                            showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
-                                            paragraphBubbleMode = false,
-                                            onTtsSpeak = onTtsSpeak,
-                                            renderScriptedHtml = renderScriptedHtml,
-                                        )
+                                    } else {
+                                        SelectionContainer {
+                                            userTextContent()
+                                        }
                                     }
                                 }
                             } else {
-                                AssistantTextContent(
-                                    content = assistantContent,
-                                    onClickCitation = handleClickCitation,
-                                    selectionEnabled = !loading && onQuote == null,
-                                    showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                                    showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons,
-                                    paragraphBubbleMode = false,
-                                    modifier = Modifier
-                                        .animateContentSize()
-                                        .bubbleClicks(null, quoteWhole),
-                                    onTtsSpeak = onTtsSpeak,
-                                    renderScriptedHtml = renderScriptedHtml,
+                                val segments = assistantBubblePlans[block.index to segmentIndex]
+                                // Moments text already went through the visual rules before sticker projection.
+                                val content = if (momentsAssistant) text else text.replaceRegexes(
+                                    assistant = assistant,
+                                    scope = AssistantAffectScope.ASSISTANT,
+                                    visual = true,
+                                    lorebooks = settings.lorebooks,
                                 )
+                                val paragraphMode = !segments.isNullOrEmpty()
+                                val renderAssistant: @Composable (Modifier) -> Unit = { modifier ->
+                                    AssistantTextContent(
+                                        content = content,
+                                        modifier = modifier,
+                                        onClickCitation = handleClickCitation,
+                                        selectionEnabled = !loading && (paragraphMode || onQuote == null),
+                                        showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
+                                        showParagraphTtsButtons = settings.displaySetting.showParagraphTtsButtons &&
+                                            (segments == null || paragraphMode || imessageStyle),
+                                        paragraphBubbleMode = paragraphMode,
+                                        imessageStyle = imessageStyle,
+                                        paragraphSegments = segments,
+                                        onQuote = onQuote,
+                                        onTtsSpeak = onTtsSpeak,
+                                        renderScriptedHtml = assistant?.hasScriptedLorebookHtml(settings.lorebooks) == true,
+                                    )
+                                }
+                                when {
+                                    paragraphMode -> renderAssistant(Modifier)
+                                    imessageStyle -> ImessageBubble(
+                                        isUser = false,
+                                        onLongClick = quoteWhole,
+                                        modifier = Modifier.animateContentSize(),
+                                    ) { renderAssistant(Modifier) }
+                                    momentsAssistant -> renderAssistant(Modifier.bubbleClicks(null, quoteWhole))
+                                    settings.displaySetting.showAssistantBubble -> MessageBubbleSurface(
+                                        modifier = Modifier.animateContentSize(),
+                                        shape = ChatMessageBubbleShape,
+                                        containerColor = assistantMessageBubbleColor(),
+                                        onLongClick = quoteWhole,
+                                    ) {
+                                        Column(Modifier.padding(8.dp)) { renderAssistant(Modifier) }
+                                    }
+                                    else -> renderAssistant(Modifier.animateContentSize().bubbleClicks(null, quoteWhole))
+                                }
                             }
+                        }
+                        val stickers = stickerParts[block.index]
+                        if (stickers == null) {
+                            renderText(0, part.text)
+                        } else {
+                            StickerContent(
+                                segments = stickers,
+                                isUser = role == MessageRole.USER,
+                                imessageStyle = imessageStyle,
+                                onQuote = quoteWhole,
+                                renderText = renderText,
+                            )
                         }
                     }
 
@@ -1265,7 +1212,29 @@ private val markdownCodeFenceLineRegex = Regex("^\\s{0,3}(`{3,}|~{3,}).*$")
 
 private const val MAX_ASSISTANT_TEXT_BUBBLES = 40
 
-private data class AssistantBubblePlan(val content: String, val segments: List<AssistantTextSegment>)
+internal fun planAssistantBubbles(
+    blocks: List<MessagePartBlock>,
+    stickers: Map<Int, List<StickerSegment>>,
+): Map<Pair<Int, Int>, List<AssistantTextSegment>> {
+    val runs = buildMap {
+        for (block in blocks) {
+            if (block !is MessagePartBlock.ContentBlock) continue
+            val text = block.part as? UIMessagePart.Text ?: continue
+            val parts = stickers[block.index] ?: listOf(StickerSegment(text.text))
+            parts.forEachIndexed { index, part ->
+                if (part.url == null && part.text.isNotBlank()) put(block.index to index, part.text)
+            }
+        }
+    }
+    // Reserve one bubble per text run so a long introduction cannot flatten replies after a sticker.
+    var remaining = MAX_ASSISTANT_TEXT_BUBBLES
+    var reserved = runs.size
+    return runs.mapValues { (_, text) ->
+        reserved--
+        val limit = if (remaining == 0) 0 else maxOf(1, remaining - reserved)
+        text.splitAssistantTextSegments(limit).also { remaining -= it.size }
+    }
+}
 
 internal fun List<UIMessagePart>.combineAdjacentAssistantTextParts(): List<UIMessagePart> = buildList {
     val text = StringBuilder()

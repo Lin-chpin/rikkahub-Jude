@@ -57,6 +57,7 @@ internal class ConversationPersistence(
             session.withPersistence {
                 if (session.deleted) return@withPersistence false
                 session.initializeState { loadPersistedConversation(session) ?: session.state.value }
+                hydrateIfNeeded(session)
                 var previous: Conversation? = null
                 val updated = session.updateState { current ->
                     // A cancelled generation can still publish its last frame before its job completes.
@@ -87,9 +88,9 @@ internal class ConversationPersistence(
 
     suspend fun appendUserMessage(
         conversationId: Uuid,
-        message: UIMessage,
+        node: MessageNode,
         prepare: (Conversation) -> Conversation,
-    ): Conversation = mutate(conversationId, message.toMessageNode(), prepare)
+    ): Conversation = mutate(conversationId, node, prepare)
 
     private suspend fun mutate(
         conversationId: Uuid,
@@ -103,9 +104,10 @@ internal class ConversationPersistence(
                 session.initializeState {
                     loadPersistedConversation(session) ?: session.state.value
                 }
-                hydrateIfNeeded(session)
+                if (appendedNode == null) hydrateIfNeeded(session)
                 var previous = session.state.value
                 var appendBaseline: PersistedConversationNodes? = null
+                var replacedNodes = false
                 val updated = session.updateState { current ->
                     previous = current
                     val draft = update(current)
@@ -115,7 +117,8 @@ internal class ConversationPersistence(
                         draft.compressedSummaryStateJson == current.compressedSummaryStateJson
                     ) draft.copy(compressedSummaryStateJson = null) else draft
                     // Streaming can change live nodes before the next full save. Only append to a known durable prefix.
-                    if (appendedNode != null && base.messageNodes === current.messageNodes) {
+                    replacedNodes = base.messageNodes !== current.messageNodes
+                    if (appendedNode != null && !replacedNodes) {
                         appendBaseline = session.persistedNodesOf(current)
                     }
                     if (appendedNode == null) base.normalizeCompressionState() else base.copy(
@@ -124,15 +127,23 @@ internal class ConversationPersistence(
                     ).normalizeCompressionState()
                 }
                 val baseline = appendBaseline
-                if (appendedNode != null && baseline != null) {
+                if (appendedNode != null) {
                     try {
                         // A cancelled send must still know whether the attachment reference was committed.
                         withContext(NonCancellable) {
-                            session.recordPersistedNodes(repository.appendMessageNode(updated, appendedNode, baseline))
+                            if (baseline == null) {
+                                persistConversationSnapshot(session, updated)
+                            } else {
+                                session.recordPersistedNodes(repository.appendMessageNode(updated, appendedNode, baseline))
+                            }
                         }
                     } catch (error: Exception) {
                         session.rollbackUncommittedState(updated, previous)
                         throw error
+                    }
+                    // A pure append never removes files. Avoid rescanning both histories on first save.
+                    if (replacedNodes) {
+                        checkFilesDelete(session.state.value, previous)
                     }
                 } else {
                     try {
@@ -165,20 +176,23 @@ internal class ConversationPersistence(
                 session.initializeState {
                     loadPersistedConversation(session) ?: session.state.value
                 }
-                hydrateIfNeeded(session)
                 persistConversationSnapshot(session, session.state.value)
             }
         }
     }
 
-    suspend fun updateStoredConversation(conversationId: Uuid, update: (Conversation) -> Conversation) {
+    suspend fun updateStoredConversation(
+        conversationId: Uuid,
+        metadataOnly: Boolean = false,
+        update: (Conversation) -> Conversation,
+    ) {
         val session = sessionFor(conversationId)
         session.withRefSuspend {
             session.withPersistence {
                 // An auxiliary request must not recreate a conversation deleted while it was running.
                 if (session.deleted || !repository.existsConversationById(conversationId)) return@withPersistence
                 session.initializeState { requireNotNull(loadPersistedConversation(session)) }
-                hydrateIfNeeded(session)
+                if (!metadataOnly) hydrateIfNeeded(session)
                 val updated = session.updateState { update(it).normalizeCompressionState() }
                 persistConversationSnapshot(session, updated)
             }
@@ -334,7 +348,16 @@ internal class ConversationPersistence(
     }
 
     private suspend fun persistConversationSnapshot(session: ConversationSession, conversation: Conversation) {
+        val baselineBeforeSave = session.persistedNodes()
+        if (conversation.hasUnloadedCompressedNodes && baselineBeforeSave?.visibleIndices != null &&
+            baselineBeforeSave.nodes.indices.all { baselineBeforeSave.nodes[it].id == conversation.messageNodes.getOrNull(it)?.id }
+        ) {
+            session.recordPersistedNodes(repository.saveVisibleChanges(conversation, baselineBeforeSave))
+            return
+        }
+        // Structural edits require the hidden rows before a full reconciliation.
         val toSave = if (conversation.hasUnloadedCompressedNodes) hydrateIfNeeded(session) else conversation
+        check(!toSave.hasUnloadedCompressedNodes)
         val exists = repository.existsConversationById(toSave.id)
         if (!exists && toSave.title.isBlank() && toSave.messageNodes.isEmpty()) return
         val baseline = if (exists) repository.updateConversation(toSave, session.persistedNodes())
@@ -359,8 +382,7 @@ internal class ConversationPersistence(
         session.withRefSuspend {
             session.withPersistence {
                 if (!session.deleted && session.getJob() === expectedJob) {
-                    val toSave = hydrateIfNeeded(session)
-                    persistConversationSnapshot(session, toSave)
+                    persistConversationSnapshot(session, session.state.value)
                 }
             }
         }

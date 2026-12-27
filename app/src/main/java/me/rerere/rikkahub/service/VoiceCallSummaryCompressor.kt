@@ -13,6 +13,14 @@ import me.rerere.rikkahub.data.model.CompressionTimeMode
 import me.rerere.rikkahub.data.model.instructions
 import kotlin.time.Clock
 
+// A dot between digits belongs to a date or decimal, not a list marker.
+private val callEventMarker = Regex("""^(?:\d+[、)）]|\d+[.．](?!\d)|•|\*\s|-\s)\s*(?=\S)""")
+
+private fun String.normalizeCallSummary(): String = lineSequence()
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .joinToString("\n") { it.replaceFirst(callEventMarker, "- ") }
+
 internal suspend fun ProviderManager.generateVoiceCallSummary(
     settings: Settings,
     messages: List<UIMessage>,
@@ -46,7 +54,7 @@ internal suspend fun compressVoiceCall(
     suspend fun summarize(content: String, task: String): String {
         val result = generate(prompt(content, "$task\n$VOICE_CALL_SUMMARY_FORMAT"))
         return checkNotNull(result?.takeIf { it.isNotBlank() }) { "未生成通话摘要" }
-            .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+            .normalizeCallSummary()
     }
 
     val draft = try {

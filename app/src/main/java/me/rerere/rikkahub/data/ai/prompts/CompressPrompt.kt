@@ -33,7 +33,10 @@ internal val VOICE_CALL_COMPRESS_PROMPT = """
 """.trimIndent()
 
 internal val VOICE_CALL_SUMMARY_FORMAT = """
-    用通话原语言直接输出一个紧凑自然段，约 300–500 个中文字，短通话可以更短。不要标题、列表或额外解释。
+    用通话原语言按事件首次讲到的顺序逐条输出，先讲的在前。每行一个事件，格式为「- 事件名：内容」。
+    同一事件在不同时间提到的细节合并到首次出现的那一条，讲清经过、因果、最终决定或未决事项，以更正后的信息为准。
+    事件名要具体简短，内容紧凑，短通话写 1–3 条即可，不为凑数拆分或补写。
+    不按事实、决定、待办等类别分栏，不加总标题、开场白、结语或额外解释。
 """.trimIndent()
 
 internal val DEFAULT_COMPRESS_PROMPT = """

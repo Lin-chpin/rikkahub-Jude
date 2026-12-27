@@ -527,6 +527,8 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
         }
 
+        is UIMessagePart.Video -> throw IllegalStateException("当前模型接口（Claude）不支持视频输入，请切换支持视频的全模态模型")
+
         else -> null
     }
 

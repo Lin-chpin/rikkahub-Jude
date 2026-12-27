@@ -28,15 +28,24 @@ class VoiceCallSummaryCompressorTest {
             prompts += it
             " 九点出发。\n\n 待确认。 "
         }
-        assertEquals("九点出发。 待确认。", result)
+        assertEquals("九点出发。\n待确认。", result)
         val prompt = prompts.single()
         listOf("[小林]: 开始", "[莉卡]: 截图显示九点", messages.first().createdAt.date.toString(),
             "小林 = the historical user speaker", "莉卡 = the historical assistant speaker",
-            "Fact quality rules:", "排除资料标记", "一个紧凑自然段", "300–500", "不要标题、列表",
+            "Fact quality rules:", "排除资料标记", "- 事件名：内容",
+            "通话原语言", "先讲的在前", "合并到首次出现", "短通话写 1–3 条", "不按事实",
         ).forEach { assertTrue(it, it in prompt) }
         listOf("工具回执", "emergent_memory", "memory_tool", "two compact sections", "compact bullets",
             "rolling summary", "Summary budget", "{speaker_rules}", "{fact_quality_rules}",
         ).forEach { assertFalse(it, it in prompt) }
+    }
+
+    @Test
+    fun normalizesListMarkersWithoutLosingEventOrderOrDecimalValues() = runBlocking {
+        val result = compressVoiceCall(call, speakers, known) {
+            " 1. 时间：九点\r\n\n2、集合：车站\n3) 车票：已买\n • 路线：东门\n* 费用：3.5 元\n-   温度：-2 度\n3.5 万元待确认 "
+        }
+        assertEquals("- 时间：九点\n- 集合：车站\n- 车票：已买\n- 路线：东门\n- 费用：3.5 元\n- 温度：-2 度\n3.5 万元待确认", result)
     }
 
     @Test
@@ -48,7 +57,7 @@ class VoiceCallSummaryCompressorTest {
             when {
                 "总结整通通话" in prompt -> throw HttpException("context_length_exceeded", statusCode = 400)
                 "Extract compact" in prompt -> {
-                    assertFalse("一个紧凑自然段" in prompt)
+                    assertFalse("- 事件名：内容" in prompt)
                     Regex("事件[0-9]").findAll(prompt).joinToString(" ") { it.value }
                 }
                 else -> "合并完成"
@@ -59,7 +68,7 @@ class VoiceCallSummaryCompressorTest {
         assertTrue(prompts.count { "Extract compact" in it } in 2..4)
         assertTrue(prompts.all { "排除资料标记" in it && "two compact sections" !in it })
         val merge = prompts.single { "合并同一通话" in it }
-        assertTrue("一个紧凑自然段" in merge)
+        assertTrue("- 事件名：内容" in merge)
         assertEquals(messages.indices.map { "事件$it" }, Regex("事件[0-9]").findAll(merge).map { it.value }.toList())
     }
 
@@ -100,7 +109,7 @@ class VoiceCallSummaryCompressorTest {
             val cleanup = prompts.last()
             assertTrue("<audit_hits>" in cleanup && "排除资料标记" in cleanup)
             assertTrue((target?.title ?: "pointer:") in cleanup)
-            assertTrue("$draft，周五出发。" in cleanup && "一个紧凑自然段" in cleanup)
+            assertTrue("$draft，周五出发。" in cleanup && "- 事件名：内容" in cleanup)
         }
     }
 

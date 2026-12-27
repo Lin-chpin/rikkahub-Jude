@@ -17,18 +17,20 @@ private val ttsQuotePairs = listOf(
 )
 
 private data class TtsQuotedContent(
-    val segments: List<String>,
+    val ranges: List<IntRange>,
     val hasUnclosedQuote: Boolean,
 )
 
 /** Extracts quoted segments while preserving their order in the source text. */
-fun String.extractTtsQuotedContent(): List<String> = extractTtsQuotedContentState().segments
+fun String.extractTtsQuotedContent(): List<String> = ttsQuotedRanges().map { substring(it) }
+
+internal fun String.ttsQuotedRanges(): List<IntRange> = extractTtsQuotedContentState().ranges
 
 /** An unfinished quote is not equivalent to a reply with no quotes. */
 fun String.hasUnclosedTtsQuote(): Boolean = extractTtsQuotedContentState().hasUnclosedQuote
 
 private fun String.extractTtsQuotedContentState(): TtsQuotedContent {
-    val result = mutableListOf<String>()
+    val result = mutableListOf<IntRange>()
     var activePair: QuotePair? = null
     var contentStart = -1
 
@@ -42,7 +44,7 @@ private fun String.extractTtsQuotedContentState(): TtsQuotedContent {
                 contentStart = index + 1
             }
         } else if (character == pair.closing) {
-            substring(contentStart, index).takeIf { it.isNotBlank() }?.let(result::add)
+            if ((contentStart until index).any { !this[it].isWhitespace() }) result += contentStart until index
             activePair = null
             contentStart = -1
         }

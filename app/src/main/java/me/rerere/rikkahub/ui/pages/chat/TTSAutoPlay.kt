@@ -10,11 +10,10 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.voice.chatVoiceReply
 import me.rerere.rikkahub.data.voice.hasChatVoiceReplyTool
+import me.rerere.rikkahub.data.voice.cachedVoiceSources
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.hooks.rememberChatTtsPlayback
 import me.rerere.rikkahub.utils.toChatTtsText
-import me.rerere.tts.model.AudioFormat
-import me.rerere.tts.model.CachedAudioSource
 
 @Composable
 fun TTSAutoPlay(
@@ -44,15 +43,7 @@ fun TTSAutoPlay(
                     var isFirstSpeak = true
                     assistantMessages.forEach { message ->
                         message.chatVoiceReply()?.let { reply ->
-                            val audios = reply.segments.flatMap { segment ->
-                                segment.audioSegments.map { audio ->
-                                    CachedAudioSource(
-                                        audioUri = audio.audioUri,
-                                        format = AudioFormat.valueOf(audio.format),
-                                        sampleRate = audio.sampleRate,
-                                    )
-                                }
-                            }
+                            val audios = reply.segments.flatMap { it.cachedVoiceSources() }
                             if (audios.isNotEmpty()) {
                                 tts.playCachedAudios(audios, flushCalled = isFirstSpeak)
                                 isFirstSpeak = false

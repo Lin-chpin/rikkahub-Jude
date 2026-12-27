@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.voice.withoutVoicePaceMarkers
 import me.rerere.rikkahub.utils.extractTtsQuotedContentAsText
 import me.rerere.rikkahub.utils.hasUnclosedTtsQuote
 
@@ -9,7 +10,8 @@ internal fun String.sanitizeVoiceCallTextForSpeech(
 ): String {
     if (isBlank()) return this
 
-    var text = removeVoiceCallEmojiCodePoints()
+    var text = withoutVoicePaceMarkers()
+        .removeVoiceCallEmojiCodePoints()
         .replace(VOICE_CALL_MARKDOWN_IMAGE_REGEX, "")
         .replace(VOICE_CALL_CODE_BLOCK_REGEX, "")
         .replace(VOICE_CALL_INLINE_CODE_REGEX, "")

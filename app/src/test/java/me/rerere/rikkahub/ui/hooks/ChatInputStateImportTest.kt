@@ -14,6 +14,21 @@ import org.junit.Test
 
 class ChatInputStateImportTest {
     @Test
+    fun widgetDraftDoesNotReleaseAnEditedMessagesAttachment() {
+        val state = ChatInputState()
+        val photo = UIMessagePart.Image(url = "file:///history.png")
+        val original = UIMessage.user("original").copy(parts = listOf(UIMessagePart.Text("original"), photo))
+        state.edit(original)
+        assertEquals(false, state.fillWidgetDraft("widget"))
+        assertEquals(original.id, state.editingMessage)
+        assertEquals("original", state.textContent.text.toString())
+        assertEquals(false, state.shouldDeleteFileOnRemove(photo))
+        state.clearInput()
+        assertEquals(true, state.fillWidgetDraft("widget"))
+        assertEquals("widget", state.textContent.text.toString())
+    }
+
+    @Test
     fun pendingStickersShareDraftWithTextQuoteAndFileWithoutBindingTypedTags() {
         val state = ChatInputState()
         val item = Sticker(url = "https://img.test/a", description = "开心")

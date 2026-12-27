@@ -1,11 +1,40 @@
 package me.rerere.rikkahub.ui.components.message
 
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AssistantTextSegmentsTest {
+    @Test
+    fun stickersPreserveParagraphOrderAndShareTheMessageLimit() {
+        val label = "[表情:开心]"
+        val before = (1..39).joinToString("\n\n") { "第$it 段" }
+        val after = "后续一\n\n后续二"
+        val blocks = listOf(UIMessagePart.Text(before + label + after)).groupMessageParts()
+        val sticker = UIMessageAnnotation.Sticker("id", "file:///face.png", label, "message", 0)
+        val projected = projectStickers(blocks, listOf(sticker))
+        val plans = planAssistantBubbles(blocks, projected)
+        assertEquals(setOf(0 to 0, 0 to 2), plans.keys)
+        assertEquals(before.splitAssistantTextSegments(), plans.getValue(0 to 0))
+        assertEquals(listOf(AssistantTextSegment.Paragraph(after)), plans.getValue(0 to 2))
+        assertEquals(40, plans.values.sumOf { it.size })
+    }
+
+    @Test
+    fun longIntroductionReservesBubblesAfterEachSticker() {
+        val label = "[表情:开心]"
+        val intro = (1..40).joinToString("\n\n") { "段落$it" }
+        val blocks = listOf(UIMessagePart.Text("$intro${label}中间${label}最后")).groupMessageParts()
+        val stickers = List(2) { UIMessageAnnotation.Sticker("$it", "file:///$it.png", label, "msg", it) }
+        val plans = planAssistantBubbles(blocks, projectStickers(blocks, stickers))
+        assertEquals(40, plans.values.sumOf { it.size })
+        assertEquals(intro.splitAssistantTextSegments(38), plans.getValue(0 to 0))
+        assertEquals(listOf(AssistantTextSegment.Paragraph("中间")), plans.getValue(0 to 2))
+        assertEquals(listOf(AssistantTextSegment.Paragraph("最后")), plans.getValue(0 to 4))
+    }
+
     @Test
     fun normalTenParagraphsAndExactlyFortyRemainSeparate() {
         for (count in listOf(10, 40)) {

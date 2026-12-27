@@ -27,6 +27,45 @@ import org.junit.Test
 
 class ChatVoiceReplyTest {
     @Test
+    fun voicePaceSurvivesSerializationAndAppliesToEveryAudioChunk() {
+        val reply = requireNotNull(parseChatVoiceReplyArguments(Json.parseToJsonElement(
+            """{"segments":[
+                {"type":"text","text":"[pace:slow]说明","pace":"fast"},
+                {"type":"voice","text":"[pace:fast][softly]第一句","pace":0.75},
+                {"type":"voice","text":"第二句","pace":"1.35"},
+                {"type":"voice","text":"[pace:slow]第三句"},
+                {"type":"voice","text":"[softly]第四句","pace":"normal"}
+            ]}"""
+        )))
+        val message = UIMessage.assistant("[pace:fast]前言")
+        val prepared = message.withChatVoiceReply(reply)
+        val segments = requireNotNull(prepared.chatVoiceReply()).segments
+        assertEquals(listOf(null, null, "0.75", "1.35", "slow", "normal"), segments.map { it.pace })
+        assertEquals(listOf("前言", "说明", "[softly]第一句"), segments.take(3).map { it.text })
+        assertFalse("pace" in prepared.toText())
+        assertFalse("pace" in message.withChatVoiceReplyPlainText(reply).toText())
+        val audio = ChatVoiceAudioSegment("第一句", "file:///voice.mp3", "MP3")
+        val voice = segments[2].copy(audioSegments = listOf(audio, audio))
+        val serialized = Json.encodeToString(ChatVoiceReplySegment.serializer(), voice)
+        val restored = Json.decodeFromString(ChatVoiceReplySegment.serializer(), serialized)
+        assertEquals(listOf(0.75f, 0.75f), restored.cachedVoiceSources().map { it.playbackSpeed })
+        assertTrue(segments.first().copy(audioSegments = listOf(audio)).cachedVoiceSources().isEmpty())
+        assertEquals(1f, segments.last().copy(audioSegments = listOf(audio)).cachedVoiceSources().single().playbackSpeed)
+    }
+
+    @Test
+    fun invalidPaceIsIgnoredAndLegacySegmentsStillPlay() {
+        val reply = requireNotNull(parseChatVoiceReplyArguments(Json.parseToJsonElement(
+            """{"segments":[{"type":"voice","text":"你好","pace":1.36},{"type":"voice","text":"在吗","pace":false}]}"""
+        )))
+        assertTrue(reply.segments.all { it.pace == null })
+        val legacy = Json.decodeFromString(ChatVoiceReplySegment.serializer(), """{"type":"VOICE","text":"[pace:1.2]你好"}""")
+        assertNull(legacy.pace)
+        val audio = ChatVoiceAudioSegment("你好", "file:///voice.mp3", "MP3")
+        assertEquals(1.2f, legacy.copy(audioSegments = listOf(audio)).cachedVoiceSources().single().playbackSpeed)
+    }
+
+    @Test
     fun missingMiniMaxVoiceKeepsChineseMessageAndCodeAfterToolRoundTrip() {
         val failure = TTSProviderException(TTSProviderKind.MINIMAX,
             providerCode = TTSProviderErrorCode.VOICE_NOT_FOUND, upstreamCode = "2054")

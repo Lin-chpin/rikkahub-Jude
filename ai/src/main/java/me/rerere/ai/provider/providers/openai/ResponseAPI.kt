@@ -49,6 +49,7 @@ import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.SSEEventSource
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
+import me.rerere.ai.util.encodeMedia
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import java.io.IOException
@@ -538,7 +539,9 @@ class ResponseAPI(
     }
 
     private fun JsonArrayBuilder.addUserItems(message: UIMessage) {
-        val contentParts = message.parts.filter { it is UIMessagePart.Text || it is UIMessagePart.Image }
+        val contentParts = message.parts.filter {
+            it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Video
+        }
         if (contentParts.isNotEmpty()) {
             addContentItem(message.role, contentParts)
         }
@@ -574,6 +577,16 @@ class ResponseAPI(
                                         put("type", "input_text")
                                         put("text", "Error: Failed to encode image to base64")
                                     }
+                                })
+                            }
+
+                            is UIMessagePart.Video -> {
+                                val encodedVideo = part.encodeMedia(withPrefix = true).getOrElse {
+                                    throw IllegalStateException("Failed to encode video: ${it.message}", it)
+                                }
+                                add(buildJsonObject {
+                                    put("type", "input_video")
+                                    put("video_url", encodedVideo.base64)
                                 })
                             }
 
@@ -915,7 +928,7 @@ private fun isModelAllowTemperature(model: Model): Boolean {
 }
 
 private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
-    val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image }.size
+    val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Video }.size
     val texts = filter { it is UIMessagePart.Text }.size
     return gonnaSend == texts && texts == 1
 }

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.core.net.toUri
+import androidx.compose.ui.text.font.FontStyle
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.supportsAudioInput
 import me.rerere.asr.LocalVadAudioRecorder
@@ -104,6 +105,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.GenerationTimingTrace
+import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.common.android.DiagnosticLogStore
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
@@ -139,6 +141,7 @@ import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.VOICE_CALL_UNAVAILABLE_MESSAGE
 import me.rerere.rikkahub.data.voice.voiceCallAudioTagFormatOrNull
 import me.rerere.rikkahub.data.voice.voiceCallDisplayTextOrPlainText
+import me.rerere.rikkahub.data.voice.withoutVoiceCallPaceMarkers
 import me.rerere.rikkahub.data.voice.withoutVoiceCallRealtimeEmotionMarker
 import me.rerere.rikkahub.data.voice.sanitizeVoiceCallTextForTranslation
 import me.rerere.rikkahub.data.voice.stripVoiceCallAudioTagsForDisplay
@@ -283,8 +286,6 @@ fun VoiceCallOverlay(
         onDispose { localVadRecorder.dispose() }
     }
     val audioTranscriptStates by AudioTranscriptCache.states.collectAsState()
-    // Observe transcript updates so user voice call bubbles refresh as soon as background ASR completes.
-    @Suppress("UNUSED_EXPRESSION") audioTranscriptStates
     val callModelSupportsImages = callModel?.supportsVoiceCallImages() == true
     val usesOcrFallback = remember(settings, callAssistant, callModelSupportsImages) {
         !callModelSupportsImages && settings.canUseVoiceCallVisuals(callAssistant)
@@ -358,6 +359,22 @@ fun VoiceCallOverlay(
         }
     }
 
+    var callError by remember(callId, conversation.id, isHistory) { mutableStateOf<String?>(null) }
+    if (!isHistory) {
+        val tracker = remember(callId, conversation.id) {
+            VoiceCallErrorTracker(conversation.id, callStartedAt, vm.errors.value)
+        }
+        LaunchedEffect(tracker, vm) {
+            vm.errors.collect { errors ->
+                tracker.newErrors(errors).forEach { event ->
+                    val explanation = event.error.voiceCallErrorExplanation()
+                    callError = explanation
+                    recordVoiceCallFlow("通话提示 $explanation ${event.error.safeFailureDiagnostic()}")
+                }
+            }
+        }
+    }
+
     LaunchedEffect(
         visualCameraState.enabled,
         visualCameraState.isFrontCamera,
@@ -422,10 +439,11 @@ fun VoiceCallOverlay(
     val currentAssistantId = currentAssistantMessage?.id?.toString()
     val currentAssistantRawText = currentAssistantMessage?.toText().orEmpty()
     val currentAssistantText = if (showRealtimeVoiceCallTags) {
-        currentAssistantRawText.withoutVoiceCallRealtimeEmotionMarker()
+        currentAssistantRawText.withoutVoiceCallRealtimeEmotionMarker().withoutVoiceCallPaceMarkers()
     } else {
         currentAssistantMessage?.voiceCallDisplayTextOrPlainText()
             ?.withoutVoiceCallRealtimeEmotionMarker()
+            ?.withoutVoiceCallPaceMarkers()
             .orEmpty()
     }
     val pendingUserInputText = keyboardInput.trim()
@@ -1349,7 +1367,7 @@ fun VoiceCallOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (aiReplyActive) {
+                    if (!isHistory) {
                         KeepScreenOn()
                     }
 
@@ -1445,6 +1463,27 @@ fun VoiceCallOverlay(
                         }
                     }
 
+                    callError?.let { message ->
+                        Surface(
+                            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = message,
+                                    modifier = Modifier.weight(1f).padding(start = 14.dp, top = 10.dp, bottom = 10.dp)
+                                        .heightIn(max = 96.dp).verticalScroll(rememberScrollState()),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                IconButton(onClick = { callError = null }) {
+                                    Icon(HugeIcons.Cancel01, contentDescription = "收起提示")
+                                }
+                            }
+                        }
+                    }
+
                     LazyColumn(
                         state = messageListState,
                         modifier = Modifier
@@ -1457,6 +1496,16 @@ fun VoiceCallOverlay(
                             items = visibleMessages,
                             key = { it.id.toString() },
                         ) { message ->
+                            if (isHistory && message.role == MessageRole.USER) {
+                                // 进程重启后缓存仅在磁盘，按可见记录加载，避免在组合期间读取音频文件。
+                                LaunchedEffect(message.parts) {
+                                    withContext(Dispatchers.IO) {
+                                        message.parts.filterIsInstance<UIMessagePart.Audio>().forEach { audio ->
+                                            AudioTranscriptCache.preload(context, audio.url)
+                                        }
+                                    }
+                                }
+                            }
                             val displayItems = message.voiceCallDisplayItems(
                                 audioSegmentsOverride = if (isHistory) {
                                     historyAudioSegmentsByMessageId[message.id.toString()].orEmpty()
@@ -1466,10 +1515,12 @@ fun VoiceCallOverlay(
                                 currentAssistantId = currentAssistantId,
                                 textGenerationPending = !isHistory && loadingJob != null,
                                 showAudioTags = showVoiceCallTags,
+                                transcriptState = { url -> audioTranscriptStates[url] ?: AudioTranscriptCache.getState(url) },
                             )
                             val fullReplyTranslationSource = message
                                 .voiceCallDisplayTextOrPlainText()
                                 .withoutVoiceCallRealtimeEmotionMarker()
+                                .withoutVoiceCallPaceMarkers()
                                 .voiceCallDisplaySegments()
                                 .joinToString("\n") { it.text }
                                 .sanitizeVoiceCallTextForTranslation()
@@ -1954,12 +2005,29 @@ private fun VoiceCallMessageBubble(
                         }
 
                         is VoiceCallDisplayItem.Text -> {
-                            Text(
-                                text = item.text,
+                            Column(
                                 modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = contentColor,
-                            )
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                item.listeningSense?.let { sense ->
+                                    Text(
+                                        text = sense,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontStyle = FontStyle.Italic,
+                                        color = contentColor.copy(alpha = 0.72f),
+                                    )
+                                }
+                                if (item.text.isNotBlank()) {
+                                    Text(text = item.text, style = MaterialTheme.typography.bodyLarge, color = contentColor)
+                                }
+                                item.sourceLabel?.let { label ->
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = contentColor.copy(alpha = 0.66f),
+                                    )
+                                }
+                            }
                         }
 
                         is VoiceCallDisplayItem.Image -> {

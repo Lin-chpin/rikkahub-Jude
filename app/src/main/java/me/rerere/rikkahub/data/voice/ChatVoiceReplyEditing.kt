@@ -10,13 +10,16 @@ import me.rerere.ai.ui.UIMessagePart
 
 fun UIMessage.withEditedChatVoiceReplySegments(segments: List<ChatVoiceReplySegment>): UIMessage {
     val original = chatVoiceReply() ?: return this
-    val updated = segments.filter { it.text.isNotBlank() }.map { segment ->
-        when {
-            segment.type == ChatVoiceReplySegmentType.TEXT -> segment.copy(audioSegments = emptyList(), translation = null)
-            original.segments.any { it.type == segment.type && it.text == segment.text && it.audioSegments == segment.audioSegments } -> segment
-            // Changed spoken words cannot retain an audio file saying the old words.
-            else -> segment.copy(type = ChatVoiceReplySegmentType.TEXT, audioSegments = emptyList(), translation = null)
+    val updated = segments.mapNotNull { segment ->
+        if (segment.text.isBlank()) return@mapNotNull null
+        val recorded = segment.type == ChatVoiceReplySegmentType.VOICE && original.segments.any {
+            it.type == segment.type && it.text == segment.text && it.audioSegments == segment.audioSegments
         }
+        if (recorded) return@mapNotNull segment
+        // Changed spoken words cannot retain an audio file saying the old words.
+        val text = segment.text.withoutLeakedVoicePace()
+        if (text.isBlank()) return@mapNotNull null
+        segment.copy(type = ChatVoiceReplySegmentType.TEXT, text = text, audioSegments = emptyList(), translation = null, pace = null)
     }
     require(updated.isNotEmpty()) { "Use delete reply to remove every segment" }
     val arguments = buildJsonObject {
@@ -25,6 +28,10 @@ fun UIMessage.withEditedChatVoiceReplySegments(segments: List<ChatVoiceReplySegm
                 add(buildJsonObject {
                     put("type", segment.type.name.lowercase())
                     put("text", segment.text)
+                    segment.pace?.toVoicePaceOrNull()?.let { pace ->
+                        val multiplier = pace.toFloatOrNull()
+                        if (multiplier == null) put("pace", pace) else put("pace", multiplier)
+                    }
                 })
             }
         })
@@ -47,7 +54,7 @@ internal fun UIMessage.withEditedChatVoiceReplyText(parts: List<UIMessagePart>):
     val segments = mutableListOf<ChatVoiceReplySegment>()
     var cursor = 0
     reply.segments.filter { it.type == ChatVoiceReplySegmentType.VOICE }.forEach { voice ->
-        val spokenText = voice.text.withoutFlexibleVoiceCallAudioTags()
+        val spokenText = voice.text.withoutVoicePaceMarkers().withoutFlexibleVoiceCallAudioTags()
         val start = text.indexOf(spokenText, cursor)
         require(start >= cursor) { "Edit voice replies with the segment editor to preserve recorded audio" }
         text.substring(cursor, start).trim().takeIf { it.isNotEmpty() }?.let {

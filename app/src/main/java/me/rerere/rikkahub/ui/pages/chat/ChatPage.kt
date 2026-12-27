@@ -43,10 +43,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -83,6 +85,7 @@ import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.hugeicons.stroke.Voice
 import me.rerere.rikkahub.ui.components.ai.InitialCompressionTimeModeDialog
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -98,6 +101,11 @@ import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.VOICE_CALL_UNAVAILABLE_MESSAGE
 import me.rerere.rikkahub.ui.components.ai.ChatInput
+import me.rerere.ai.provider.ProviderManager
+import me.rerere.rikkahub.service.widgetAnswer
+import me.rerere.rikkahub.ui.components.richtext.LocalWidgetAnswer
+import me.rerere.rikkahub.ui.components.richtext.LocalInteractiveWidgetEnabled
+import me.rerere.rikkahub.ui.components.richtext.LocalInteractiveWidgetSendPrompt
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
 import me.rerere.rikkahub.ui.components.ui.RikkaConfirmDialog
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -207,6 +215,9 @@ fun ChatPage(
         windowAdaptiveInfo.width > windowAdaptiveInfo.height && windowAdaptiveInfo.width >= 1100.dp
 
     val inputState = vm.inputState
+    LaunchedEffect(inputState) {
+        snapshotFlow { inputState.textContent.text.toString() }.collect { inputState.observeWidgetDraft(it) }
+    }
     androidx.compose.runtime.DisposableEffect(inputState, conversation.id) {
         onDispose { inputState.quotedMessage = null }
     }
@@ -435,6 +446,10 @@ private fun ChatPageContent(
         }
     }
     val assistant = setting.getAssistantById(conversation.assistantId) ?: setting.getCurrentAssistant()
+    val widgetProviders: ProviderManager = koinInject()
+    val widgetAnswerHandler = remember(setting, assistant, widgetProviders) {
+        { question: String -> widgetAnswer(setting, assistant, widgetProviders, question) }
+    }
     val incomingVoiceCall = conversation.currentMessages
         .pendingIncomingVoiceCall()
         ?.takeUnless { it.toolCallId == handledIncomingVoiceCallId || it.toolCallId == heartbeatAnswerId }
@@ -712,6 +727,17 @@ private fun ChatPageContent(
             },
             containerColor = Color.Transparent,
         ) { innerPadding ->
+            CompositionLocalProvider(
+                LocalWidgetAnswer provides widgetAnswerHandler.takeIf { LocalToolOption.InteractiveWidget in assistant.localTools },
+                LocalInteractiveWidgetEnabled provides (LocalToolOption.InteractiveWidget in assistant.localTools),
+                LocalInteractiveWidgetSendPrompt provides { prompt ->
+                    if (inputState.fillWidgetDraft(prompt)) {
+                        toaster.show("已填入输入框，可修改或点发送")
+                    } else {
+                        toaster.show("请先完成或取消消息编辑")
+                    }
+                },
+            ) {
             ChatList(
                 innerPadding = innerPadding,
                 conversation = conversation.forNormalChatDisplay(routeTargetNodeId),
@@ -812,6 +838,7 @@ private fun ChatPageContent(
                     vm.updateConversation { it.copy(customSystemPrompt = newPrompt) }
                 },
             )
+            }
         }
         VoiceCallOverlay(
             visible = voiceCallVisible,

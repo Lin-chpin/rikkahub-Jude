@@ -1,11 +1,12 @@
 package me.rerere.rikkahub.ui.components.message
 
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -43,16 +44,20 @@ internal fun projectStickers(parts: List<MessagePartBlock>, annotations: List<UI
 @Composable
 internal fun StickerContent(
     segments: List<StickerSegment>,
+    isUser: Boolean,
+    imessageStyle: Boolean,
     onQuote: (() -> Unit)? = null,
-    onTextClick: (() -> Unit)? = null,
-    renderText: @Composable (String) -> Unit,
+    renderText: @Composable (Int, String) -> Unit,
 ) {
-    Column {
-        for (segment in segments) {
+    Column(
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(if (imessageStyle) 5.dp else 8.dp),
+    ) {
+        for ((index, segment) in segments.withIndex()) {
             val url = segment.url
             if (url == null) {
                 if (segment.text.isNotBlank()) {
-                    Box(Modifier.bubbleClicks(onTextClick, onQuote)) { renderText(segment.text) }
+                    renderText(index, segment.text)
                 }
                 continue
             }

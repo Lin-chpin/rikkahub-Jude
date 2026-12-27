@@ -39,13 +39,13 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Pause
 import me.rerere.hugeicons.stroke.Play
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.voice.cachedVoiceSources
 import me.rerere.rikkahub.data.voice.withoutFlexibleVoiceCallAudioTags
+import me.rerere.rikkahub.data.voice.withoutVoicePaceMarkers
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 import me.rerere.rikkahub.ui.theme.liquidGlassChrome
 import me.rerere.rikkahub.ui.pages.chat.estimateVoiceCallDurationSeconds
-import me.rerere.tts.model.AudioFormat
-import me.rerere.tts.model.CachedAudioSource
 import me.rerere.tts.model.PlaybackStatus
 import java.util.Locale
 
@@ -65,7 +65,9 @@ internal fun ChatVoiceMessageBubble(
     var textExpanded by remember { mutableStateOf(false) }
     var voicePlaybackSessionId by remember { mutableStateOf<Long?>(null) }
     val audioReady = segment.audioSegments.isNotEmpty()
-    val speechText = remember(segment.text) { segment.text.withoutFlexibleVoiceCallAudioTags() }
+    val speechText = remember(segment.text) {
+        segment.text.withoutVoicePaceMarkers().withoutFlexibleVoiceCallAudioTags()
+    }
     val displayText = remember(segment.text, hideAudioTags) { segment.transcriptForDisplay(hideAudioTags) }
     val hasTranscript = !hideAudioTags || displayText.isNotBlank()
     val durationSeconds = remember(speechText) {
@@ -104,15 +106,7 @@ internal fun ChatVoiceMessageBubble(
                             isPaused -> tts.resume()
                             audioReady -> {
                                 textExpanded = true
-                                voicePlaybackSessionId = tts.playCachedAudios(
-                                    segment.audioSegments.map { audio ->
-                                        CachedAudioSource(
-                                            audioUri = audio.audioUri,
-                                            format = AudioFormat.valueOf(audio.format),
-                                            sampleRate = audio.sampleRate,
-                                        )
-                                    },
-                                )
+                                voicePlaybackSessionId = tts.playCachedAudios(segment.cachedVoiceSources())
                             }
                         }
                     },

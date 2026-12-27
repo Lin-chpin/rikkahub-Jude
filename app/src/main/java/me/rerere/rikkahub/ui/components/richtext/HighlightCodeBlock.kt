@@ -106,7 +106,10 @@ fun HighlightCodeBlock(
     val navController = LocalNavController.current
     val context = LocalContext.current
     val settings = LocalSettings.current
+    val interactiveWidgetEnabled = LocalInteractiveWidgetEnabled.current
+    val interactiveWidgetSendPrompt = LocalInteractiveWidgetSendPrompt.current
     val normalizedLanguage = remember(language) { language.lowercase() }
+    val isInteractiveWidget = completeCodeBlock && normalizedLanguage == "html-widget" && interactiveWidgetEnabled
     val canInlinePreview = completeCodeBlock && normalizedLanguage in PREVIEWABLE_LANGUAGES
     var previewMode by remember(canInlinePreview, code, normalizedLanguage) {
         mutableStateOf(canInlinePreview)
@@ -132,6 +135,15 @@ fun HighlightCodeBlock(
                 }
             }
         }
+    }
+
+    if (isInteractiveWidget) {
+        InteractiveWidgetCard(
+            html = code,
+            onSendPrompt = interactiveWidgetSendPrompt,
+            modifier = modifier,
+        )
+        return
     }
 
     Column(

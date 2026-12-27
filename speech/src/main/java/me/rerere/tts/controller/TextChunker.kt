@@ -6,6 +6,20 @@ package me.rerere.tts.controller
 class TextChunker(
     private val maxChunkLength: Int = 150
 ) {
+    internal fun playbackChunks(
+        text: String,
+        chunked: Boolean,
+        emotion: String?,
+        preferStreaming: Boolean,
+        playbackSpeed: Float?,
+    ): List<TtsChunk> {
+        if (text.isBlank()) return emptyList()
+        val chunks = if (chunked) split(text) else listOf(TtsChunk(text = text.trim(), index = 0))
+        return chunks.map {
+            it.copy(emotion = emotion, preferStreaming = preferStreaming, playbackSpeed = playbackSpeed)
+        }
+    }
+
     fun split(text: String): List<TtsChunk> {
         if (text.isBlank()) return emptyList()
 
@@ -43,5 +57,6 @@ data class TtsChunk(
     val text: String,
     val emotion: String? = null,
     val preferStreaming: Boolean = false,
+    val playbackSpeed: Float? = null,
 )
 

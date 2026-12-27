@@ -242,7 +242,9 @@ class ConversationRepository(
             nodeId == null || nodeId !in compressedIds
         }
         val unloadedCount = meta.size - visibleMeta.size
-        if (unloadedCount <= 0 || visibleMeta.isEmpty()) {
+        if (unloadedCount <= 0 || visibleMeta.isEmpty() || unloadedCount != compressedIds.size ||
+            meta.indices.any { meta[it].nodeIndex != it }
+        ) {
             return@withTransaction getPersistedConversation(uuid)
         }
         val favoriteNodeIds = favoriteDAO
@@ -267,7 +269,10 @@ class ConversationRepository(
             hasUnloadedCompressedNodes = true,
             unloadedCompressedNodeCount = unloadedCount,
         )
-        conversation to null
+        if (conversation.messageNodes.size != visibleMeta.size) return@withTransaction getPersistedConversation(uuid)
+        conversation to PersistedConversationNodes(
+            conversation.messageNodes, replacementToken, visibleMeta.map { it.nodeIndex },
+        )
     }
 
     suspend fun existsConversationById(uuid: Uuid): Boolean {
@@ -276,6 +281,7 @@ class ConversationRepository(
 
     internal suspend fun insertConversation(conversation: Conversation): PersistedConversationNodes =
         database.withTransaction {
+            check(!conversation.hasUnloadedCompressedNodes)
             conversationDAO.insert(
                 conversationToConversationEntity(conversation)
             )
@@ -358,7 +364,8 @@ class ConversationRepository(
         baseline: PersistedConversationNodes?,
     ) {
         val conversationId = conversation.id.toString()
-        val plan = if (baseline != null && baseline.replacementToken === replacementToken) {
+        check(!conversation.hasUnloadedCompressedNodes)
+        val plan = if (baseline != null && baseline.visibleIndices == null && baseline.replacementToken === replacementToken) {
             createMessageNodeSyncPlan(baseline.nodes, conversation.messageNodes) { index, node ->
                 messageNodeToEntity(conversationId, index, node)
             }
@@ -384,18 +391,66 @@ class ConversationRepository(
         )
     }
 
+    // Only update known visible rows or add new tail rows. Hidden rows never enter a deletion diff.
+    internal suspend fun saveVisibleChanges(
+        conversation: Conversation,
+        baseline: PersistedConversationNodes,
+    ): PersistedConversationNodes = database.withTransaction {
+        val indices = checkNotNull(baseline.visibleIndices)
+        val nodes = conversation.messageNodes
+        val id = conversation.id.toString()
+        check(conversation.hasUnloadedCompressedNodes && baseline.replacementToken === replacementToken)
+        check(indices.size == baseline.nodes.size && nodes.size >= indices.size)
+        check(conversationDAO.existsById(id))
+        val updates = mutableListOf<MessageNodeEntity>()
+        val inserts = mutableListOf<MessageNodeEntity>()
+        nodes.forEachIndexed { index, node ->
+            if (index < indices.size) {
+                val previous = baseline.nodes[index]
+                check(node.id == previous.id)
+                if (node !== previous && node != previous) {
+                    updates += messageNodeToEntity(id, indices[index], node)
+                }
+            } else {
+                inserts += messageNodeToEntity(id, conversation.storedNodeIndex(index), node)
+            }
+        }
+        conversationDAO.update(conversationMetadataEntity(conversation))
+        if (updates.isNotEmpty()) messageNodeDAO.updateAll(updates)
+        if (inserts.isNotEmpty()) messageNodeDAO.insertNewAll(inserts)
+        if (updates.isNotEmpty() || inserts.isNotEmpty()) {
+            messageFtsManager.enqueueUpdate(
+                id, MessageFtsChanges(
+                    added = inserts.mapTo(mutableSetOf(), MessageNodeEntity::id),
+                    touched = updates.mapTo(mutableSetOf(), MessageNodeEntity::id),
+                ),
+            )
+        }
+        baseline.copy(nodes = nodes, visibleIndices = indices + inserts.map { it.nodeIndex })
+    }
+
     internal suspend fun appendMessageNode(
         conversation: Conversation,
         node: MessageNode,
         baseline: PersistedConversationNodes,
     ): PersistedConversationNodes = database.withTransaction {
+        val indices = baseline.visibleIndices
+        check(conversation.hasUnloadedCompressedNodes == (indices != null))
         if (baseline.replacementToken === replacementToken) {
             val conversationId = conversation.id.toString()
-            val entity = messageNodeToEntity(conversationId, conversation.messageNodes.lastIndex, node)
+            val tail = conversation.storedNodeIndex(conversation.messageNodes.lastIndex)
+            val entity = messageNodeToEntity(conversationId, tail, node)
+            if (indices != null) {
+                check(indices.size == conversation.messageNodes.lastIndex && conversationDAO.existsById(conversationId))
+            }
             conversationDAO.update(conversationMetadataEntity(conversation))
             messageNodeDAO.insertNewAll(listOf(entity))
             messageFtsManager.enqueueUpdate(conversationId, MessageFtsChanges(added = setOf(entity.id)))
+            if (indices != null) {
+                return@withTransaction baseline.copy(nodes = conversation.messageNodes, visibleIndices = indices + tail)
+            }
         } else {
+            check(indices == null)
             updateConversationInTransaction(conversation, baseline = null)
         }
         persistedNodes(conversation)
@@ -633,7 +688,16 @@ class ConversationRepository(
 
 private data class LoadedMessageNodes(val nodes: List<MessageNode>, val hasCanonicalOrder: Boolean)
 
-internal data class PersistedConversationNodes(val nodes: List<MessageNode>, val replacementToken: Any)
+// Only new tail rows have all hidden rows before them. Existing rows use the original DAO indices.
+internal fun Conversation.storedNodeIndex(visibleTailIndex: Int): Int =
+    visibleTailIndex + unloadedCompressedNodeCount
+
+internal data class PersistedConversationNodes(
+    val nodes: List<MessageNode>,
+    val replacementToken: Any,
+    // Null means all rows are loaded. Compressed rows may be interleaved with visible ones.
+    val visibleIndices: List<Int>? = null,
+)
 
 /**
  * 轻量级的会话查询结果，不包含 nodes 和 suggestions 字段

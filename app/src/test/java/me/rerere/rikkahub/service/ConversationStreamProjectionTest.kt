@@ -76,6 +76,11 @@ class ConversationStreamProjectionTest {
         val keep = MessageNode.of(UIMessage.user("keep"))
         val base = Conversation.ofId(Uuid.random(), messages = listOf(before) + call("a") + after + keep + call("b"))
             .withStandaloneVoiceCallSummary("a", "first")!!.withStandaloneVoiceCallSummary("b", "second")!!
+        for (events in listOf("- 进度：已完成", "进度：已完成\n复核：周五", "- 进度：已完成\n- 复核：周五")) {
+            val updated = base.withStandaloneVoiceCallSummary("a", events)!!
+            val messages = updated.selectCompressionHistory(1, true).messages
+            assertEquals(listOf("before", "[语音通话摘要]\n$events", "after"), messages.map { it.toText() })
+        }
         val selection = base.selectCompressionHistory(1, true)
         assertEquals(listOf("before", "[语音通话摘要] first", "after"), selection.messages.map { it.toText() })
         val ids = selection.nodes.mapTo(mutableSetOf()) { it.id }

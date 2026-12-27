@@ -74,8 +74,8 @@ internal class MidTurnAutoCompression(
             compress(plan.copy(keepRecentMessages = keep), config, protectedCount.coerceAtLeast(2)).getOrThrow()
             currentCoroutineContext().ensureActive()
             val updated = currentConversation()
-            val version = compressionUsageContextVersion(updated.compressedSummary, updated.activeCompressedMessageNodeIds)
-            val oldVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.activeCompressedMessageNodeIds)
+            val version = compressionUsageContextVersion(updated.compressedSummary, updated.compressionContextNodeIds)
+            val oldVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.compressionContextNodeIds)
             if (version == oldVersion) {
                 compressionUseless = true
                 null

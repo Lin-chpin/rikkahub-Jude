@@ -35,6 +35,7 @@ class ChatVoiceReplyAudioGenerator(
         onlyReadQuoted: Boolean,
     ): List<ChatVoiceReplyAudioGroup> {
         val speechText = text
+            .withoutVoicePaceMarkers()
             .sanitizeVoiceCallTextForSpeech()
             .toChatTtsText(
                 ttsOnlyReadQuoted = onlyReadQuoted,

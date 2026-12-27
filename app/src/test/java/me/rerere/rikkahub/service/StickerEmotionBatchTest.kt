@@ -100,10 +100,10 @@ class StickerEmotionBatchTest {
         val result = applyStickerEmotions(
             listOf(first.copy(group = "新建分组"), empty, stale.copy(description = "改过了")),
             listOf(
-                StickerEmotionSuggestion(first, listOf("陶醉", "害羞")),
-                StickerEmotionSuggestion(empty, emptyList()),
-                StickerEmotionSuggestion(stale, listOf("陶醉", "害羞")),
-                StickerEmotionSuggestion(missing, listOf("陶醉", "害羞")),
+                StickerEmotionPreview(first).withSuggestion(listOf("陶醉", "害羞")),
+                StickerEmotionPreview(empty).withSuggestion(emptyList()),
+                StickerEmotionPreview(stale).withSuggestion(listOf("陶醉", "害羞")),
+                StickerEmotionPreview(missing).withSuggestion(listOf("陶醉", "害羞")),
             ),
         )
         assertEquals(2, result.skipped)
@@ -112,5 +112,55 @@ class StickerEmotionBatchTest {
         assertEquals(stale.copy(description = "改过了"), result.stickers[2])
         assertNull(stickerEmotionTagsFromInput("开心，开心"))
         assertEquals(listOf("开心", "高兴"), stickerEmotionTagsFromInput(" 开心、高兴 "))
+    }
+
+    @Test fun failedAndEmptySuggestionsAllowManualTagsAndIgnoreRetries() {
+        val sticker = Sticker(url = "one", description = "发呆")
+        for (response in listOf(null, emptyList<String>())) {
+            val failed = StickerEmotionPreview(sticker).withSuggestion(response)
+            assertEquals(true, failed.failed)
+            assertFalse(failed.checked)
+            val edited = requireNotNull(failed.edited(0, " Calm "))
+            assertNull(edited.edited(1, "calm"))
+            assertNull(edited.edited(1, "开心、委屈"))
+            assertNull(edited.edited(1, " "))
+            assertFalse(edited.failed)
+            assertEquals(edited, edited.withSuggestion(listOf("开心", "害羞")))
+            assertEquals(edited, edited.withSuggestion(null))
+            val saved = applyStickerEmotions(listOf(sticker), listOf(edited))
+            assertEquals(listOf("Calm"), saved.stickers.single().emotionTags)
+            assertFalse(requireNotNull(edited.edited(0, null)).checked)
+        }
+    }
+
+    @Test fun editingAndClearingReplaceOnlySelectedTagsAndSkipConcurrentChanges() {
+        val sticker = Sticker(url = "one", description = "发呆", emotionTags = listOf("惊讶"))
+        val suggested = StickerEmotionPreview(sticker).withSuggestion(listOf("喜欢", "心动"))
+        val edited = requireNotNull(suggested.edited(0, "开心")?.edited(1, null)?.edited(1, "害羞"))
+        val clear = requireNotNull(StickerEmotionPreview(sticker).withSuggestion(null).edited(0, null))
+        val latest = sticker.copy(lastUsedAt = 99, enabled = false)
+        fun save(row: StickerEmotionPreview) = applyStickerEmotions(listOf(latest), listOf(row)).stickers.single()
+        assertEquals(latest.copy(emotionTags = listOf("开心", "害羞")), save(edited))
+        assertEquals(latest.copy(emotionTags = emptyList()), save(clear))
+        assertEquals(latest, save(clear.copy(checked = false)))
+        for (other in listOf(latest.copy(emotionTags = listOf("新词")), latest.copy(url = "new"))) {
+            val result = applyStickerEmotions(listOf(other), listOf(clear))
+            assertEquals(1, result.skipped)
+            assertEquals(other, result.stickers.single())
+        }
+    }
+
+    @Test fun suggestionsRespectCapacityWithoutSilentlyTruncatingLegacyTags() {
+        val existing = List(5) { "word $it" }
+        val sticker = Sticker(url = "one", description = "发呆", emotionTags = existing)
+        val full = StickerEmotionPreview(sticker).withSuggestion(listOf("WORD 1", "开心", "心动"))
+        assertEquals(existing + "开心", full.tags)
+        assertNull(full.edited(6, "惊讶"))
+        val legacy = sticker.copy(emotionTags = existing + listOf("惊讶", "害羞"))
+        val preview = StickerEmotionPreview(legacy).withSuggestion(listOf("开心", "心动"))
+        assertFalse(preview.selectable)
+        assertEquals(legacy.emotionTags, preview.tags)
+        val reduced = requireNotNull(preview.edited(6, null))
+        assertEquals(existing + "惊讶", applyStickerEmotions(listOf(legacy), listOf(reduced)).stickers.single().emotionTags)
     }
 }

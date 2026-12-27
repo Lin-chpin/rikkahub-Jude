@@ -2,6 +2,27 @@ package me.rerere.rikkahub.service
 
 private const val ACTIVE_VOICE_CALL_REPLY_CHARACTER_LIMIT = 200
 
+private const val VOICE_PLAYBACK_PACE_PROTOCOL = """
+[VOICE_PLAYBACK_PACE_PROTOCOL]
+Only during this call, prefix a spoken sentence with [pace:slow] (gentle, tired), [pace:fast] (excited, urgent), or [speed:1.12] (0.75–1.35) when appropriate. Omit for normal speech. Never put controls in transcripts, tool arguments, or written replies.
+"""
+
+internal fun ChatRequestMode.voicePaceProtocol(state: VoiceCallRuntimeState): String? =
+    if (this == ChatRequestMode.VoiceCall && state == VoiceCallRuntimeState.ACTIVE) {
+        VOICE_PLAYBACK_PACE_PROTOCOL.trimIndent()
+    } else null
+
+internal const val INTERACTIVE_WIDGET_PROTOCOL = """
+[INTERACTIVE_WIDGET_PROTOCOL]
+When an interactive UI (chart, calculator, timer, poll, game, form, or visual demo) genuinely helps the user, you may output a self-contained single-file HTML block fenced as ```html-widget.
+Rules:
+- Keep it completely self-contained with inline CSS/JS; do NOT load external CDN scripts, stylesheets, or fonts.
+- Use the injected theme CSS variables (`--bg`, `--surface`, `--surface-variant`, `--surface-border`, `--text`, `--text-muted`, `--primary`, `--primary-soft`, `--primary-text`) so light and dark themes match automatically.
+- Choose actions per task. Prefer local JS for preset answers, switching, scoring and calculations. Update the widget directly, without a model request.
+- Only for open-ended follow-ups, call window.RikkaWidget.setActions(question, label, draft) on render and whenever the selection changes. This configures native buttons below your HTML, never sends directly. Use a short self-contained question with only relevant widget data (no history or secrets), a short action label like "排路线", and an optional editable chat draft. Omit unwanted actions with empty strings. Do not duplicate native buttons. AI streams inside the card only after the user taps the marked AI button.
+- You may optionally call `window.RikkaWidget.sendPrompt(text)` inside user click handlers to place a concise option draft in the user's input box. The user may edit it and must confirm by tapping Send. Never assume the choice was sent.
+"""
+
 internal enum class VoiceCallRuntimeState {
     ACTIVE,
     ENDED,

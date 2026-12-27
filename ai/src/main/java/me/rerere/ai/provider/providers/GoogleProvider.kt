@@ -58,6 +58,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.EncodedImage
 import me.rerere.ai.util.encodeAudioBase64
 import me.rerere.ai.util.encodeBase64
+import me.rerere.ai.util.encodeMedia
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.reportedProviderError
@@ -976,13 +977,14 @@ class GoogleProvider(
         }
 
         is UIMessagePart.Video -> {
-            encodeBase64(false).getOrNull()?.let { base64Data ->
-                buildJsonObject {
-                    put("inlineData", buildJsonObject {
-                        put("mimeType", "video/mp4")
-                        put("data", base64Data)
-                    })
-                }
+            val encodedVideo = encodeMedia(withPrefix = false).getOrElse {
+                throw IllegalStateException("Failed to encode video: ${it.message}", it)
+            }
+            buildJsonObject {
+                put("inlineData", buildJsonObject {
+                    put("mimeType", encodedVideo.mimeType)
+                    put("data", encodedVideo.base64)
+                })
             }
         }
 

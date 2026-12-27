@@ -25,6 +25,19 @@ class StickerMatchingTest {
         assertTrue(localStickerMatches("期待", listOf(tagged.copy(enabled = false))).isEmpty())
     }
 
+    @Test fun reliableMoodMatchesShareOnePoolButConcreteScenesStayPrecise() {
+        val pool = listOf(sticker("开心"), sticker("开心的猫"), sticker("歪头").copy(emotionTags = listOf("开心")), sticker("高兴"))
+        val excluded = listOf(sticker("不开心"), sticker("没有开心"), sticker("不快乐"),
+            sticker("难过").copy(emotionTags = listOf("不开心")), sticker("嘿嘿").copy(enabled = false))
+        assertEquals(pool, localStickerMatches("开心", pool + excluded))
+        val custom = listOf(sticker("期待"), sticker("双眼发光").copy(emotionTags = listOf("期待")))
+        assertEquals(custom, localStickerMatches("期待", custom))
+        val exact = sticker("趴桌")
+        assertEquals(listOf(exact), localStickerMatches("趴桌", listOf(exact, sticker("趴在桌上"))))
+        val scene = sticker("开心的猫趴桌")
+        assertEquals(listOf(scene), localStickerMatches(scene.description, pool + scene))
+    }
+
     @Test fun longSceneMatchesEmotionWithoutOverlappingCharacters() {
         val proud = sticker("就狂，咋滴？")
         val cute = sticker("萌萌哒")
@@ -32,10 +45,8 @@ class StickerMatchingTest {
         val reply = UIMessage.assistant("[表情:$scene]")
         for (expected in listOf(proud, cute)) {
             val used = mutableSetOf<String>()
-            val unmatched = mutableSetOf<String>()
-            val result = reply.bindStickers(listOf(sticker("好难过"), expected), used, unmatched = unmatched)
+            val result = reply.bindStickers(listOf(sticker("好难过"), expected), used)
             assertEquals(expected.id, (result.annotations.single() as UIMessageAnnotation.Sticker).stickerId)
-            assertTrue(unmatched.isEmpty())
             assertEquals(setOf(expected.id), used)
         }
     }
@@ -50,10 +61,8 @@ class StickerMatchingTest {
         assertEquals(library, library.filterStickers(null, "托腮"))
 
         val reply = UIMessage.assistant("[表情:心动]")
-        val unmatched = mutableSetOf<String>()
-        val bound = reply.bindStickers(library, mutableSetOf(), unmatched = unmatched)
+        val bound = reply.bindStickers(library, mutableSetOf())
         assertEquals(scene.id, (bound.annotations.single() as UIMessageAnnotation.Sticker).stickerId)
-        assertTrue(unmatched.isEmpty())
     }
 
     @Test fun aPoseAloneOrAnExplicitlyMissingHeartDoesNotImplyAffection() {
@@ -64,33 +73,35 @@ class StickerMatchingTest {
         assertEquals(listOf(library.last()), localStickerMatches("趴桌", library))
     }
 
-    @Test fun exactMatchWinsAndGroupsAreIgnored() {
+    @Test fun wholeEmotionIncludesSynonymsAndIgnoresGroupNames() {
         val exact = sticker("撒娇")
         val others = listOf(sticker("萌萌哒"), sticker("好困").copy(group = "撒娇"))
-        assertEquals(listOf(exact), localStickerMatches("撒娇", others + exact))
+        assertEquals(listOf(others.first(), exact), localStickerMatches("撒娇", others + exact))
         assertEquals(listOf(others.first()), localStickerMatches("撒娇", others + exact.copy(enabled = false)))
         assertTrue(localStickerMatches("开心", listOf(sticker("不开心"))).isEmpty())
         assertTrue(localStickerMatches("一只小猫", listOf(sticker("一只小狗"))).isEmpty())
     }
 
-    @Test fun semanticFallbackOnlyFillsNewUnmatchedTagsAndCachesByRoute() = runBlocking {
+    @Test fun semanticRetrievalPrioritizesEmptyPoolsAndCachesByRoute() = runBlocking {
         val exact = sticker("委屈")
         val other = sticker("海边")
         val library = listOf(exact, other, sticker("禁用").copy(enabled = false), sticker("https://private.test"))
         val reply = UIMessage.assistant("[表情:委屈][表情:沙滩]")
-        val unmatched = mutableSetOf<String>()
-        val used = mutableSetOf<String>()
-        val local = reply.bindStickers(library, used, unmatched = unmatched)
-        assertEquals(setOf("沙滩"), unmatched)
+        val unmatched = linkedSetOf<String>()
+        bindStickerMessages(listOf(reply), library, null) { queries ->
+            unmatched.addAll(queries)
+            emptyMap()
+        }
+        assertEquals(listOf("沙滩", "委屈"), unmatched.toList())
         val route = exact.id
         val matches = rankStickerDescriptions(unmatched, library, route) { inputs ->
             assertEquals(listOf("沙滩", "委屈", "海边"), inputs)
             listOf(listOf(1f, 0f), listOf(0f, 1f), listOf(1f, 0f))
         }
         assertEquals(matches, rankStickerDescriptions(unmatched, library, route) { error("expected cache") })
-        val result = local.bindStickers(library, used, semantic = matches)
+        val result = bindStickerMessages(listOf(reply), library, null) { matches }.getValue(reply)
         assertEquals(listOf(exact.id, other.id), result.annotations.map { (it as UIMessageAnnotation.Sticker).stickerId })
-        assertTrue(rankStickerDescriptions(unmatched, library, route + "-other") {
+        assertTrue(rankStickerDescriptions(setOf("沙滩"), library, route + "-other") {
             listOf(listOf(1f, 0f), listOf(0f, 1f), listOf(-1f, 0f))
         }.isEmpty())
     }
@@ -105,7 +116,7 @@ class StickerMatchingTest {
         }
         assertEquals(setOf(best.id, close.id), candidates["沙滩"])
         val reply = UIMessage.assistant("[表情:沙滩]").bindStickers(library, mutableSetOf(), semantic = candidates)
-        assertEquals(close.id, reply.annotations.filterIsInstance<UIMessageAnnotation.Sticker>().single().stickerId)
+        assertTrue(reply.annotations.filterIsInstance<UIMessageAnnotation.Sticker>().single().stickerId in setOf(best.id, close.id))
     }
 
     @Test(timeout = 5000) fun stalledEmbeddingReturnsWithoutChoosingRandomImage() = runBlocking {

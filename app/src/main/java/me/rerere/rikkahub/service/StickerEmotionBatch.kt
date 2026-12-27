@@ -21,6 +21,7 @@ import me.rerere.rikkahub.data.model.Sticker
 import java.util.Locale
 
 private const val EmotionBatchSize = 20
+internal const val MaxStickerEmotionTags = 6
 private const val MaxEmotionTagLength = 20
 private val emotionTagSeparators = Regex("[,，、\\n]")
 
@@ -104,7 +105,7 @@ internal fun splitStickerEmotionInput(input: String): List<String> = input.split
 internal fun validateManualStickerEmotionTags(values: List<String>): List<String>? =
     values.map(String::trim).filter(String::isNotEmpty)
         .distinctBy { it.lowercase(Locale.ROOT) }
-        .takeIf { it.size <= 6 }
+        .takeIf { it.size <= MaxStickerEmotionTags }
 
 private fun validateStickerEmotionTags(values: List<String>): List<String>? {
     if (values.isEmpty()) return emptyList()
@@ -180,22 +181,64 @@ private fun jsonContainers(text: String) = sequence {
     }
 }
 
+internal data class StickerEmotionPreview(
+    val sticker: Sticker,
+    val tags: List<String> = sticker.emotionTags,
+    val failed: Boolean = true,
+    val manual: Boolean = false,
+    val checked: Boolean = false,
+) {
+    val selectable get() = tags.size <= MaxStickerEmotionTags &&
+        (tags.isNotEmpty() || sticker.emotionTags.isNotEmpty())
+
+    fun withSuggestion(suggestion: List<String>?): StickerEmotionPreview {
+        if (manual) return this
+        val proposed = suggestion?.let(::validateStickerEmotionTags).orEmpty()
+        // Older releases could append more than six tags. Never trim existing tags without an explicit edit.
+        val merged = (sticker.emotionTags + proposed).distinctBy { it.lowercase(Locale.ROOT) }
+            .take(maxOf(sticker.emotionTags.size, MaxStickerEmotionTags))
+        return copy(tags = merged, failed = proposed.isEmpty(),
+            checked = proposed.isNotEmpty() && merged.size <= MaxStickerEmotionTags)
+    }
+
+    fun edited(index: Int, value: String?): StickerEmotionPreview? {
+        val updated = tags.toMutableList()
+        if (value == null) {
+            if (index !in tags.indices) return null
+            updated.removeAt(index)
+        } else {
+            val word = value.trim()
+            if (word.isEmpty() || splitStickerEmotionInput(word).size != 1 ||
+                tags.withIndex().any { (i, tag) -> i != index && tag.equals(word, ignoreCase = true) }
+            ) return null
+            when {
+                index in tags.indices -> updated[index] = word
+                index == tags.size && tags.size < MaxStickerEmotionTags -> updated.add(word)
+                else -> return null
+            }
+        }
+        val result = copy(tags = updated, manual = true, failed = false)
+        return result.copy(checked = result.selectable)
+    }
+}
+
 internal fun applyStickerEmotions(
     current: List<Sticker>,
-    confirmed: List<StickerEmotionSuggestion>,
+    previews: List<StickerEmotionPreview>,
 ): StickerEmotionSaveResult {
-    val pending = confirmed.mapNotNull { item ->
-        item.tags?.let(::validateStickerEmotionTags)?.takeIf { it.isNotEmpty() }
-            ?.let { tags -> item.source.id to item.copy(tags = tags) }
-    }.toMap().toMutableMap()
+    val pending = previews.filter { it.checked && it.selectable }.associateBy { it.sticker.id }.toMutableMap()
     var skipped = 0
     val stickers = current.map { sticker ->
         val proposal = pending.remove(sticker.id) ?: return@map sticker
-        if (sticker.description != proposal.source.description || sticker.url != proposal.source.url) {
+        val source = proposal.sticker
+        val tags = validateManualStickerEmotionTags(proposal.tags)
+        if (sticker.description != source.description || sticker.url != source.url ||
+            sticker.emotionTags != source.emotionTags || tags == null
+        ) {
             skipped++
             return@map sticker
         }
-        sticker.copy(emotionTags = (sticker.emotionTags + proposal.tags.orEmpty()).distinctBy { it.lowercase(Locale.ROOT) })
+        sticker.copy(emotionTags = tags)
     }
     return StickerEmotionSaveResult(stickers, skipped + pending.size)
 }

@@ -10,6 +10,22 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.util.GenerationTimingTrace
 import kotlin.uuid.Uuid
 
+private val paceBrackets = "[]［］【】()（）\n".toCharArray()
+private val paceValuePrefix = Regex("""(?i)^(?:pace|speed)\s*[:：=]""")
+
+// Wait for the rest of a streaming marker before treating its decimal point as punctuation.
+private fun String.withoutUnfinishedPaceMarker(): String {
+    val open = lastIndexOfAny(paceBrackets)
+    if (open < 0 || this[open] !in "[［【(（") return this
+    val suffix = substring(open + 1).trim()
+    return if ("pace".startsWith(suffix, true) || "speed".startsWith(suffix, true) ||
+        paceValuePrefix.containsMatchIn(suffix)
+    ) substring(0, open) else this
+}
+
+internal fun String.withoutVoiceCallPaceMarkers(): String =
+    withoutUnfinishedPaceMarker().withoutVoicePaceMarkers()
+
 /** Transient speech input; generation and tagging finish independently of Room and UI updates. */
 internal data class VoiceCallSpeechInput(
     val generationJob: Job? = null,
@@ -19,10 +35,14 @@ internal data class VoiceCallSpeechInput(
     val tagMode: VoiceCallAudioTagMode = VoiceCallAudioTagMode.DISABLED,
     val timing: GenerationTimingTrace? = null,
 ) {
-    fun displayText(): String = if (tagMode == VoiceCallAudioTagMode.REALTIME_MODEL) {
-        message?.toText().orEmpty().withoutVoiceCallRealtimeEmotionMarker()
-    } else {
-        message?.voiceCallDisplayTextOrPlainText().orEmpty().withoutVoiceCallRealtimeEmotionMarker()
+    fun displayText(): String {
+        val reply = message ?: return ""
+        val text = if (tagMode == VoiceCallAudioTagMode.REALTIME_MODEL) {
+            reply.toText()
+        } else {
+            reply.voiceCallDisplayTextOrPlainText()
+        }
+        return text.withoutVoiceCallRealtimeEmotionMarker().withoutVoiceCallPaceMarkers()
     }
 
     fun speechText(): String {
@@ -32,7 +52,7 @@ internal data class VoiceCallSpeechInput(
                 .withoutIncompleteVoiceCallAudioTag()
                 .withoutVoiceCallRealtimeEmotionMarker()
             else -> reply.voiceCallSpeechTextOrPlainText().withoutVoiceCallRealtimeEmotionMarker()
-        }
+        }.withoutUnfinishedPaceMarker()
     }
 }
 

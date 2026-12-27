@@ -137,7 +137,9 @@ object AudioTranscriptCache {
         awaitingInline.remove(uriString)
         _states.update { current ->
             if (current[uriString] is AudioTranscriptState.WaitingForAi) {
-                current + (uriString to AudioTranscriptState.Idle)
+                val cached = memoryCache[uriString]
+                val next = cached?.let { AudioTranscriptState.Ready(it.text, it.source) } ?: AudioTranscriptState.Idle
+                current + (uriString to next)
             } else {
                 current
             }
@@ -204,11 +206,28 @@ object AudioTranscriptCache {
         providers: ProviderManager,
         httpClient: OkHttpClient,
         timeoutMs: Long = 6_000L,
+        asrOnly: Boolean = false,
     ): String? {
         getTranscriptSync(context, uriString)?.let { return it }
-        return withTimeoutOrNull(timeoutMs) {
-            transcribeNow(context.applicationContext, uriString, settings, assistant, providers, httpClient)?.text
+        if (asrOnly) _states.update { it + (uriString to AudioTranscriptState.Pending) }
+        val result = try {
+            withTimeoutOrNull(timeoutMs) {
+                transcribeNow(context.applicationContext, uriString, settings, assistant, providers, httpClient, asrOnly)
+            }
+        } catch (cancelled: CancellationException) {
+            if (asrOnly) _states.update { it + (uriString to AudioTranscriptState.Idle) }
+            throw cancelled
+        } catch (error: Exception) {
+            if (!asrOnly) throw error
+            Log.w(TAG, "ASR fallback failed cause=${error::class.simpleName}")
+            null
         }
+        if (asrOnly) {
+            val state = result?.let { AudioTranscriptState.Ready(it.text, it.source) }
+                ?: AudioTranscriptState.Failed("未配置可用转写服务或识别失败")
+            _states.update { it + (uriString to state) }
+        }
+        return result?.text
     }
 
     private suspend fun transcribeNow(
@@ -218,6 +237,7 @@ object AudioTranscriptCache {
         assistant: Assistant?,
         providers: ProviderManager,
         httpClient: OkHttpClient,
+        asrOnly: Boolean = false,
     ): AudioTranscriptRecord? = withContext(Dispatchers.IO) {
         val file = resolveFile(uriString) ?: return@withContext null
         val hash = uriToHash[uriString] ?: sha256(file)?.also { uriToHash[uriString] = it } ?: return@withContext null
@@ -242,6 +262,9 @@ object AudioTranscriptCache {
                 return@withContext AudioTranscriptRecord(asrText, src)
             }
         }
+
+        // The rejected model is still present in this request's settings snapshot.
+        if (asrOnly) return@withContext null
 
         // Priority 2: Audio-capable model fallback (compression model first, then chat model).
         val fallbackTarget = resolveFallbackAudioModel(settings, assistant) ?: return@withContext null

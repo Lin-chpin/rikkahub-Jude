@@ -416,22 +416,22 @@ internal fun UIMessage.withoutVoiceCallAudioTagsForNormalContext(): UIMessage {
     } else {
         parts
     }
-    return copy(parts = projectedParts.map(UIMessagePart::withoutVoiceCallAudioTagData))
+    return copy(parts = projectedParts.map { it.withoutVoiceCallAudioTagData() })
 }
 
 internal fun List<UIMessagePart>.withoutVoiceCallAudioTagsForChatDisplay(): List<UIMessagePart> {
-    return map(UIMessagePart::withoutVoiceCallAudioTagData)
+    return map { it.withoutVoiceCallAudioTagData() }
 }
 
-private fun UIMessagePart.withoutVoiceCallAudioTagData(): UIMessagePart {
+private fun UIMessagePart.withoutVoiceCallAudioTagData(cleanPace: Boolean = true): UIMessagePart {
     return when (this) {
         is UIMessagePart.Text -> copy(
-            text = text.stripKnownVoiceCallAudioTags(),
+            text = text.stripKnownVoiceCallAudioTags().let { if (cleanPace) it.withoutLeakedVoicePace() else it },
             metadata = metadata?.withoutVoiceCallMetadata(),
         )
 
         is UIMessagePart.Tool -> copy(
-            output = output.map(UIMessagePart::withoutVoiceCallAudioTagData),
+            output = output.map { it.withoutVoiceCallAudioTagData(cleanPace = false) },
             metadata = metadata?.withoutVoiceCallMetadata(),
         )
 

@@ -329,6 +329,17 @@ class DiagnosticLogStoreTest {
     }
 
     @Test
+    fun voiceSpeedAndWidgetErrorsSurviveDiagnosticFiltering() {
+        val flow = createTextLogRecord("VoiceCallFlow", "elapsedMs=80 queued speed=1.05")
+        assertEquals("1.05", flow?.fields?.get(DiagnosticField.SPEED)?.content)
+        assertNull(createTextLogRecord("VoiceCallFlow", "speed=1.05secret"))
+        assertNull(createTextLogRecord("VoiceCallFlow", "speed=1.45"))
+        val widget = createTextLogRecord("InteractiveWidget", "stage=widget_js_error line=12 count=3")
+        assertEquals("12", widget?.fields?.get(DiagnosticField.LINE)?.content)
+        assertEquals("widget_js_error", widget?.fields?.get(DiagnosticField.STAGE)?.content)
+    }
+
+    @Test
     fun textLogDropsOnlyTagAndLengthShells() {
         assertNull(createTextLogRecord("AIRequest", "conversation=private-id event=start"))
 

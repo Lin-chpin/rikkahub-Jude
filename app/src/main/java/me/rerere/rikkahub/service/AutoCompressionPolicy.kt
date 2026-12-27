@@ -109,7 +109,7 @@ internal fun autoCompressionPlan(
     fixedOverheadTokens: Long = 0L,
 ): AutoCompressionPlan? {
     val needsRecovery = conversation.compressedSummary.isNullOrBlank() &&
-        conversation.activeCompressedMessageNodeIds.isNotEmpty()
+        conversation.compressionContextNodeIds.isNotEmpty()
     val keep = config?.keepRecentMessages?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_KEEP_RECENT
     val threshold = effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)
     val triggered = conversation.visibleMessageNodes.size > keep &&
@@ -186,7 +186,7 @@ internal fun currentCompressionContextTokens(
     fixedOverheadTokens: Long = 0L,
 ): Long {
     val messages = conversation.visibleMessageNodes.map { it.currentMessage }
-    val contextVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.activeCompressedMessageNodeIds)
+    val contextVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.compressionContextNodeIds)
     val lastUsageIndex = messages.indexOfLast { message ->
         val usage = message.usage
         message.role == MessageRole.ASSISTANT && usage?.promptTokensReported == true &&
@@ -221,7 +221,7 @@ internal fun midTurnCompressionPlan(
     val visibleCount = conversation.visibleMessageNodes.size
     if (visibleCount <= 2) return null
     val keep = (config?.keepRecentMessages?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_KEEP_RECENT).coerceAtLeast(2)
-    val contextVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.activeCompressedMessageNodeIds)
+    val contextVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.compressionContextNodeIds)
     val latest = conversation.visibleMessageNodes.lastOrNull()?.currentMessage
     val latestUsage = latest?.usage
     // A matching usage snapshot precedes this step's in-place tool outputs. Fallback estimation

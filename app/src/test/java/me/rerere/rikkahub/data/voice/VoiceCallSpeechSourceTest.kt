@@ -15,6 +15,21 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class VoiceCallSpeechSourceTest {
+    @Test
+    fun displayHidesCompleteAndStreamingPaceMarkersAcrossTagModes() {
+        for (mode in listOf(VoiceCallAudioTagMode.DISABLED, VoiceCallAudioTagMode.REALTIME_MODEL)) {
+            val input = VoiceCallSpeechInput(
+                message = UIMessage.assistant("[pace:slow]慢一点。[speed:1.12]出发。[spe"),
+                tagMode = mode,
+            )
+            assertEquals("慢一点。出发。", input.displayText().trim())
+            assertEquals("[pace:slow]慢一点。[speed:1.12]出发。", input.speechText().trim())
+            val partial = input.copy(message = UIMessage.assistant("出发。[speed:1."))
+            assertEquals("出发。", partial.speechText().trim())
+            assertEquals("出发。", partial.displayText().trim())
+        }
+    }
+
     @Test fun cancellationRejectsLateTokensEvenBeforeTheFinishCallbackRuns() {
         val source = VoiceCallSpeechSource()
         val job = Job()

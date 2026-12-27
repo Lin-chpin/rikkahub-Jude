@@ -8,6 +8,15 @@ import org.junit.Test
 
 class VoiceCallRuntimePromptTest {
     @Test
+    fun paceInstructionsAreExclusiveToConnectedVoiceCalls() {
+        VoiceCallRuntimeState.entries.forEach { state ->
+            assertNull(ChatRequestMode.Normal.voicePaceProtocol(state))
+        }
+        assertNull(ChatRequestMode.VoiceCall.voicePaceProtocol(VoiceCallRuntimeState.ENDED))
+        assertTrue(ChatRequestMode.VoiceCall.voicePaceProtocol(VoiceCallRuntimeState.ACTIVE)!!.contains("[pace:fast]"))
+    }
+
+    @Test
     fun `active state identifies connected call and applies soft reply limit`() {
         val context = buildVoiceCallRuntimeContext(VoiceCallRuntimeState.ACTIVE)
         val prompt = context.systemPrompt

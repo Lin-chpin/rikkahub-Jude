@@ -114,6 +114,7 @@ interface CustomTtsState {
         emotion: String? = null,
         onTiming: ((TtsTimingStage) -> Unit)? = null,
         preferStreaming: Boolean = false,
+        playbackSpeed: Float? = null,
     )
 
     /** Streams live dialogue text through one provider WebSocket for the current reply. */
@@ -202,6 +203,7 @@ private class CustomTtsStateImpl(
         emotion: String?,
         onTiming: ((TtsTimingStage) -> Unit)?,
         preferStreaming: Boolean,
+        playbackSpeed: Float?,
     ) {
         beginPlaybackSession()
         val settings = settingsStore.settingsFlow.value
@@ -222,6 +224,7 @@ private class CustomTtsStateImpl(
             emotion = emotion,
             onTiming = onTiming,
             preferStreaming = preferStreaming,
+            playbackSpeed = playbackSpeed,
         )
     }
 
@@ -300,7 +303,12 @@ private class CustomTtsStateImpl(
         scope.launch {
             val responses = withContext(Dispatchers.IO) {
                 audios.mapNotNull { audio ->
-                    readCachedAudio(audio.audioUri, audio.format.name, audio.sampleRate)
+                    readCachedAudio(
+                        audioUri = audio.audioUri,
+                        format = audio.format.name,
+                        sampleRate = audio.sampleRate,
+                        playbackSpeed = audio.playbackSpeed,
+                    )
                 }
             }
             if (responses.isNotEmpty()) {
@@ -310,7 +318,12 @@ private class CustomTtsStateImpl(
         return sessionId
     }
 
-    private fun readCachedAudio(audioUri: String, format: String, sampleRate: Int?): TTSResponse? = runCatching {
+    private fun readCachedAudio(
+        audioUri: String,
+        format: String,
+        sampleRate: Int?,
+        playbackSpeed: Float? = null,
+    ): TTSResponse? = runCatching {
         val uri = Uri.parse(audioUri)
         val bytes = when (uri.scheme?.lowercase()) {
             "file" -> uri.path?.let { java.io.File(it).readBytes() }
@@ -320,6 +333,7 @@ private class CustomTtsStateImpl(
             audioData = bytes,
             format = AudioFormat.valueOf(format),
             sampleRate = sampleRate,
+            metadata = playbackSpeed?.let { mapOf("playbackSpeed" to it.toString()) } ?: emptyMap(),
         )
     }.onFailure { error ->
         Log.e(TAG, "Cached audio read failed: uri=$audioUri", error)

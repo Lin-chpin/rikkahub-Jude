@@ -18,6 +18,18 @@ import me.rerere.rikkahub.data.model.Sticker
 
 class ChatInputState {
     val textContent = TextFieldState()
+    private val widgetDraft = WidgetDraft()
+
+    fun observeWidgetDraft(text: String) = widgetDraft.observe(text)
+
+    fun fillWidgetDraft(prompt: String): Boolean {
+        // Exiting an edit would turn attachments owned by history into disposable draft files.
+        if (isEditing()) return false
+        val text = widgetDraft.fill(textContent.text.toString(), prompt)
+        textContent.setTextAndPlaceCursorAtEnd(text)
+        return true
+    }
+
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var pendingFileImports by mutableIntStateOf(0)
         private set
@@ -50,6 +62,7 @@ class ChatInputState {
     }
 
     fun clearInput() {
+        widgetDraft.reset()
         pendingStickers = emptyList()
         quotedMessage = null
         textContent.setTextAndPlaceCursorAtEnd("")
@@ -73,6 +86,7 @@ class ChatInputState {
     }
 
     fun setMessageText(text: String) {
+        widgetDraft.reset()
         textContent.setTextAndPlaceCursorAtEnd(text)
     }
 
@@ -98,6 +112,7 @@ class ChatInputState {
     }
 
     fun setContents(contents: List<UIMessagePart>) {
+        widgetDraft.reset()
         pendingStickers = emptyList()
         quotedMessage = null
         val lastTextIndex = contents.indexOfLast { it is UIMessagePart.Text }
@@ -204,5 +219,44 @@ class ChatInputState {
             is UIMessagePart.Document -> this.url
             else -> null
         }
+    }
+}
+
+// Track only the inserted range. Once edited, its text belongs to the user.
+internal class WidgetDraft {
+    private var previous = ""
+    private var start = -1
+    private var end = -1
+
+    fun reset() {
+        previous = ""
+        start = -1
+        end = -1
+    }
+
+    fun observe(text: String) {
+        if (start < 0 || text == previous) return
+        val shift = text.length - previous.length
+        when {
+            text.startsWith(previous.substring(0, end)) -> Unit
+            text.endsWith(previous.substring(start)) -> {
+                start += shift
+                end += shift
+            }
+            else -> return reset()
+        }
+        previous = text
+    }
+
+    fun fill(text: String, option: String): String {
+        observe(text)
+        val base = if (start < 0 && text.isNotEmpty() && !text.endsWith('\n')) "$text\n" else text
+        if (start < 0) {
+            start = base.length
+            end = start
+        }
+        previous = base.replaceRange(start, end, option)
+        end = start + option.length
+        return previous
     }
 }

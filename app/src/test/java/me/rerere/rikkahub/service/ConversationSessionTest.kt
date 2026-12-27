@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.repository.PersistedConversationNodes
+import me.rerere.rikkahub.data.repository.storedNodeIndex
 import me.rerere.ai.ui.UIMessage
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
@@ -27,6 +28,20 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
+    @Test fun partialHistoryRetainsCoverageAndCountsHiddenRowsForTailWrites() {
+        val hidden = List(25) { Uuid.random() }.toSet()
+        val visible = UIMessage.user("visible").toMessageNode()
+        val partial = conversation("partial").copy(
+            messageNodes = listOf(visible), compressedMessageNodeIds = hidden,
+            hasUnloadedCompressedNodes = true, unloadedCompressedNodeCount = hidden.size,
+        )
+        val updated = partial.copy(messageNodes = partial.messageNodes + UIMessage.user("next").toMessageNode())
+        assertEquals(26, updated.storedNodeIndex(updated.messageNodes.lastIndex))
+        assertEquals(hidden, updated.normalizeCompressionState().compressionContextNodeIds)
+        assertEquals(2, updated.visibleMessageNodes.size)
+        assertEquals(1, conversation("normal").storedNodeIndex(1))
+    }
+
     @Test fun undoWaitingForPersistenceRejectsAReplyRegisteredBeforeTheMutation() = runBlocking {
         val node = UIMessage.user("past").toMessageNode()
         val original = conversation("undo").copy(messageNodes = listOf(node))

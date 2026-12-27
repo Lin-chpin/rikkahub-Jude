@@ -8,6 +8,7 @@ import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -26,7 +27,11 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.APP_DATABASE_VERSION
+import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.local.LocalBuildIntegration
+import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.compressionDiagnosticSnapshot
+import me.rerere.rikkahub.ui.hooks.readStringPreference
 import me.rerere.rikkahub.utils.CrashHandler
 import org.koin.core.context.GlobalContext
 import java.io.File
@@ -37,6 +42,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.uuid.Uuid
 
 data class DiagnosticBundleContents(
     val summaryJson: String,
@@ -51,13 +57,43 @@ enum class DiagnosticExportFormat(val extension: String, val mimeType: String) {
 }
 
 object DiagnosticBundleExporter {
+    private suspend fun conversationSnapshot(context: Context): JsonObject? {
+        return try {
+            val id = context.readStringPreference("lastConversationId")?.let { Uuid.parse(it) } ?: return null
+            val koin = GlobalContext.get()
+            // ChatService may register its lifecycle observer on first access.
+            val live = withContext(Dispatchers.Main.immediate) {
+                koin.get<ChatService>().conversationForDiagnostics(id)
+            }
+            // Read archived rows only for this export. Do not expand the live chat session.
+            val conversation = if (live == null || live.hasUnloadedCompressedNodes) {
+                koin.get<ConversationRepository>().getPersistedConversation(id)?.first ?: live
+            } else live
+            conversation?.compressionDiagnosticSnapshot()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep the rest of the report available even when conversation data is corrupt.
+            null
+        }
+    }
+
     private suspend fun collectContents(context: Context): DiagnosticBundleContents {
         val appContext = context.applicationContext
         DiagnosticLogStore.initialize(appContext.filesDir)
         DiagnosticLogStore.flushSync()
 
         val settings = GlobalContext.get().get<SettingsStore>().settingsFlowRaw.first()
-        val snapshot = LocalBuildIntegration.diagnosticsSnapshot(appContext)
+        val local = LocalBuildIntegration.diagnosticsSnapshot(appContext)
+        val conversation = conversationSnapshot(appContext)
+        val snapshot = if (conversation == null) local else buildJsonObject {
+            if (local is JsonObject) {
+                local.forEach { (key, value) -> put(key, value) }
+            } else {
+                put("local", local)
+            }
+            put("conversation", conversation)
+        }
         return DiagnosticBundleContents(
             summaryJson = buildSummary(appContext, settings),
             eventsJsonl = DiagnosticLogStore.readEventsJsonl(),

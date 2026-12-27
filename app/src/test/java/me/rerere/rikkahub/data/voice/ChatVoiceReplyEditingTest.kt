@@ -16,6 +16,7 @@ class ChatVoiceReplyEditingTest {
             type = ChatVoiceReplySegmentType.VOICE,
             text = "[softly]我在这里。",
             audioSegments = listOf(ChatVoiceAudioSegment("我在这里。", "file:///voice.mp3", "MP3")),
+            pace = "slow",
         )
         val text = ChatVoiceReplySegment(ChatVoiceReplySegmentType.TEXT, "原来的说明")
         val original = UIMessage.assistant("").withChatVoiceReply(ParsedChatVoiceReply(listOf(text, voice, text)))
@@ -33,11 +34,13 @@ class ChatVoiceReplyEditingTest {
         val voice = ChatVoiceReplySegment(
             ChatVoiceReplySegmentType.VOICE, "旧语音。",
             listOf(ChatVoiceAudioSegment("旧语音。", "file:///voice.mp3", "MP3")),
+            pace = "fast",
         )
         val original = UIMessage.assistant("").withChatVoiceReply(ParsedChatVoiceReply(listOf(voice)))
         val edited = original.withEditedChatVoiceReplySegments(listOf(voice.copy(text = "新正文。")))
         val segment = edited.chatVoiceReply()!!.segments.single()
         assertEquals(ChatVoiceReplySegmentType.TEXT, segment.type)
         assertTrue(segment.audioSegments.isEmpty())
+        assertEquals(null, segment.pace)
     }
 }

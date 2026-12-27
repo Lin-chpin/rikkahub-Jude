@@ -128,7 +128,11 @@ class AudioPlayer(context: Context) {
         startPositionMs: Long? = null,
         endPositionMs: Long? = null,
         onTiming: ((TtsTimingStage) -> Unit)? = null,
+        playbackSpeed: Float? = null,
     ) {
+        if (playbackSpeed != null) {
+            setSpeed(playbackSpeed.coerceIn(0.75f, 1.35f))
+        }
         val bytes = if (response.format == AudioFormat.PCM) {
             pcmToWav(response.audioData, response.sampleRate ?: 24000)
         } else response.audioData
@@ -154,7 +158,14 @@ class AudioPlayer(context: Context) {
     }
 
     @OptIn(UnstableApi::class)
-    suspend fun play(stream: Flow<AudioChunk>, onTiming: ((TtsTimingStage) -> Unit)? = null) = coroutineScope {
+    suspend fun play(
+        stream: Flow<AudioChunk>,
+        onTiming: ((TtsTimingStage) -> Unit)? = null,
+        playbackSpeed: Float? = null,
+    ) = coroutineScope {
+        if (playbackSpeed != null) {
+            setSpeed(playbackSpeed.coerceIn(0.75f, 1.35f))
+        }
         val streamTiming = StreamTiming(onTiming)
         val playback = stream.singleUsePlayback()
         val dataSourceFactory = DataSource.Factory { FlowDataSource(playback, streamTiming, this) }
@@ -181,7 +192,8 @@ class AudioPlayer(context: Context) {
             it.copy(
                 status = PlaybackStatus.Buffering,
                 positionMs = 0L,
-                durationMs = durationMs ?: it.durationMs
+                // A live stream has no known duration yet. Never reuse the previous clip's timeline.
+                durationMs = durationMs ?: 0L
             )
         }
 

@@ -3,6 +3,16 @@ package me.rerere.rikkahub.data.voice
 private const val OPEN_TAG = "<voice_transcript>"
 private const val CLOSE_TAG = "</voice_transcript>"
 
+// Emotion markers can contain their own angle brackets before the transcript.
+internal fun voiceCallTranscriptStart(raw: String): Int {
+    val complete = raw.indexOf(OPEN_TAG)
+    if (complete >= 0) return complete
+    val partial = raw.lastIndexOf('<')
+    return if (partial >= 0 && raw.length - partial < OPEN_TAG.length &&
+        OPEN_TAG.startsWith(raw.substring(partial))
+    ) partial else -1
+}
+
 internal data class VoiceTranscriptExtraction(
     val transcript: String?,
     val visibleText: String,

@@ -1047,6 +1047,7 @@ data class ChatVoiceReplySegment(
     val text: String,
     val audioSegments: List<ChatVoiceAudioSegment> = emptyList(),
     val translation: String? = null,
+    val pace: String? = null,
 )
 
 @Serializable

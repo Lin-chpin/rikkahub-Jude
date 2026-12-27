@@ -5,15 +5,25 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.VoiceCallAudioSegment
+import me.rerere.rikkahub.data.ai.VoiceCallAudioInputException
+import me.rerere.rikkahub.data.ai.chatErrorExplanation
 import me.rerere.rikkahub.data.voice.AudioTranscriptCache
 import me.rerere.rikkahub.data.voice.AudioTranscriptState
+import me.rerere.rikkahub.data.voice.formatVoiceTranscriptForDisplay
 import me.rerere.rikkahub.data.voice.voiceCallDisplayTextOrPlainText
+import me.rerere.rikkahub.data.voice.withoutVoiceCallPaceMarkers
 import me.rerere.rikkahub.data.voice.withoutVoiceCallRealtimeEmotionMarker
+import me.rerere.rikkahub.service.ChatError
+import kotlin.uuid.Uuid
 
 internal const val VOICE_CALL_REPLY_TRANSLATION_KEY = "voice-call-reply"
 
 internal sealed interface VoiceCallDisplayItem {
-    data class Text(val text: String) : VoiceCallDisplayItem
+    data class Text(
+        val text: String,
+        val listeningSense: String? = null,
+        val sourceLabel: String? = null,
+    ) : VoiceCallDisplayItem
     data class Image(val uri: String) : VoiceCallDisplayItem
     data class Voice(
         val text: String,
@@ -23,6 +33,40 @@ internal sealed interface VoiceCallDisplayItem {
     ) : VoiceCallDisplayItem
 
     data object Loading : VoiceCallDisplayItem
+}
+
+// vm.errors 包含所有会话的历史错误。按 ID 去重，收起提示不影响聊天页的错误记录。
+internal class VoiceCallErrorTracker(
+    private val conversationId: Uuid,
+    private val startedAt: Long,
+    initialErrors: List<ChatError>,
+) {
+    private val seen = initialErrors.mapTo(mutableSetOf()) { it.id }
+
+    fun newErrors(errors: List<ChatError>): List<ChatError> = errors.filter {
+        it.conversationId == conversationId && it.timestamp >= startedAt && seen.add(it.id)
+    }
+}
+
+internal fun Throwable.voiceCallErrorExplanation(): String =
+    if (this is VoiceCallAudioInputException) message.orEmpty() else chatErrorExplanation()
+
+private fun AudioTranscriptState.toVoiceCallBubble(): VoiceCallDisplayItem.Text = when (this) {
+    is AudioTranscriptState.Ready -> {
+        val formatted = formatVoiceTranscriptForDisplay(text)
+        VoiceCallDisplayItem.Text(
+            text = formatted.spokenText,
+            listeningSense = formatted.listeningSense,
+            sourceLabel = when {
+                source == "inline_model" || source.startsWith("model:") -> "AI 原声听感"
+                source.startsWith("asr:") -> "ASR 识别"
+                else -> null
+            },
+        )
+    }
+    AudioTranscriptState.WaitingForAi -> VoiceCallDisplayItem.Text("等待 AI 听感…")
+    AudioTranscriptState.Pending -> VoiceCallDisplayItem.Text("转写中…")
+    is AudioTranscriptState.Failed, AudioTranscriptState.Idle -> VoiceCallDisplayItem.Text("语音消息")
 }
 
 internal fun lastVoiceCallBubbleTailIndex(items: List<VoiceCallDisplayItem>): Int =
@@ -65,6 +109,7 @@ internal fun UIMessage.voiceCallDisplayItems(
     currentAssistantId: String?,
     textGenerationPending: Boolean,
     showAudioTags: Boolean = false,
+    transcriptState: (String) -> AudioTranscriptState = AudioTranscriptCache::getState,
 ): List<VoiceCallDisplayItem> {
     val audioSegments = audioSegmentsOverride.ifEmpty {
         annotations.filterIsInstance<UIMessageAnnotation.VoiceCallRecord>()
@@ -72,6 +117,7 @@ internal fun UIMessage.voiceCallDisplayItems(
     }
     val fullText = when (role) {
         MessageRole.ASSISTANT -> voiceCallDisplayTextOrPlainText().withoutVoiceCallRealtimeEmotionMarker()
+            .withoutVoiceCallPaceMarkers()
         else -> toText()
     }
     val isCurrentAssistant = role == MessageRole.ASSISTANT && id.toString() == currentAssistantId
@@ -92,16 +138,8 @@ internal fun UIMessage.voiceCallDisplayItems(
             else -> {
                 val textItems = listOfNotNull(fullText.takeIf { it.isNotBlank() }?.let(VoiceCallDisplayItem::Text))
                 if (textItems.isNotEmpty()) textItems else {
-                    val audioParts = parts.filterIsInstance<UIMessagePart.Audio>()
-                    audioParts.map { audio ->
-                        val label = when (val st = AudioTranscriptCache.getState(audio.url)) {
-                            is AudioTranscriptState.Ready -> st.text
-                            AudioTranscriptState.WaitingForAi -> "语音消息（等待 AI 听感…）"
-                            is AudioTranscriptState.Pending -> "语音消息（转写中…）"
-                            is AudioTranscriptState.Failed -> "语音消息"
-                            AudioTranscriptState.Idle -> AudioTranscriptCache.getTranscriptSync(null, audio.url) ?: "语音消息"
-                        }
-                        VoiceCallDisplayItem.Text(label)
+                    parts.filterIsInstance<UIMessagePart.Audio>().map { audio ->
+                        transcriptState(audio.url).toVoiceCallBubble()
                     }
                 }
             }
@@ -157,7 +195,7 @@ private val voiceCallAudioAnnotationPrefixRegex =
 
 private fun String.matchesVoiceCallDisplayText(displayText: String): Boolean {
     return this == displayText ||
-        replace(voiceCallAudioAnnotationPrefixRegex, "").trim() ==
+        withoutVoiceCallPaceMarkers().replace(voiceCallAudioAnnotationPrefixRegex, "").trim() ==
         displayText.replace(voiceCallAudioAnnotationPrefixRegex, "").trim()
 }
 

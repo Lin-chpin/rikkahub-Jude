@@ -3,8 +3,6 @@ package me.rerere.rikkahub.data.voice
 import android.util.Log
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.util.GenerationResponseDiagnostics
-import me.rerere.ai.ui.ChatVoiceReplySegment
-import me.rerere.ai.ui.ChatVoiceReplySegmentType
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
@@ -110,8 +108,7 @@ class ChatVoiceReplyMaterializer(
                 materialized = materialized.expandChatVoiceReplySegment(
                     segmentIndex = segmentIndex,
                     replacements = audioGroups.map { group ->
-                        ChatVoiceReplySegment(
-                            type = ChatVoiceReplySegmentType.VOICE,
+                        segment.copy(
                             text = group.text,
                             audioSegments = group.audioSegments,
                         )
