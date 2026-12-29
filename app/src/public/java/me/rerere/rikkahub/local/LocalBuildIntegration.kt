@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import me.rerere.rikkahub.personal.heartbeat.McpBackgroundPollingRunner
+import me.rerere.rikkahub.personal.heartbeat.McpPollingDiagnostics
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -51,6 +53,7 @@ import kotlin.uuid.Uuid
  * English mode remains a personal-only integration; the heartbeat is now part of public.
  */
 object LocalBuildIntegration {
+    private lateinit var polling: McpBackgroundPollingRunner
     private val heartbeatScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun diagnosticsSnapshot(context: Context): JsonElement {
@@ -61,6 +64,9 @@ object LocalBuildIntegration {
             rootStore.close()
         }
         return buildJsonObject {
+            put("mcpPolling", McpPollingDiagnostics.snapshot())
+            val schedules = HeartbeatScheduleStore(context).planOwners().flatMap { HeartbeatScheduleStore(context, it).list() }
+            put("heartbeatSchedules", me.rerere.rikkahub.personal.heartbeat.scheduleSnapshot(schedules))
             put("heartbeat_config_count", configs.size)
             put("assistants", buildJsonArray {
                 configs.forEachIndexed { index, config ->
@@ -130,6 +136,8 @@ object LocalBuildIntegration {
     }
 
     fun onApplicationCreated(application: Application) {
+        polling = McpBackgroundPollingRunner(application)
+        polling.observe(heartbeatScope)
         HeartbeatNotifications.createChannel(application)
         val store = HeartbeatConfigStore(application)
         val enabled = store.readAllConfigs().any { it.enabled }
@@ -171,6 +179,7 @@ object LocalBuildIntegration {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
                 if (event == Lifecycle.Event.ON_START) {
+                    polling.retryKeepAlive()
                     SentinelReadiness.beginRebindGrace()
                     heartbeatScope.launch {
                         HeartbeatScheduler.sync(application)

@@ -1,0 +1,20 @@
+<resources>
+    <string name="status_disabled">Disabled</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_failed">Connection failed</string>
+    <string name="status_idle">Enabled · Idle</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_loading">Loading…</string>
+    <string name="status_selected">selected</string>
+    <string name="status_unselected">Not selected</string>
+    <string name="status_empty">None added</string>
+    <string name="status_enabled_count">Enabled: %1$d</string>
+    <string name="status_speech">TTS %1$s · ASR %2$s</string>
+    <string name="status_tts_failed">Speech synthesis failed</string>
+    <string name="status_canceled">Test canceled</string>
+    <string name="status_passed">Test passed</string>
+    <string name="status_no_results">Request completed · No results</string>
+    <string name="status_details">Technical details</string>
+    <string name="status_export_access">Choose a destination in the system picker to allow writing the backup file.</string>
+    <string name="status_import_access">Choose a ZIP file to allow reading it. Restoring may replace existing data.</string>
+</resources>

@@ -8,6 +8,32 @@ import org.junit.Test
 
 class VoiceTranscriptTagParserTest {
     @Test
+    fun removesEveryBlockAndHidesOnlyTheStreamingSuffix() {
+        val first = "<VOICE_TRANSCRIPT >听感：轻快\n原话：一</voice_transcript >"
+        val second = "<voice_transcript lang=\"zh\">听感：低沉\n原话：二</VOICE_TRANSCRIPT>"
+        val prefix = "<3 [pace:fast]前"
+        for (length in 0..second.length) {
+            val result = extractVoiceTranscriptTag(prefix + first + "中" + second.take(length))
+            assertEquals(prefix + "中", result.visibleText)
+            assertTrue(result.tagClosed)
+            val extra = if (length == second.length) "\n听感：低沉\n原话：二" else ""
+            assertEquals("听感：轻快\n原话：一$extra", result.transcript)
+        }
+        val result = extractVoiceTranscriptTag(" \n$first\n$second\n正文<voice_")
+        assertEquals("正文", result.visibleText)
+        val formatted = formatVoiceTranscriptForDisplay(requireNotNull(result.transcript))
+        assertEquals("（轻快）\n（低沉）", formatted.listeningSense)
+        assertEquals("一\n二", formatted.spokenText)
+    }
+
+    @Test
+    fun leavesSimilarMarkupAndBodySpacingAlone() {
+        val text = " <3 <voice_transcription> a < b"
+        assertEquals(text, stripVoiceTranscriptTagForDisplay(text))
+        assertEquals("a b", stripVoiceTranscriptTagForDisplay("a<voice_transcript></voice_transcript> b"))
+    }
+
+    @Test
     fun extractsCompletedLeadingTagAndStripsItFromVisibleText() {
         val raw = "<voice_transcript>\n听感：语气带点嗔怪、尾音上扬，背景安静\n原话：你没有听见我的声音吗？\n</voice_transcript>\n听见啦！"
         val result = extractVoiceTranscriptTag(raw)

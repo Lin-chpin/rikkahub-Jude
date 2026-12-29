@@ -28,7 +28,9 @@ class HeartbeatScheduleTool(
             Proactive trigger rule: whenever the user mentions a future todo at a specific time, a periodic/recurring reminder
             (such as changing pillowcases, taking medicine, interviews, or bedtime reminders), or an agreed-upon time to check in
             or reach back out, PROACTIVELY call this tool to set a one-time or recurring alarm without waiting for an explicit command.
-            Use action=set to replace the current plan, action=status to inspect it, or action=cancel to clear it.
+            Use add or set without id to create an independent plan. Include a short label describing the reminder.
+            Use list or status to inspect plans. Use set with an existing id to edit that plan only.
+            Use cancel with id to delete one plan. Set all=true only if the user wants to cancel every plan.
             Set trigger_type=once for a one-time plan. For mode=at provide an ISO timestamp in at. For
             mode=interval provide interval_minutes; count creates that many one-time future wakes. For
             trigger_type=recurring and mode=interval, the heartbeat repeats at that interval. For
@@ -48,10 +50,24 @@ class HeartbeatScheduleTool(
                     put("action", buildJsonObject {
                         put("type", "string")
                         put("enum", buildJsonArray {
+                            add("add")
                             add("set")
+                            add("list")
                             add("status")
                             add("cancel")
                         })
+                    })
+                    put("id", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Existing plan id from list, for set or cancel")
+                    })
+                    put("label", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Short reminder title in the user's language")
+                    })
+                    put("all", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "Cancel all plans for this assistant")
                     })
                     put("mode", buildJsonObject {
                         put("type", "string")
@@ -114,25 +130,29 @@ class HeartbeatScheduleTool(
     )
 
     private fun execute(arguments: kotlinx.serialization.json.JsonObject): List<UIMessagePart> {
-        return when (arguments["action"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
-            "set" -> setPlan(arguments)
-            "status" -> listOf(resultPayload(statusPayload()))
+        requireNotNull(assistantId) { "No assistant selected" }
+        val id = arguments["id"]?.jsonPrimitive?.contentOrNull
+        val action = arguments["action"]?.jsonPrimitive?.contentOrNull?.lowercase()
+        return when (action) {
+            "set", "add" -> {
+                require(action == "set" || id == null) { "Use set to edit by id" }
+                setPlan(arguments, id)
+            }
+            "list", "status" -> listOf(resultPayload(statusPayload()))
             "cancel" -> {
-                val scheduleStore = HeartbeatScheduleStore(context, assistantId?.toString())
-                if (scheduleStore.read() != null) {
-                    scheduleStore.clear()
-                }
-                HeartbeatScheduler.planChanged(context, assistantId?.toString())
+                val store = HeartbeatScheduleStore(context, assistantId.toString())
+                val cancelled = store.cancel(id, arguments["all"]?.jsonPrimitive?.booleanOrNull == true)
+                if (cancelled) HeartbeatScheduler.planChanged(context, assistantId.toString())
                 listOf(resultPayload(buildJsonObject {
-                    put("success", true)
-                    put("cancelled", true)
+                    put("success", cancelled)
+                    put("cancelled", cancelled)
                 }))
             }
-            else -> error("action must be set, status, or cancel")
+            else -> error("action must be add, set, list, status, or cancel")
         }
     }
 
-    private fun setPlan(arguments: kotlinx.serialization.json.JsonObject): List<UIMessagePart> {
+    private fun setPlan(arguments: kotlinx.serialization.json.JsonObject, id: String?): List<UIMessagePart> {
         val legacyRepeat = arguments["repeat"]?.jsonPrimitive?.booleanOrNull == true
         val request = HeartbeatScheduleRequest(
             mode = arguments["mode"]?.jsonPrimitive?.contentOrNull.orEmpty(),
@@ -148,55 +168,52 @@ class HeartbeatScheduleTool(
             recurrence = arguments["recurrence"]?.jsonPrimitive?.contentOrNull,
             time = arguments["time"]?.jsonPrimitive?.contentOrNull,
         )
-        val plan = HeartbeatSchedulePlanner().create(
-            request = request,
-            assistantId = assistantId?.toString(),
-        )
-        HeartbeatScheduleStore(context).replace(plan)
+        val store = HeartbeatScheduleStore(context, assistantId?.toString())
+        val candidate = HeartbeatSchedulePlanner().create(request, assistantId?.toString())
+        val label = arguments["label"]?.jsonPrimitive?.contentOrNull?.trim()?.take(120)?.ifBlank { null }
+            ?: id?.let { store.list().find { plan -> plan.id == it }?.label }
+            ?: candidate.label
+        val plan = store.save(candidate.copy(label = label), id)
         HeartbeatScheduler.planChanged(context, assistantId?.toString())
-        val payload = buildJsonObject {
-            statusPayload().forEach { (key, value) -> put(key, value) }
+        return listOf(resultPayload(buildJsonObject {
+            statusPayload(plan).forEach { (key, value) -> put(key, value) }
             put("success", true)
-            put("replaced", true)
-            put(
-                "trigger_type",
-                if (plan.repeatIntervalMinutes != null || plan.recurrence != null) {
-                    HeartbeatSchedulePlanner.TRIGGER_RECURRING
-                } else {
-                    HeartbeatSchedulePlanner.TRIGGER_ONCE
-                },
-            )
-            plan.recurrence?.let { put("recurrence", it) }
-            plan.recurrenceTimeMinutes?.let { put("time_minutes", it) }
-        }
-        return listOf(resultPayload(payload))
+            put("replaced", id != null)
+        }))
     }
 
-    private fun statusPayload() = buildJsonObject {
-        val plan = HeartbeatScheduleStore(context).readForAssistant(assistantId?.toString())
+    private fun statusPayload(selected: HeartbeatSchedulePlan? = null) = buildJsonObject {
+        val plans = HeartbeatScheduleStore(context, assistantId?.toString()).list()
         val configStore = HeartbeatConfigStore(context)
-        val enabled = assistantId?.let { configStore.readForAssistant(it.toString()).enabled } == true
-        configStore.close()
-        put("heartbeat_enabled", enabled)
-        put("scheduled", plan != null)
-        if (plan != null) {
-            put(
-                "trigger_type",
-                if (plan.repeatIntervalMinutes != null || plan.recurrence != null) {
-                    HeartbeatSchedulePlanner.TRIGGER_RECURRING
-                } else {
-                    HeartbeatSchedulePlanner.TRIGGER_ONCE
-                },
-            )
-            put("assistant_id", plan.assistantId)
-            put("next_wake_at_ms", plan.wakeAtMillis.minOrNull() ?: 0L)
-            put("wake_times_ms", buildJsonArray {
-                plan.wakeAtMillis.forEach(::add)
-            })
-            plan.repeatIntervalMinutes?.let { put("repeat_interval_minutes", it) }
-            plan.recurrence?.let { put("recurrence", it) }
-            plan.recurrenceTimeMinutes?.let { put("time_minutes", it) }
+        val enabled = try {
+            assistantId?.let { configStore.readForAssistant(it.toString()).enabled } == true
+        } finally {
+            configStore.close()
         }
+        put("heartbeat_enabled", enabled)
+        put("scheduled", plans.any { it.enabled })
+        put("plans", buildJsonArray { plans.forEach { add(planPayload(it)) } })
+        val highlighted = selected ?: plans.filter { it.enabled }.minByOrNull { it.wakeAtMillis.minOrNull() ?: Long.MAX_VALUE }
+        highlighted?.let {
+            planPayload(it).forEach { (key, value) -> put(key, value) }
+        }
+    }
+
+    private fun planPayload(plan: HeartbeatSchedulePlan) = buildJsonObject {
+        put("id", plan.id)
+        put("label", plan.label)
+        put("enabled", plan.enabled)
+        put("trigger_type", if (plan.repeatIntervalMinutes != null || plan.recurrence != null) {
+            HeartbeatSchedulePlanner.TRIGGER_RECURRING
+        } else {
+            HeartbeatSchedulePlanner.TRIGGER_ONCE
+        })
+        put("assistant_id", plan.assistantId)
+        put("next_wake_at_ms", plan.wakeAtMillis.minOrNull() ?: 0L)
+        put("wake_times_ms", buildJsonArray { plan.wakeAtMillis.forEach(::add) })
+        plan.repeatIntervalMinutes?.let { put("repeat_interval_minutes", it) }
+        plan.recurrence?.let { put("recurrence", it) }
+        plan.recurrenceTimeMinutes?.let { put("time_minutes", it) }
     }
 
     private fun resultPayload(payload: kotlinx.serialization.json.JsonObject): UIMessagePart.Text =

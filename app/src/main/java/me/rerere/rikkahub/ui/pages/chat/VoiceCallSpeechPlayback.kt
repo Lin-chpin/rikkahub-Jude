@@ -15,6 +15,8 @@ import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
@@ -64,6 +66,17 @@ internal class VoiceCallSpeechPlaybackState(initialReplyPending: Boolean) {
     fun trackAudioSave(completion: CompletableDeferred<Unit>) {
         pendingAudioSaves += completion
         completion.invokeOnCompletion { pendingAudioSaves.remove(completion) }
+    }
+
+    // stop() cancels the playback worker even if it is already writing a finished clip.
+    suspend fun saveReceivedAudio(save: suspend () -> Unit) {
+        val saved = CompletableDeferred<Unit>()
+        trackAudioSave(saved)
+        try {
+            withContext(NonCancellable) { save() }
+        } finally {
+            saved.complete(Unit)
+        }
     }
 
     suspend fun awaitAudioSaves() {
@@ -385,33 +398,35 @@ internal fun BindVoiceCallSpeechPlayback(
                             ", format=" + response.format +
                             ", sampleRate=" + response.sampleRate
                     )
-                    runCatching {
-                        val file = filesManager.saveManagedFromBytes(
-                            folder = FileFolders.UPLOAD,
-                            bytes = response.audioData,
-                            displayName = "voice-call-audio",
-                            mimeType = "audio/*",
-                        )
-                        val audioUri = filesManager.getFile(file).toUri().toString()
-                        state.appendAudioSegment(
-                            messageId = messageId,
-                            segment = VoiceCallAudioSegment(
-                                text = ttsText,
-                                audioUri = audioUri,
-                                format = response.format.name,
-                                sampleRate = response.sampleRate,
-                            ),
-                        )
-                        recordFlow(
-                            "音频文件保存成功 messageId=" + messageId +
-                                ", bytes=" + response.audioData.size +
-                                ", segmentCount=" + state.audioSegments(messageId).size
-                        )
-                    }.onFailure { error ->
-                        recordFlow(
-                            "音频文件保存失败 messageId=" + messageId +
-                                ", error=" + error::class.simpleName
-                        )
+                    state.saveReceivedAudio {
+                        runCatching {
+                            val file = filesManager.saveManagedFromBytes(
+                                folder = FileFolders.UPLOAD,
+                                bytes = response.audioData,
+                                displayName = "voice-call-audio",
+                                mimeType = "audio/*",
+                            )
+                            val audioUri = filesManager.getFile(file).toUri().toString()
+                            state.appendAudioSegment(
+                                messageId = messageId,
+                                segment = VoiceCallAudioSegment(
+                                    text = ttsText,
+                                    audioUri = audioUri,
+                                    format = response.format.name,
+                                    sampleRate = response.sampleRate,
+                                ),
+                            )
+                            recordFlow(
+                                "音频文件保存成功 messageId=" + messageId +
+                                    ", bytes=" + response.audioData.size +
+                                    ", segmentCount=" + state.audioSegments(messageId).size
+                            )
+                        }.onFailure { error ->
+                            recordFlow(
+                                "音频文件保存失败 messageId=" + messageId +
+                                    ", error=" + error::class.simpleName
+                            )
+                        }
                     }
                 }
             )

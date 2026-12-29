@@ -34,6 +34,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Job
+import me.rerere.ai.util.safeFailureDiagnostic
+import me.rerere.rikkahub.data.ai.chatErrorExplanation
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -253,10 +257,25 @@ private fun SearchTestSection(
     options: SearchServiceOptions,
     commonOptions: SearchCommonOptions
 ) {
-    var query by remember { mutableStateOf("") }
-    var testing by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<Result<SearchResult>?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    SearchTestControls(options, commonOptions, query) { query = it }
+}
+
+@Composable
+private fun SearchTestControls(
+    options: SearchServiceOptions,
+    commonOptions: SearchCommonOptions,
+    query: String,
+    onQueryChange: (String) -> Unit,
+) {
+    var request by remember(options, commonOptions, query) { mutableStateOf<Job?>(null) }
+    var canceled by remember(options, commonOptions, query) { mutableStateOf(false) }
+    var result by remember(options, commonOptions, query) { mutableStateOf<Result<SearchResult>?>(null) }
     val scope = rememberCoroutineScope()
+    val testing = request != null
+    DisposableEffect(options, commonOptions, query) {
+        onDispose { request?.cancel() }
+    }
 
     Card(
         colors = CardDefaults.cardColors(
@@ -281,45 +300,48 @@ private fun SearchTestSection(
             ) {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = onQueryChange,
                     modifier = Modifier.weight(1f),
                     placeholder = { Text(stringResource(R.string.setting_page_search_test_query_hint)) },
                     singleLine = true
                 )
 
-                IconButton(
-                    onClick = {
-                        if (query.isNotBlank() && !testing) {
-                            testing = true
+                if (testing) {
+                    CircularProgressIndicator(modifier = Modifier.padding(4.dp), strokeWidth = 2.dp)
+                    TextButton(onClick = {
+                        request?.cancel()
+                        request = null
+                        canceled = true
+                    }) { Text(stringResource(R.string.cancel)) }
+                } else {
+                    IconButton(
+                        enabled = query.isNotBlank(),
+                        onClick = {
+                            canceled = false
                             result = null
-                            scope.launch {
-                                val service = SearchService.getService(options)
-                                val params = JsonObject(
-                                    mapOf("query" to JsonPrimitive(query))
-                                )
-                                result = service.search(params, commonOptions, options)
-                                testing = false
+                            request = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                                result = runSettingsTest {
+                                    val params = JsonObject(mapOf("query" to JsonPrimitive(query)))
+                                    SearchService.getService(options).search(params, commonOptions, options)
+                                }
+                                request = null
                             }
-                        }
-                    },
-                    enabled = query.isNotBlank() && !testing
-                ) {
-                    if (testing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.padding(4.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = HugeIcons.Play,
-                            contentDescription = stringResource(R.string.setting_page_search_test_run)
-                        )
+                            request?.start()
+                        },
+                    ) {
+                        Icon(HugeIcons.Play, stringResource(R.string.setting_page_search_test_run))
                     }
                 }
             }
+            if (canceled) Text(stringResource(R.string.status_canceled))
 
             result?.let { res ->
                 res.onSuccess { searchResult ->
+                    Text(stringResource(
+                        if (searchResult.answer.isNullOrBlank() && searchResult.items.isEmpty()) {
+                            R.string.status_no_results
+                        } else R.string.status_passed
+                    ))
                     searchResult.answer?.let { answer ->
                         Text(
                             text = answer,
@@ -358,11 +380,16 @@ private fun SearchTestSection(
                     }
                 }
                 res.onFailure { error ->
-                    Text(
-                        text = error.message ?: stringResource(R.string.search_detail_unknown_error),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    var expanded by remember(error) { mutableStateOf(false) }
+                    Text(error.chatErrorExplanation(), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(stringResource(R.string.status_details))
+                    }
+                    if (expanded) {
+                        val diagnostic = remember(error) { error.safeFailureDiagnostic() }
+                        Text(diagnostic, style = MaterialTheme.typography.bodySmall)
+                        CopySettingDiagnostic(diagnostic)
+                    }
                 }
             }
         }

@@ -1,0 +1,9 @@
+<resources>
+    <string name="chat_step_approval">Waiting for approval</string>
+    <string name="chat_step_running">In progress</string>
+    <string name="chat_step_failed">Failed</string>
+    <string name="chat_step_result">Result received</string>
+    <string name="chat_error_technical_details">Error details</string>
+    <string name="chat_error_copy_details">Copy error details</string>
+    <string name="chat_error_close">Close</string>
+</resources>

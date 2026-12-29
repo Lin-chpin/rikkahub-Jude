@@ -54,6 +54,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.decodeAudioFileToWavBytes
 import me.rerere.ai.util.encodeAudioBase64
 import me.rerere.ai.util.encodeBase64
+import me.rerere.common.android.recordToolImages
 import me.rerere.ai.util.encodeMedia
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
@@ -587,6 +588,24 @@ class ChatCompletionsAPI(
                                 "content",
                                 tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
                         })
+                    }
+                    // Preserve the adjacency of all parallel tool responses before attaching their images.
+                    val images = group.tools.flatMap { tool ->
+                        tool.output.filterIsInstance<UIMessagePart.Image>().mapNotNull { image ->
+                            image.encodeBase64().getOrNull()?.let { encoded ->
+                                buildJsonObject {
+                                    put("type", "image_url")
+                                    put("image_url", buildJsonObject { put("url", encoded.base64) })
+                                }
+                            }
+                        }
+                    }
+                    if (images.isNotEmpty()) {
+                        add(buildJsonObject {
+                            put("role", "user")
+                            put("content", JsonArray(images))
+                        })
+                        recordToolImages("openai_chat", images.size)
                     }
                 }
             }

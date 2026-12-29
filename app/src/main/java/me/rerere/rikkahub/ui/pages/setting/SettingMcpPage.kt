@@ -384,6 +384,19 @@ private fun McpServerItem(
                         )
                     }
 
+                    val statusLabel = when {
+                        !item.commonOptions.enable -> R.string.status_disabled
+                        status == McpStatus.Connected -> R.string.status_connected
+                        status is McpStatus.Error -> R.string.status_failed
+                        status == McpStatus.Idle -> R.string.status_idle
+                        else -> R.string.status_connecting
+                    }
+                    Text(
+                        text = stringResource(statusLabel),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (statusLabel == R.string.status_failed) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {

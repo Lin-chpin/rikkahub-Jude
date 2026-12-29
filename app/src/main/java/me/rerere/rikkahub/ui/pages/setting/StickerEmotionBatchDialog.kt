@@ -12,13 +12,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
@@ -91,6 +93,7 @@ internal fun StickerEmotionBatchDialog(
     suspend fun runBatch(batch: List<Sticker>) {
         val model = target ?: return
         running = true
+        batch.forEach { previews.remove(it.id) }
         processed = sources.size - batch.size
         try {
             generateStickerEmotions(batch, model, providers) { completed ->
@@ -111,7 +114,12 @@ internal fun StickerEmotionBatchDialog(
 
     LaunchedEffect(Unit) { runBatch(sources) }
     val rows = sources.map { previews[it.id] ?: StickerEmotionPreview(it) }
-    val failed = rows.filter { it.failed }.map { it.sticker }
+    val groups = emotionBatchGroups(rows, running)
+    val failed = rows.filter { it.retryable }.map { it.sticker }
+    val listState = rememberLazyListState()
+    LaunchedEffect(running) {
+        if (!running) listState.scrollToItem(0)
+    }
     val selectedCount = rows.count { it.checked }
     val canSave = !running && !saving && editor == null && selectedCount > 0
     AlertDialog(
@@ -120,7 +128,7 @@ internal fun StickerEmotionBatchDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(stringResource(R.string.stickers_ai_emotion_action)) },
         text = {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), state = listState) {
                 item {
                     Text(
                         if (target == null) stringResource(R.string.stickers_ai_emotion_missing_model)
@@ -129,12 +137,21 @@ internal fun StickerEmotionBatchDialog(
                     )
                     Text(stringResource(R.string.stickers_ai_emotion_preview_note), style = MaterialTheme.typography.bodySmall)
                     FlowRow(verticalArrangement = Arrangement.Center) {
-                        Text(
-                            stringResource(R.string.stickers_ai_emotion_progress,
-                                if (running) processed else sources.size, sources.size),
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterVertically).padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (running) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                            Text(
+                                if (running) stringResource(R.string.stickers_ai_emotion_running, processed, sources.size)
+                                else stringResource(R.string.stickers_ai_emotion_progress, sources.size, sources.size),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                         if (!running && target != null && failed.isNotEmpty()) {
                             TextButton(
                                 onClick = {
@@ -148,17 +165,22 @@ internal fun StickerEmotionBatchDialog(
                         }
                     }
                 }
-                items(rows, key = { it.sticker.id }) { row ->
-                    HorizontalDivider()
-                    EmotionRow(
-                        row = row,
-                        editor = editor,
-                        busy = running || saving,
-                        pending = running && row.failed,
-                        onZoom = { zoom = row.sticker.url },
-                        onEditor = { editor = it },
-                        onUpdate = { previews[row.sticker.id] = it },
-                    )
+                groups.forEach { group ->
+                    if (!running) {
+                        item { EmotionGroupHeader(group.first().unrecognized, group.size) }
+                    }
+                    itemsIndexed(group, key = { _, row -> row.sticker.id }) { index, row ->
+                        if (running || index > 0) HorizontalDivider()
+                        EmotionRow(
+                            row = row,
+                            editor = editor,
+                            busy = running || saving,
+                            pending = running && row.sticker.id !in previews,
+                            onZoom = { zoom = row.sticker.url },
+                            onEditor = { editor = it },
+                            onUpdate = { previews[row.sticker.id] = it },
+                        )
+                    }
                 }
             }
         },
@@ -205,6 +227,34 @@ internal fun StickerEmotionBatchDialog(
         },
     )
     zoom?.let { StickerPreview(it) { zoom = null } }
+}
+
+internal fun emotionBatchGroups(
+    rows: List<StickerEmotionPreview>,
+    running: Boolean,
+): List<List<StickerEmotionPreview>> {
+    if (running) return listOf(rows)
+    return rows.partition { it.unrecognized }.toList().filter { it.isNotEmpty() }
+}
+
+@Composable
+private fun EmotionGroupHeader(unrecognized: Boolean, count: Int) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = if (unrecognized) colors.errorContainer else colors.primaryContainer,
+        contentColor = if (unrecognized) colors.onErrorContainer else colors.onPrimaryContainer,
+    ) {
+        Text(
+            stringResource(
+                if (unrecognized) R.string.stickers_ai_emotion_unrecognized else R.string.stickers_ai_emotion_completed,
+                count,
+            ),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            style = MaterialTheme.typography.titleSmall,
+        )
+    }
 }
 
 @Composable

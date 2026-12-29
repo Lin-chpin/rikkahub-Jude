@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -123,7 +124,9 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.CompressionTimeMode
+import me.rerere.rikkahub.service.compressionFor
+import me.rerere.rikkahub.service.inheritedCompressionRevision
+import me.rerere.rikkahub.service.withSavedWindow
 import me.rerere.rikkahub.data.model.canUndoCompression
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.service.resolveCompressionContextBudget
@@ -164,19 +167,11 @@ fun ChatInput(
     onUpdateAssistant: (Assistant) -> Unit,
     onUpdateConversation: (Conversation) -> Unit,
     onUpdateSearchService: (Int) -> Unit,
-    onCompressContext: (
-        additionalPrompt: String,
-        targetTokens: Int,
-        keepRecentMessages: Int,
-        autoCompress: Boolean,
-        triggerTokens: Int?,
-    ) -> Job,
-    onSaveAutoCompressConfig: (AutoCompressConfig) -> Unit,
-    onSaveCompressionTimeMode: (CompressionTimeMode, Boolean) -> Job,
+    onSaveCompression: (targetKey: String, config: AutoCompressConfig, asDefault: Boolean, clearRevision: Uuid?, compressNow: Boolean) -> Job,
     onUndoCompression: () -> Job,
     compressionBusy: Boolean,
-    onSaveCompressionContext: (targetKey: String, contextLength: Int?, fallbackConfirmed: Boolean) -> Job,
     showCompressDialog: Boolean,
+    requireCompressionSetup: Boolean,
     onShowCompressDialogChange: (Boolean) -> Unit,
     onOpenCompressDialog: () -> Unit,
     compressSuggestedContextTokens: Int? = null,
@@ -188,10 +183,10 @@ fun ChatInput(
     val toaster = LocalToaster.current
     val assistant = settings.getAssistantById(conversation.assistantId) ?: settings.getCurrentAssistant()
     val compressionChatModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
-    val compressionBudget = remember(settings, compressionChatModel) {
-        resolveCompressionContextBudget(settings, compressionChatModel)
+    val autoCompressConfig = assistant.compressionFor(conversation)
+    val compressionBudget = remember(settings, compressionChatModel, autoCompressConfig) {
+        resolveCompressionContextBudget(settings, compressionChatModel, autoCompressConfig)
     }
-    val autoCompressConfig = if (assistant.allowConversationSystemPrompt) conversation.autoCompressConfig else assistant.autoCompressConfig
     val compressionTrigger = effectiveAutoCompressionTriggerTokens(
         compressionBudget, chatModelSafetyTriggerTokens(compressionChatModel), autoCompressConfig,
     )
@@ -207,13 +202,6 @@ fun ChatInput(
             val overhead = estimateStaticContextOverheadTokens(settings, assistant, conversation)
             currentCompressionContextTokens(conversation, overhead)
         }
-    }
-    val independentCompressionApi = settings.compressOpenAIConfig.takeIf { it.enabled && it.modelId.isNotBlank() }
-    val selectedCompressionModel = settings.compressModelId?.let(settings::findModelById) ?: compressionChatModel
-    val manualCompressionContextLength = if (independentCompressionApi != null) {
-        independentCompressionApi.contextLength?.takeIf { it > 0 && !independentCompressionApi.contextLengthFromApi }
-    } else {
-        selectedCompressionModel?.takeUnless { it.contextLengthFromApi }?.contextLength?.takeIf { it > 0 }
     }
     val liquidGlass = LocalLiquidGlass.current.enabled
     val hazeTintColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -258,6 +246,12 @@ fun ChatInput(
     var showLocalAlbumPicker by remember { mutableStateOf(false) }
     var voiceInputMode by remember(conversation.id) { mutableStateOf(false) }
     var showAudioSelfCheckDialog by remember(conversation.id) { mutableStateOf(false) }
+    LaunchedEffect(state.isEditing()) {
+        if (state.isEditing()) {
+            voiceInputMode = false
+            showAudioSelfCheckDialog = false
+        }
+    }
     val settingsStore: SettingsStore = koinInject()
     fun dismissExpand() {
         expand = ExpandState.Collapsed
@@ -269,6 +263,8 @@ fun ChatInput(
         if (expand == type) {
             dismissExpand()
         } else {
+            focusManager.clearFocus()
+            keyboardController?.hide()
             expand = type
         }
     }
@@ -551,7 +547,7 @@ fun ChatInput(
                                 }
                             }
                             Box(modifier = Modifier.weight(1f)) {
-                                if (voiceInputMode) {
+                                if (voiceInputMode && !state.isEditing()) {
                                     VoiceHoldToTalkBar(
                                         enabled = !loading && state.pendingFileImports == 0,
                                         onRecorded = { file ->
@@ -628,7 +624,7 @@ fun ChatInput(
                                 if (assistant.enableStickers) {
                                     ActionIconButton(
                                         enabled = canPickSticker,
-                                        modifier = Modifier.size(36.dp),
+                                        modifier = Modifier.size(48.dp),
                                         onClick = {
                                             dismissExpand()
                                             keyboardController?.hide()
@@ -665,7 +661,7 @@ fun ChatInput(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .combinedClickable(
                                         enabled = loading || (!state.isEmpty() && state.pendingFileImports == 0),
@@ -690,7 +686,7 @@ fun ChatInput(
                                     else -> MaterialTheme.colorScheme.onPrimary
                                 }
                                 Surface(
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier.size(38.dp),
                                     shape = CircleShape,
                                     color = containerColor,
                                     content = {})
@@ -718,7 +714,7 @@ fun ChatInput(
                 // Expanded content
                 Box(
                     modifier = Modifier
-                        .animateContentSize()
+                        .animateContentSize(animationSpec = tween(240))
                         .fillMaxWidth()
                 ) {
                     BackHandler(
@@ -726,7 +722,8 @@ fun ChatInput(
                     ) {
                         dismissExpand()
                     }
-                    if (expand == ExpandState.Files) {
+                    // The dialogs are hosted by FilesPicker and need to survive their own keyboard.
+                    if (expand == ExpandState.Files && (!imeVisile || showInjectionSheet || showCompressDialog)) {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -780,11 +777,14 @@ fun ChatInput(
         val dialogTrigger = effectiveAutoCompressionTriggerTokens(
             dialogBudget, chatModelSafetyTriggerTokens(compressionChatModel), autoCompressConfig,
         )
-        val dialogManualContextLength = if (forceShowManualContextField) {
-            compressionChatModel?.takeUnless { it.contextLengthFromApi }?.contextLength
-        } else manualCompressionContextLength
-        key(conversation.id, dialogBudget.targetKey, forceShowManualContextField, compressSuggestedContextTokens) {
+        val dialogManualContextLength = dialogBudget.modelContextTokens.takeIf {
+            dialogBudget.hasManualContextLength || dialogBudget.isAutoResolved
+        }
+        key(conversation.id, assistant.id, dialogBudget.targetKey, forceShowManualContextField, compressSuggestedContextTokens) {
+            val inheritedRevision = remember { assistant.inheritedCompressionRevision(conversation) }
             CompressContextDialog(
+                initialAsDefault = inheritedRevision != null,
+                required = requireCompressionSetup,
                 autoCompressConfig = autoCompressConfig,
                 budget = dialogBudget,
                 usedTokens = compressionUsedTokens,
@@ -793,26 +793,21 @@ fun ChatInput(
                 suggestedContextTokens = compressSuggestedContextTokens,
                 forceShowManualContextField = forceShowManualContextField,
                 onDismiss = { onShowCompressDialogChange(false) },
-                onSaveModelContext = { contextLength, fallbackConfirmed ->
-                    onSaveCompressionContext(dialogBudget.targetKey, contextLength, fallbackConfirmed)
+                onSave = { config, asDefault, compressNow ->
+                    val scoped = config.withSavedWindow(
+                        autoCompressConfig, compressionBudget, compressionChatModel, forceShowManualContextField,
+                    )
+                    onSaveCompression(
+                        dialogBudget.targetKey, scoped, asDefault, inheritedRevision.takeUnless { asDefault }, compressNow,
+                    )
                 },
-                onSaveConfig = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens ->
-                    onSaveAutoCompressConfig(AutoCompressConfig(
-                        enabled = autoCompress,
-                        additionalPrompt = additionalPrompt,
-                        targetTokens = targetTokens,
-                        keepRecentMessages = keepRecentMessages,
-                        triggerTokens = triggerTokens,
-                    ))
+                timeMode = conversation.compressionTimeMode.takeIf {
+                    !requireCompressionSetup || conversation.compressionTimeModeConfirmed
                 },
-                onConfirm = onCompressContext,
-                timeMode = conversation.compressionTimeMode,
-                assistantDefaultTimeMode = assistant.defaultCompressionTimeMode,
-                onSaveTimeMode = onSaveCompressionTimeMode,
                 canUndo = conversation.canUndoCompression && !loading && !compressionBusy,
                 busy = loading || compressionBusy,
                 onUndo = onUndoCompression,
-                chatModelWindow = compressionChatModel?.contextLength?.takeIf { it > 0 },
+                chatModelWindow = compressionBudget.chatWindow,
             )
         }
     }
@@ -897,7 +892,7 @@ fun ChatInput(
 
 @Composable
 private fun ActionIconButton(
-    modifier: Modifier = Modifier.size(30.dp),
+    modifier: Modifier = Modifier.size(48.dp),
     enabled: Boolean = true,
     onClick: () -> Unit,
     content: @Composable () -> Unit,

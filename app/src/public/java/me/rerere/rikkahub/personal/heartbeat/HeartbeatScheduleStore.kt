@@ -1,117 +1,152 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.json.Json
 
-/** Persists autonomous wake plans separately from the normal heartbeat settings. */
-class HeartbeatScheduleStore(
-    context: Context,
-    private val assistantId: String? = null,
+/** One atomic list per assistant; the scheduler still arms only the earliest enabled plan. */
+class HeartbeatScheduleStore internal constructor(
+    private val preferences: SharedPreferences,
+    private val assistantId: String?,
 ) {
-    private val appContext = context.applicationContext
-    private val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
+    constructor(context: Context, assistantId: String? = null) : this(
+        context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE), assistantId,
+    )
+
+    internal fun planOwners(): Set<String> = synchronized(planLock) {
+        planOwnerIds(preferences.all.keys, legacy()?.assistantId)
     }
 
-    internal fun planOwners(): Set<String> = planOwnerIds(preferences.all.keys, readForAssistant(null)?.assistantId)
+    private fun legacy() = preferences.getString(PLAN_KEY, null)?.let {
+        runCatching { json.decodeFromString<HeartbeatSchedulePlan>(it) }.getOrNull()
+    }
 
-    fun read(): HeartbeatSchedulePlan? {
+    fun list(): List<HeartbeatSchedulePlan> = synchronized(planLock) {
+        if (assistantId == null) return emptyList()
         val raw = preferences.getString(planKey(), null)
-            ?: if (assistantId != null) {
-                preferences.getString(PLAN_KEY, null)?.takeIf { legacy ->
-                    runCatching {
-                        json.decodeFromString<HeartbeatSchedulePlan>(legacy).assistantId == assistantId
-                    }.getOrDefault(false)
-                }
-            } else {
-                null
-            }
-            ?: return null
-        return runCatching {
-            json.decodeFromString<HeartbeatSchedulePlan>(raw)
-        }.getOrNull()
-    }
-
-    fun replace(plan: HeartbeatSchedulePlan): Unit = synchronized(planLock) {
-        val normalized = plan.copy(wakeAtMillis = plan.wakeAtMillis.distinct().sorted())
-        editPlan(plan.assistantId, normalized)
-    }
-
-    fun clear(): Unit = synchronized(planLock) {
-        editPlan(assistantId, null)
-    }
-
-    private fun editPlan(id: String?, plan: HeartbeatSchedulePlan?) {
-        val legacy = preferences.getString(PLAN_KEY, null)?.let {
-            runCatching { json.decodeFromString<HeartbeatSchedulePlan>(it) }.getOrNull()
+        if (raw?.trimStart()?.startsWith("[") == true) {
+            return runCatching { json.decodeFromString<List<HeartbeatSchedulePlan>>(raw) }.getOrDefault(emptyList())
         }
+        val single = if (raw != null) {
+            runCatching { json.decodeFromString<HeartbeatSchedulePlan>(raw) }.getOrNull()
+        } else {
+            legacy()?.takeIf { it.assistantId == assistantId }
+        } ?: return emptyList()
+        // Persist the assigned ID before exposing it to UI, model or queued alarms.
+        val migrated = single.copy(
+            assistantId = assistantId,
+            id = single.id.ifBlank { kotlin.uuid.Uuid.random().toString() },
+        )
+        listOf(migrated).also(::write)
+    }
+
+    fun observe(): Flow<List<HeartbeatSchedulePlan>> = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == planKey() || key == PLAN_KEY) trySend(list())
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        trySend(list())
+        awaitClose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.conflate().distinctUntilChanged()
+
+    private fun write(plans: List<HeartbeatSchedulePlan>) {
         val editor = preferences.edit()
-        if (id != null && legacy?.assistantId == id) editor.remove(PLAN_KEY)
-        if (plan == null) editor.remove(planKey(id))
-        else editor.putString(planKey(id), json.encodeToString(plan))
+        if (assistantId != null && legacy()?.assistantId == assistantId) editor.remove(PLAN_KEY)
+        if (plans.isEmpty()) editor.remove(planKey())
+        else editor.putString(planKey(), json.encodeToString(plans))
         editor.apply()
     }
 
+    fun save(
+        plan: HeartbeatSchedulePlan,
+        updateId: String? = null,
+        expectedPlan: HeartbeatSchedulePlan? = null,
+    ): HeartbeatSchedulePlan = synchronized(planLock) {
+        require(plan.assistantId == assistantId && !assistantId.isNullOrBlank())
+        val plans = list()
+        val existing = updateId?.let { id -> requireNotNull(plans.find { it.id == id }) { "Unknown plan id" } }
+        // A reminder may have fired while its editor was open. Never restore a consumed occurrence.
+        require(expectedPlan == null || expectedPlan == existing) { "Plan changed while editing" }
+        val normalized = plan.copy(
+            id = existing?.id ?: plan.id.ifBlank { kotlin.uuid.Uuid.random().toString() },
+            enabled = existing?.enabled ?: plan.enabled,
+            wakeAtMillis = plan.wakeAtMillis.distinct().sorted(),
+        )
+        require(existing != null || plans.none { it.id == normalized.id }) { "Duplicate plan id" }
+        write(if (existing == null) plans + normalized else plans.map { if (it.id == normalized.id) normalized else it })
+        normalized
+    }
+
+    fun clear(): Unit = synchronized(planLock) {
+        requireNotNull(assistantId)
+        write(emptyList())
+    }
+
+    fun delete(id: String): Boolean = synchronized(planLock) {
+        val plans = list()
+        if (plans.none { it.id == id }) return false
+        write(plans.filterNot { it.id == id })
+        true
+    }
+
+    internal fun cancel(id: String?, all: Boolean): Boolean = synchronized(planLock) {
+        require(!all || id == null) { "Use either id or all" }
+        if (id != null) return delete(id)
+        val plans = list()
+        require(all || plans.size <= 1) { "Provide the plan id, or all=true to cancel every plan" }
+        clear()
+        plans.isNotEmpty()
+    }
+
+    fun setEnabled(id: String, enabled: Boolean, now: Long = System.currentTimeMillis()): Boolean = synchronized(planLock) {
+        val plans = list()
+        val original = plans.find { it.id == id && it.enabled != enabled } ?: return false
+        val current = if (enabled) original.afterWake(now) ?: return false else original
+        write(plans.map { if (it.id == id) current.copy(enabled = enabled) else it })
+        true
+    }
+
     internal fun refreshCalendar(now: Long): Boolean = synchronized(planLock) {
-        val plan = read() ?: return false
-        val updated = plan.inCurrentTimeZone(now)
-        if (updated == plan) return false
-        replace(updated)
+        val plans = list()
+        val updated = plans.map { it.inCurrentTimeZone(now) }
+        if (updated == plans) return false
+        write(updated)
         true
     }
 
     fun readForAssistant(assistantId: String?): HeartbeatSchedulePlan? =
-        HeartbeatScheduleStore(appContext, assistantId).read()
+        HeartbeatScheduleStore(preferences, assistantId).list()
+            .filter { it.enabled && it.wakeAtMillis.isNotEmpty() }
+            .minByOrNull { it.wakeAtMillis.min() }
 
-    fun nextWakeAtMillis(assistantId: String? = null): Long? = readForAssistant(assistantId)
-        ?.wakeAtMillis
-        ?.minOrNull()
+    fun nextWakeAtMillis(assistantId: String? = this.assistantId): Long? =
+        readForAssistant(assistantId)?.wakeAtMillis?.minOrNull()
 
-    /** Consumes due entries and advances a repeating interval or calendar plan. */
+    /** A stale alarm must never consume a replacement plan or a sibling due at the same time. */
     fun consumeDue(
         assistantId: String?,
         nowMillis: Long = System.currentTimeMillis(),
         expectedPlan: HeartbeatSchedulePlan? = null,
     ): Boolean = synchronized(planLock) {
-        val plan = readForAssistant(assistantId) ?: return false
-        if (expectedPlan != null && expectedPlan != plan) return false
+        val store = HeartbeatScheduleStore(preferences, assistantId)
+        val plan = store.readForAssistant(assistantId) ?: return false
+        if (expectedPlan != null && plan != expectedPlan) return false
         if (plan.wakeAtMillis.none { it <= nowMillis }) return false
-
-        val futureWakeTimes = plan.wakeAtMillis.filter { it > nowMillis }
-        val nextWakeTimes = if (futureWakeTimes.isNotEmpty()) {
-            futureWakeTimes
-        } else {
-            when {
-                plan.repeatIntervalMinutes != null && plan.repeatIntervalMinutes > 0L -> {
-                    runCatching {
-                        listOf(HeartbeatSchedulePlanner.intervalWake(nowMillis, plan.repeatIntervalMinutes))
-                    }.getOrDefault(emptyList())
-                }
-                plan.recurrence != null && plan.recurrenceTimeMinutes != null -> {
-                    listOf(
-                        HeartbeatSchedulePlanner.nextCalendarWakeAt(
-                            recurrence = plan.recurrence,
-                            timeMinutes = plan.recurrenceTimeMinutes,
-                            nowMillis = nowMillis,
-                        )
-                    )
-                }
-                else -> emptyList()
-            }
-        }
-        if (nextWakeTimes.isEmpty()) {
-            HeartbeatScheduleStore(appContext, assistantId).clear()
-        } else {
-            HeartbeatScheduleStore(appContext, assistantId)
-                .replace(plan.copy(wakeAtMillis = nextWakeTimes))
-        }
-        return true
+        store.write(store.list().mapNotNull { if (it.id == plan.id) it.afterWake(nowMillis) else it })
+        true
     }
 
     companion object {
         private val planLock = Any()
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
         private const val PREFERENCES_NAME = "personal_heartbeat_schedule"
         private const val PLAN_KEY = "plan"
 
@@ -123,6 +158,5 @@ class HeartbeatScheduleStore(
         }.filterTo(mutableSetOf()) { kotlin.uuid.Uuid.parseOrNull(it) != null }
     }
 
-    private fun planKey(id: String? = assistantId): String =
-        id?.let { "${PLAN_KEY}_$it" } ?: PLAN_KEY
+    private fun planKey(): String = assistantId?.let { "${PLAN_KEY}_$it" } ?: PLAN_KEY
 }

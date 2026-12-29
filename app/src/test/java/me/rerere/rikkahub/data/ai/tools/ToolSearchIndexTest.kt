@@ -7,6 +7,19 @@ import org.junit.Test
 
 class ToolSearchIndexTest {
     @Test
+    fun preloadFindsSpecificTermsInSentencesAndSkipsUnrelatedMessages() {
+        val weather = document("forecast", description = "查询城市天气预报")
+        val tools = listOf(weather, document("hotels", description = "查询城市酒店"), document("readCalendar", "read calendar"))
+        val chinese = ToolSearchIndex.preloadKeyword("请帮我查询北京天气", tools)
+        assertEquals("天气", chinese)
+        assertEquals(listOf(weather), ToolSearchIndex.fallbackSearch(requireNotNull(chinese), tools, 2).map { it.document })
+        assertEquals("calendar", ToolSearchIndex.preloadKeyword("Please check my calendar tomorrow", tools))
+        assertEquals(null, ToolSearchIndex.preloadKeyword("帮我查询一下", tools))
+        assertEquals(null, ToolSearchIndex.preloadKeyword("How are you?", tools))
+        assertEquals(null, ToolSearchIndex.preloadKeyword("随便聊聊", tools))
+    }
+
+    @Test
     fun identifierSplittingHandlesCamelSnakeAndKebabCase() {
         assertEquals("get user info", ToolSearchIndex.splitIdentifier("getUserInfo"))
         assertEquals("get user info", ToolSearchIndex.splitIdentifier("get_user-info"))

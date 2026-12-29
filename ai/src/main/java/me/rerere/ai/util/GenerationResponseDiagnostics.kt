@@ -26,6 +26,7 @@ class GenerationResponseDiagnostics(
     private var streamEnd: String? = null
     @Volatile var failureStage: String? = null
     private var wireObserved = false
+    @Volatile var inlineTranslationAttached: Boolean = false
 
     private fun increment(field: DiagnosticField, amount: Int = 1) {
         counts[field] = (counts[field] ?: 0L) + amount
@@ -130,6 +131,7 @@ class GenerationResponseDiagnostics(
     @Synchronized
     fun summary(): Map<DiagnosticField, DiagnosticValue> = buildMap {
         put(DiagnosticField.STEP_ID, DiagnosticValue.NumberValue(stepId))
+        put(DiagnosticField.INLINE_TRANSLATION_ATTACHED, DiagnosticValue.BooleanValue(inlineTranslationAttached))
         // Absence means this provider did not expose the wire format. Zero means it was observed.
         if (wireObserved) {
             for (key in wireCounters) put(key, DiagnosticValue.NumberValue(counts[key] ?: 0L))
@@ -149,6 +151,8 @@ class GenerationResponseDiagnostics(
         voiceError: String? = null,
         materialization: Boolean = false,
         count: Int? = null,
+        transcriptStripped: Boolean = false,
+        translatedSegment: Boolean = false,
     ) {
         val stage = if (materialization) "voice_materialization" else "tool_execution"
         DiagnosticLogStore.record(DiagnosticEventKind.GENERATION_STAGE, buildMap {
@@ -161,6 +165,10 @@ class GenerationResponseDiagnostics(
             put(DiagnosticField.TOOL_CONTINUATION_INDEX, DiagnosticValue.NumberValue(request.toolContinuationIndex.toLong()))
             put(DiagnosticField.TOOL_NAME, DiagnosticValue.ToolNameValue(diagnosticToolName(name)))
             put(DiagnosticField.RESULT, DiagnosticValue.EnumValue(result))
+            if (materialization) {
+                put(DiagnosticField.VOICE_REPLY_TRANSCRIPT_STRIPPED, DiagnosticValue.BooleanValue(transcriptStripped))
+                put(DiagnosticField.INLINE_TRANSLATION_ATTACHED, DiagnosticValue.BooleanValue(translatedSegment || inlineTranslationAttached))
+            }
             count?.let { put(DiagnosticField.COUNT, DiagnosticValue.NumberValue(it.toLong())) }
             phase?.let { put(DiagnosticField.FAILURE_STAGE, DiagnosticValue.EnumValue(it)) }
             error?.let { put(DiagnosticField.EXCEPTION_TYPES, DiagnosticLogStore.exceptionTypes(it)) }

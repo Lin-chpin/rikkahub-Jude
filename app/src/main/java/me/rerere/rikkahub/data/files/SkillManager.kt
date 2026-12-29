@@ -3,8 +3,10 @@ package me.rerere.rikkahub.data.files
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.AtomicFile
 import android.util.Log
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -31,15 +33,29 @@ class SkillManager(
                     .bufferedReader(Charsets.UTF_8)
                     .use { it.readText() }
                 val targetFile = resolveSkillDir(BUILT_IN_USER_GUIDE_NAME)?.resolve("SKILL.md") ?: return@runCatching
-                val currentContent = if (targetFile.exists()) runCatching { targetFile.readText() }.getOrNull() else null
-                if (currentContent != assetContent) {
+                val prefs = context.getSharedPreferences("bundled_skills", Context.MODE_PRIVATE)
+                val previous = prefs.getString(BUILT_IN_USER_GUIDE_NAME, null)
+                val current = if (targetFile.exists()) targetFile.readText() else null
+                val refresh = shouldRefreshGuide(previous, current, assetContent)
+                if (refresh) {
                     targetFile.parentFile?.mkdirs()
-                    targetFile.writeText(assetContent)
+                    val output = AtomicFile(targetFile)
+                    val stream = output.startWrite()
+                    try {
+                        stream.write(assetContent.toByteArray())
+                        output.finishWrite(stream)
+                    } catch (error: Exception) {
+                        output.failWrite(stream)
+                        throw error
+                    }
+                }
+                val marker = guideSyncMarker(previous, current, assetContent, refresh)
+                if (previous != marker) {
+                    prefs.edit().putString(BUILT_IN_USER_GUIDE_NAME, marker).apply()
                 }
             }.onFailure { error ->
                 Log.w(TAG, "ensureBuiltInSkillsInstalled: Failed to sync built-in skill", error)
-            }
-            builtInSkillsSynced = true
+            }.onSuccess { builtInSkillsSynced = true }
         }
     }
 
@@ -253,6 +269,24 @@ class SkillManager(
             null
         }
     }
+}
+
+// Versions before the first sync marker only left the guide itself on disk.
+private val legacyGuides = setOf(
+    "54286a0627511692d8a98928ab92469ed23c38d8b601044d1b591fbb63faa209",
+    "2edffc26c36a1f97c67d01106a0ec54900314457fa430126c7e3188b77cc2123",
+    "cdc8c0e5e9151be203bde70fe148741d3367fd0e2b681c5501c252a861784547",
+)
+
+// A pre-marker custom copy also counts as migrated. Its later deletion must survive restart.
+internal fun guideSyncMarker(previous: String?, current: String?, bundled: String, refreshed: Boolean): String =
+    if (refreshed || current == bundled) bundled else previous ?: bundled
+
+internal fun shouldRefreshGuide(previous: String?, current: String?, bundled: String): Boolean {
+    if (current == bundled) return false
+    if (previous != null || current == null) return previous == current
+    val normalized = current.replace("\r\n", "\n")
+    return MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray()).toHexString() in legacyGuides
 }
 
 data class SkillMetadata(

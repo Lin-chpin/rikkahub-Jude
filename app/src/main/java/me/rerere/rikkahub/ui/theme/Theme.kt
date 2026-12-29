@@ -101,6 +101,7 @@ fun RikkahubTheme(
             content = {
                 LiquidGlassScene(
                     enabled = settings.liquidGlassEnabled,
+                    textProtection = settings.liquidGlassTextProtection,
                     blurEnabled = Build.VERSION.SDK_INT >= 31,
                     blurRadius = settings.liquidGlassBlur.toFloat(),
                     opacity = settings.liquidGlassOpacity / 100f,

@@ -87,7 +87,7 @@ fun ColumnScope.ChatMessageActionButtons(
     }
 
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.Start,
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         val actionIconColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -98,8 +98,8 @@ fun ColumnScope.ChatMessageActionButtons(
             modifier = Modifier
                 .clip(CircleShape)
                 .clickable { context.copyMessageToClipboard(message) }
-                .padding(8.dp)
-                .size(16.dp),
+                .padding(15.dp)
+                .size(18.dp),
             tint = actionIconColor
         )
 
@@ -115,8 +115,8 @@ fun ColumnScope.ChatMessageActionButtons(
                         onRegenerate()
                     }
                 }
-                .padding(8.dp)
-                .size(16.dp),
+                .padding(15.dp)
+                .size(18.dp),
             tint = actionIconColor
         )
 
@@ -147,8 +147,8 @@ fun ColumnScope.ChatMessageActionButtons(
                             }
                         }
                     )
-                    .padding(8.dp)
-                    .size(16.dp),
+                    .padding(15.dp)
+                    .size(18.dp),
                 tint = if (isAvailable) actionIconColor else actionIconColor.copy(alpha = 0.38f)
             )
 
@@ -174,8 +174,8 @@ fun ColumnScope.ChatMessageActionButtons(
                         onOpenActionSheet()
                     }
                 )
-                .padding(8.dp)
-                .size(16.dp),
+                .padding(15.dp)
+                .size(18.dp),
             tint = actionIconColor
         )
 

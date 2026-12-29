@@ -48,6 +48,7 @@ import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
+import me.rerere.common.android.recordToolImages
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.reportedProviderError
@@ -543,7 +544,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         put("type", "tool_result")
         put("tool_use_id", toolCallId)
         putJsonArray("content") {
-            output.mapNotNull { it.toContentBlock() }.forEach { add(it) }
+            val blocks = output.mapNotNull { it.toContentBlock() }
+            blocks.forEach { add(it) }
+            val imageCount = blocks.count { it["type"] == JsonPrimitive("image") }
+            if (imageCount > 0) recordToolImages("claude", imageCount)
         }
     }
 

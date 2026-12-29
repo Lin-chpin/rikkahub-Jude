@@ -8,12 +8,173 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.uuid.Uuid
+import me.rerere.rikkahub.personal.heartbeat.*
+import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
+import me.rerere.ai.ui.McpTaskStepKind
+import me.rerere.ai.ui.McpTaskStepRecord
+import me.rerere.rikkahub.data.mcp.McpTaskDiagnostics
+import me.rerere.ai.ui.UIMessagePart
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipInputStream
 
 class DiagnosticBundleExporterTest {
+    @Test
+    fun featureMetricsSurviveBothExportFormats() {
+        val metrics = mapOf(
+            "heartbeat" to """{"handshake_retry_attempted":true,"handshake_retry_succeeded":false}""",
+            "mcp_polling" to """{"successful_ticks":0,"silent_pause":true,"error_category":"connection"}""",
+            "text_log" to """{"tag":"VoiceCallFlow","hangup_dismiss_ms":10,"hangup_background_persist_ms":980}""",
+            "generation_stage" to """{"stage":"voice_materialization","voice_reply_transcript_stripped":true,"inline_translation_attached":true}""",
+        )
+        val events = metrics.entries.joinToString("\n") { (event, fields) ->
+            """{"event":"$event","fields":$fields}"""
+        }
+        val contents = DiagnosticBundleContents("{}", events, "{}", "")
+        val report = DiagnosticBundleExporter.formatTextReport(contents, 0)
+        metrics.values.forEach { assertTrue(report.contains(it)) }
+        val bytes = ByteArrayOutputStream()
+        DiagnosticBundleExporter.writeZip(bytes, contents)
+        ZipInputStream(ByteArrayInputStream(bytes.toByteArray())).use { zip ->
+            while (checkNotNull(zip.nextEntry).name != "events.jsonl") zip.closeEntry()
+            assertEquals(events, zip.readBytes().decodeToString())
+        }
+    }
+
     private val speechFailure = """{"event":"minimax_speech","fields":{"status_code":200,"speech_outcome":"provider_error","provider_code":1002}}"""
+
+    @Test
+    fun taskSnapshotExportsOnlyCountersAndIgnoresLateSummaryCompletions() {
+        val secret = "private-session-tool-arguments-or-output"
+        val server = Uuid.random()
+        val window = Uuid.random()
+        val queue = McpPollingCoordinator(1L)
+        val stats = PollStats(PollTarget(server, secret), queue) { "a".repeat(24) }
+        fun startSession(session: String): String {
+            queue.accept(buildJsonObject {
+                put("sessionId", session)
+                put("sessionTitle", secret)
+                put("hasMaterial", true)
+            }, listOf(UIMessagePart.Text(secret)))
+            stats.event("tick_buffered", has = true)
+            stats.event("inference_triggered", conversationId = window)
+            return checkNotNull(queue.taskId)
+        }
+        val task = McpTaskRecord(
+            taskId = startSession(secret), serverId = server.toString(), serverName = secret,
+            sessionTitle = secret, startedAtMs = 100, promptTokens = 100, cachedTokens = 60,
+            completionTokens = 20, totalTokens = 120, toolCallCount = 2, failedToolCallCount = 1,
+            rollingNotes = listOf("<task_note>$secret</task_note>"),
+            steps = listOf(McpTaskStepRecord(
+                id = secret, timestampMs = 101, kind = McpTaskStepKind.TOOL,
+                toolName = secret, argumentsJson = secret, summaryText = secret, outputText = secret,
+            )),
+        )
+        try {
+            stats.cardUpdated(task, window)
+            val compressed = task.copy(summary = secret)
+            val summaryFinished = checkNotNull(McpTaskDiagnostics.onSummary)
+            summaryFinished(window, compressed, true)
+            val snapshot = McpPollingDiagnostics.snapshot()
+            assertEquals("generic", snapshot.getValue("protocol_format").jsonPrimitive.content)
+            assertTrue(snapshot.getValue("cache_prefix_shared").jsonPrimitive.boolean)
+            assertTrue(snapshot.getValue("session_summary_compressed").jsonPrimitive.boolean)
+            for ((name, expected) in mapOf(
+                "prompt_tokens" to 100, "cached_tokens" to 60, "completion_tokens" to 20,
+                "total_tokens" to 120, "cache_hit_pct" to 60, "tool_call_count" to 2,
+                "failed_tool_count" to 1, "note_count" to 1,
+            )) {
+                assertEquals(expected, snapshot.getValue("session_$name").jsonPrimitive.int)
+            }
+            val contents = DiagnosticBundleContents("{}", "", buildJsonObject {
+                put("mcpPolling", snapshot)
+            }.toString(), "")
+            val report = DiagnosticBundleExporter.formatTextReport(contents, 0)
+            assertTrue("session_total_tokens" in report)
+            for (forbidden in listOf(secret, "<task_note>", task.taskId, server.toString(), window.toString())) {
+                assertTrue(forbidden !in report && forbidden !in snapshot.toString())
+            }
+            stats.event("inference_triggered", conversationId = Uuid.random())
+            summaryFinished(window, compressed, true)
+            assertTrue(!McpPollingDiagnostics.snapshot().getValue("session_summary_compressed").jsonPrimitive.boolean)
+            startSession("next")
+            summaryFinished(window, compressed, true)
+            val fresh = McpPollingDiagnostics.snapshot()
+            assertEquals(0, fresh.getValue("session_total_tokens").jsonPrimitive.int)
+            assertTrue(!fresh.getValue("session_summary_compressed").jsonPrimitive.boolean)
+        } finally {
+            stats.event("stopped", "mcp_disabled")
+        }
+    }
+
+    @Test
+    fun pollingAndScheduleReportsKeepMetricsAndOnlyTheLatestHashedTarget() {
+        val server = Uuid.random()
+        val secret = "192.168.1.5/private-token"
+        val conversation = Uuid.random()
+        val tag = "0123456789abcdef01234567"
+        val queue = McpPollingCoordinator(100L)
+        val stats = PollStats(PollTarget(server, secret), queue) { id ->
+            if (id == conversation) tag else "a".repeat(24)
+        }
+        stats.event("inference_triggered", conversationId = Uuid.random())
+        stats.event("inference_skipped_busy")
+        repeat(25) { queue.failed("remote_tool") }
+        stats.event("tick_failed")
+        val paused = McpPollingDiagnostics.snapshot()
+        assertEquals(30, paused.getValue("backoff_poll_sec").jsonPrimitive.int)
+        assertEquals("a".repeat(24), paused.getValue("conversation_tag").jsonPrimitive.content)
+        queue.accept(buildJsonObject { put("open-watch-cinema/bridgeHasMaterial", true) },
+            listOf(UIMessagePart.Text(secret), UIMessagePart.Image("data:image/png;base64,secret")))
+        stats.event("tick_buffered", has = true, meta = true)
+        stats.event("inference_triggered", conversationId = conversation)
+        stats.memoriesLoaded = 3
+        stats.event("inference_pass")
+        val watching = McpPollingDiagnostics.snapshot()
+        assertEquals("legacy_cinema", watching.getValue("protocol_format").jsonPrimitive.content)
+        assertTrue(watching.getValue("watch_session_active").jsonPrimitive.boolean)
+        assertTrue(watching.getValue("watch_started_at_ms").jsonPrimitive.content.toLong() > 0L)
+        assertEquals(3, watching.getValue("memories_loaded_count").jsonPrimitive.int)
+        stats.event("stopped", "mcp_disabled")
+        val poll = McpPollingDiagnostics.snapshot()
+        assertEquals(10, poll.getValue("backoff_poll_sec").jsonPrimitive.int)
+        assertEquals(tag, poll.getValue("conversation_tag").jsonPrimitive.content)
+        val plans = scheduleSnapshot(listOf(
+            HeartbeatSchedulePlan(label = secret, wakeAtMillis = listOf(90L)),
+            HeartbeatSchedulePlan(enabled = false, wakeAtMillis = listOf(10L)),
+        ))
+        assertEquals(2, plans.getValue("totalCount").jsonPrimitive.int)
+        assertEquals(1, plans.getValue("enabledCount").jsonPrimitive.int)
+        assertEquals(90, plans.getValue("nextWakeAtMs").jsonPrimitive.int)
+        assertTrue(poll.keys.containsAll(listOf("active", "serverIdHash", "tickToolName", "startedAtMs",
+            "expiresAtMs", "pollIntervalSec", "minInferenceIntervalSec", "totalTicks", "materialTicks",
+            "skippedTicks", "inferenceCount", "passCount", "repliedCount", "consecutiveErrors",
+            "lastTickAtMs", "lastInferenceAtMs", "lastStopReason", "successful_ticks", "silent_pause", "error_category")))
+        val snapshot = buildJsonObject { put("mcpPolling", poll); put("heartbeatSchedules", plans) }
+        val contents = DiagnosticBundleContents("{}", "", snapshot.toString(), "")
+        val report = DiagnosticBundleExporter.formatTextReport(contents, 0)
+        assertTrue(report.contains("MCP polling:") && report.contains("Heartbeat schedules:"))
+        assertTrue(report.contains("mcp_disabled"))
+        assertTrue(!report.contains("manual_notification"))
+        assertTrue(!poll.getValue("watch_session_active").jsonPrimitive.boolean)
+        assertEquals(0, poll.getValue("watch_started_at_ms").jsonPrimitive.int)
+        assertTrue(tag in report)
+        for (forbidden in listOf(secret, "data:image", server.toString(), conversation.toString(), "desireState")) {
+            assertTrue(forbidden !in report)
+        }
+        for (invalidTag in listOf(conversation.toString(), null)) {
+            val other = PollStats(PollTarget(server, secret), queue) { id ->
+                if (id == conversation) tag else invalidTag ?: error("salt unavailable")
+            }
+            other.event("inference_triggered", conversationId = conversation)
+            other.event("inference_triggered", conversationId = Uuid.random())
+            other.event("stopped", "manual_notification")
+            assertEquals("", McpPollingDiagnostics.snapshot().getValue("conversation_tag").jsonPrimitive.content)
+        }
+    }
 
     @Test
     fun zipContainsAllRequiredFilesAndUtf8Contents() {

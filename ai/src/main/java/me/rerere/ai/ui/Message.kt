@@ -971,7 +971,27 @@ fun <T> List<T>.migrateToolNodes(
 }
 
 @Serializable
+enum class McpTaskStepKind { TOOL, AI }
+
+@Serializable
+data class McpTaskStepRecord(
+    val id: String,
+    val timestampMs: Long,
+    val kind: McpTaskStepKind,
+    val toolName: String? = null,
+    val summaryText: String,
+    val argumentsJson: String? = null,
+    val outputText: String? = null,
+    val succeeded: Boolean = true,
+    val trimNote: String? = null,
+)
+
+@Serializable
 sealed class UIMessageAnnotation {
+    @Serializable
+    @SerialName("inline_translation")
+    data class InlineTranslation(val text: String) : UIMessageAnnotation()
+
     @Serializable
     @SerialName("sticker")
     data class Sticker(
@@ -994,6 +1014,36 @@ sealed class UIMessageAnnotation {
     data class UrlCitation(
         val title: String,
         val url: String
+    ) : UIMessageAnnotation()
+
+    @Serializable
+    @SerialName("mcp_task_record")
+    data class McpTaskRecord(
+        val taskId: String,
+        val serverId: String,
+        val serverName: String,
+        val sessionTitle: String? = null,
+        val active: Boolean = true,
+        val startedAtMs: Long,
+        val endedAtMs: Long? = null,
+        val promptTokens: Long = 0,
+        val cachedTokens: Long = 0,
+        val completionTokens: Long = 0,
+        val totalTokens: Long = 0,
+        val inferenceCount: Int = 0,
+        val toolCallCount: Int = 0,
+        val failedToolCallCount: Int = 0,
+        val passCount: Int = 0,
+        val rollingNotes: List<String> = emptyList(),
+        val summary: String? = null,
+        val steps: List<McpTaskStepRecord> = emptyList(),
+        val summaryEdited: Boolean = false,
+        val progressAfterSummary: List<String> = emptyList(),
+        val pollingProcessId: String? = null,
+        val summaryFailed: Boolean = false,
+        // Only compact facts evicted from the live card survive until final summarization.
+        val archivedNotes: List<String> = emptyList(),
+        val archivedActions: List<String> = emptyList(),
     ) : UIMessageAnnotation()
 
     @Serializable
@@ -1048,6 +1098,7 @@ data class ChatVoiceReplySegment(
     val audioSegments: List<ChatVoiceAudioSegment> = emptyList(),
     val translation: String? = null,
     val pace: String? = null,
+    val hasInlineTranslation: Boolean = false,
 )
 
 @Serializable

@@ -1,0 +1,9 @@
+<resources>
+    <string name="chat_step_approval">待确认</string>
+    <string name="chat_step_running">处理中</string>
+    <string name="chat_step_failed">执行失败</string>
+    <string name="chat_step_result">已返回结果</string>
+    <string name="chat_error_technical_details">错误详情</string>
+    <string name="chat_error_copy_details">复制错误详情</string>
+    <string name="chat_error_close">关闭</string>
+</resources>

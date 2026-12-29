@@ -40,7 +40,6 @@ object HeartbeatUserActivity {
         val config = store.read()
         val wasGoodNightActive = store.isGoodNightActive()
         store.setLastUserMessageAt(messageAt)
-        store.recordDesireState(store.readDesireState().afterUserMessage(nowMillis))
         when {
             config.enabled && isGoodNightGreeting(text) && goodNightWindowActive(messageAt, nowMillis) -> {
                 store.setGoodNightCheckedAt(messageAt)
@@ -107,8 +106,6 @@ private fun kotlinx.datetime.LocalDateTime.toMessageAtMillis(): Long =
 internal interface HeartbeatUserActivityStore {
     fun isGoodNightActive(): Boolean
     fun setLastUserMessageAt(timestampMillis: Long)
-    fun readDesireState(): HeartbeatDesireState
-    fun recordDesireState(state: HeartbeatDesireState)
     fun setGoodNightActive(active: Boolean)
     fun setGoodNightNoUsageRuns(runs: Int)
     fun setGoodNightCheckedAt(timestampMillis: Long)
@@ -122,8 +119,6 @@ private class HeartbeatConfigStoreUserActivityAdapter(
 ) : HeartbeatUserActivityStore {
     override fun isGoodNightActive() = store.isGoodNightActive()
     override fun setLastUserMessageAt(timestampMillis: Long) = store.setLastUserMessageAt(timestampMillis)
-    override fun readDesireState() = store.readDesireState()
-    override fun recordDesireState(state: HeartbeatDesireState) = store.recordDesireState(state)
     override fun setGoodNightActive(active: Boolean) = store.setGoodNightActive(active)
     override fun setGoodNightNoUsageRuns(runs: Int) = store.setGoodNightNoUsageRuns(runs)
     override fun setGoodNightCheckedAt(timestampMillis: Long) = store.setGoodNightCheckedAt(timestampMillis)

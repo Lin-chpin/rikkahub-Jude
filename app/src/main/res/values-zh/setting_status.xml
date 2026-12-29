@@ -1,0 +1,20 @@
+<resources>
+    <string name="status_disabled">已停用</string>
+    <string name="status_connected">已连接</string>
+    <string name="status_failed">连接失败</string>
+    <string name="status_idle">已启用 · 空闲</string>
+    <string name="status_connecting">连接中…</string>
+    <string name="status_loading">加载中…</string>
+    <string name="status_selected">已选</string>
+    <string name="status_unselected">未选</string>
+    <string name="status_empty">尚未添加</string>
+    <string name="status_enabled_count">已启用 %1$d 个</string>
+    <string name="status_speech">合成%1$s · 识别%2$s</string>
+    <string name="status_tts_failed">语音合成失败</string>
+    <string name="status_canceled">测试已取消</string>
+    <string name="status_passed">测试通过</string>
+    <string name="status_no_results">请求完成 · 没有结果</string>
+    <string name="status_details">技术详情</string>
+    <string name="status_export_access">在系统文件选择器中指定保存位置，授权写入备份文件。</string>
+    <string name="status_import_access">选择 ZIP 文件以授权读取。恢复前请核对范围，现有数据可能被覆盖。</string>
+</resources>

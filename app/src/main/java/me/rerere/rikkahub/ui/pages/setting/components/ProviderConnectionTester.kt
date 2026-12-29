@@ -20,6 +20,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import me.rerere.rikkahub.ui.pages.setting.CopySettingDiagnostic
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,153 +57,164 @@ fun ProviderConnectionTester(
 ) {
     var showTestDialog by remember { mutableStateOf(false) }
     val providerManager = koinInject<ProviderManager>()
-    val scope = rememberCoroutineScope()
 
     IconButton(onClick = { showTestDialog = true }) {
-        Icon(HugeIcons.Connect, null)
+        Icon(HugeIcons.Connect, stringResource(R.string.setting_provider_page_test_connection))
     }
 
     if (showTestDialog) {
         var model by remember(internalProvider) {
             mutableStateOf(internalProvider.models.firstOrNull { it.type == ModelType.CHAT })
         }
-        var nonStreamingState: UiState<String> by remember { mutableStateOf(UiState.Idle) }
-        var streamingState: UiState<String> by remember { mutableStateOf(UiState.Idle) }
-        var toolsState: UiState<String> by remember { mutableStateOf(UiState.Idle) }
-        var streamingText by remember { mutableStateOf("") }
+        // Changing the model disposes the old requests and their output together.
+        key(internalProvider, model) {
+            val scope = rememberCoroutineScope()
+            var nonStreamingState: UiState<String> by remember { mutableStateOf(UiState.Idle) }
+            var streamingState: UiState<String> by remember { mutableStateOf(UiState.Idle) }
+            var toolsState: UiState<String> by remember { mutableStateOf(UiState.Idle) }
+            var streamingText by remember { mutableStateOf("") }
 
-        fun resetStates() {
-            nonStreamingState = UiState.Idle
-            streamingState = UiState.Idle
-            toolsState = UiState.Idle
-            streamingText = ""
-        }
+            fun resetStates() {
+                nonStreamingState = UiState.Idle
+                streamingState = UiState.Idle
+                toolsState = UiState.Idle
+                streamingText = ""
+            }
 
-        AlertDialog(
-            onDismissRequest = { showTestDialog = false },
-            title = {
-                Text(stringResource(R.string.setting_provider_page_test_connection))
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModelSelector(
-                        modelId = model?.id,
-                        providers = listOf(internalProvider),
-                        type = ModelType.CHAT,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        model = it
+            AlertDialog(
+                onDismissRequest = { showTestDialog = false },
+                title = {
+                    Text(stringResource(R.string.setting_provider_page_test_connection))
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ModelSelector(
+                            modelId = model?.id,
+                            providers = listOf(internalProvider),
+                            type = ModelType.CHAT,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            model = it
+                        }
+
+                        TestResultItem(
+                            label = "非流式",
+                            state = nonStreamingState,
+                            resultText = (nonStreamingState as? UiState.Success)?.data ?: ""
+                        )
+
+                        TestResultItem(
+                            label = "流式",
+                            state = streamingState,
+                            resultText = streamingText
+                        )
+
+                        TestResultItem(
+                            label = "工具调用",
+                            state = toolsState,
+                            resultText = (toolsState as? UiState.Success)?.data ?: ""
+                        )
                     }
-
-                    TestResultItem(
-                        label = "非流式",
-                        state = nonStreamingState,
-                        resultText = (nonStreamingState as? UiState.Success)?.data ?: ""
-                    )
-
-                    TestResultItem(
-                        label = "流式",
-                        state = streamingState,
-                        resultText = streamingText
-                    )
-
-                    TestResultItem(
-                        label = "工具调用",
-                        state = toolsState,
-                        resultText = (toolsState as? UiState.Success)?.data ?: ""
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTestDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (model == null) return@TextButton
-                        val provider = providerManager.getProviderByType(internalProvider)
-                        resetStates()
-                        scope.launch {
-                            launch {
-                                runCatching {
-                                    nonStreamingState = UiState.Loading
-                                    val chunk = provider.generateText(
-                                        providerSetting = internalProvider,
-                                        messages = listOf(UIMessage.system("You are a helpful assistant"), UIMessage.user("hello")),
-                                        params = TextGenerationParams(
-                                            model = model!!,
-                                            customHeaders = model!!.customHeaders,
-                                            customBody = model!!.customBodies
+                },
+                dismissButton = {
+                    TextButton(onClick = { showTestDialog = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = model != null && nonStreamingState !is UiState.Loading &&
+                            streamingState !is UiState.Loading && toolsState !is UiState.Loading,
+                        onClick = {
+                            val testedModel = model ?: return@TextButton
+                            val provider = providerManager.getProviderByType(internalProvider)
+                            resetStates()
+                            scope.launch {
+                                launch {
+                                    runCatching {
+                                        nonStreamingState = UiState.Loading
+                                        val chunk = provider.generateText(
+                                            providerSetting = internalProvider,
+                                            messages = listOf(UIMessage.system("You are a helpful assistant"), UIMessage.user("hello")),
+                                            params = TextGenerationParams(
+                                                model = testedModel,
+                                                customHeaders = testedModel.customHeaders,
+                                                customBody = testedModel.customBodies
+                                            )
                                         )
-                                    )
-                                    val text = chunk.choices.firstOrNull()?.message?.parts
-                                        ?.filterIsInstance<UIMessagePart.Text>()
-                                        ?.joinToString("") { it.text } ?: ""
-                                    nonStreamingState = UiState.Success(text)
-                                }.onFailure { nonStreamingState = UiState.Error(it) }
-                            }
-                            launch {
-                                runCatching {
-                                    streamingState = UiState.Loading
-                                    val flow = provider.streamText(
-                                        providerSetting = internalProvider,
-                                        messages = listOf(UIMessage.system("You are a helpful assistant"), UIMessage.user("hello")),
-                                        params = TextGenerationParams(
-                                            model = model!!,
-                                            customHeaders = model!!.customHeaders,
-                                            customBody = model!!.customBodies
-                                        )
-                                    )
-                                    flow.collect { chunk ->
-                                        chunk.choices.firstOrNull()?.delta?.parts
-                                            ?.filterIsInstance<UIMessagePart.Text>()
-                                            ?.forEach { streamingText += it.text }
-                                    }
-                                    streamingState = UiState.Success("")
-                                }.onFailure { streamingState = UiState.Error(it) }
-                            }
-                            launch {
-                                runCatching {
-                                    toolsState = UiState.Loading
-                                    val testTool = Tool(
-                                        name = "get_current_time",
-                                        description = "Get the current date and time.",
-                                        execute = { emptyList() }
-                                    )
-                                    val chunk = provider.generateText(
-                                        providerSetting = internalProvider,
-                                        messages = listOf(UIMessage.system("You are a helpful assistant"), UIMessage.user("Use the get_current_time tool.")),
-                                        params = TextGenerationParams(
-                                            model = model!!,
-                                            tools = listOf(testTool),
-                                            customHeaders = model!!.customHeaders,
-                                            customBody = model!!.customBodies
-                                        )
-                                    )
-                                    val message = chunk.choices.firstOrNull()?.message
-                                    val toolCall = message?.parts
-                                        ?.filterIsInstance<UIMessagePart.Tool>()
-                                        ?.firstOrNull()
-                                    val result = if (toolCall != null) {
-                                        "调用: ${toolCall.toolName}  入参: ${toolCall.input}"
-                                    } else {
-                                        val text = message?.parts
+                                        val text = chunk.choices.firstOrNull()?.message?.parts
                                             ?.filterIsInstance<UIMessagePart.Text>()
                                             ?.joinToString("") { it.text } ?: ""
-                                        "未调用工具，响应: $text"
-                                    }
-                                    toolsState = UiState.Success(result)
-                                }.onFailure { toolsState = UiState.Error(it) }
+                                        check(text.isNotBlank()) { "No text returned" }
+                                        nonStreamingState = UiState.Success(text)
+                                    }.onFailure { nonStreamingState = UiState.Error(it) }
+                                }
+                                launch {
+                                    runCatching {
+                                        streamingState = UiState.Loading
+                                        val flow = provider.streamText(
+                                            providerSetting = internalProvider,
+                                            messages = listOf(UIMessage.system("You are a helpful assistant"), UIMessage.user("hello")),
+                                            params = TextGenerationParams(
+                                                model = testedModel,
+                                                customHeaders = testedModel.customHeaders,
+                                                customBody = testedModel.customBodies
+                                            )
+                                        )
+                                        flow.collect { chunk ->
+                                            chunk.choices.firstOrNull()?.delta?.parts
+                                                ?.filterIsInstance<UIMessagePart.Text>()
+                                                ?.forEach { streamingText += it.text }
+                                        }
+                                        check(streamingText.isNotBlank()) { "No streamed text returned" }
+                                        streamingState = UiState.Success("")
+                                    }.onFailure { streamingState = UiState.Error(it) }
+                                }
+                                launch {
+                                    runCatching {
+                                        toolsState = UiState.Loading
+                                        val testTool = Tool(
+                                            name = "get_current_time",
+                                            description = "Get the current date and time.",
+                                            execute = { emptyList() }
+                                        )
+                                        val chunk = provider.generateText(
+                                            providerSetting = internalProvider,
+                                            messages = listOf(UIMessage.system("You are a helpful assistant"), UIMessage.user("Use the get_current_time tool.")),
+                                            params = TextGenerationParams(
+                                                model = testedModel,
+                                                tools = listOf(testTool),
+                                                customHeaders = testedModel.customHeaders,
+                                                customBody = testedModel.customBodies
+                                            )
+                                        )
+                                        val message = chunk.choices.firstOrNull()?.message
+                                        val toolCall = message?.parts
+                                            ?.filterIsInstance<UIMessagePart.Tool>()
+                                            ?.firstOrNull()
+                                        val result = if (toolCall != null) {
+                                            "调用: ${toolCall.toolName}  入参: ${toolCall.input}"
+                                        } else {
+                                            val text = message?.parts
+                                                ?.filterIsInstance<UIMessagePart.Text>()
+                                                ?.joinToString("") { it.text } ?: ""
+                                            "未调用工具，响应: $text"
+                                        }
+                                        toolsState = if (toolCall?.toolName == "get_current_time") {
+                                            UiState.Success(result)
+                                        } else {
+                                            UiState.Error(IllegalStateException("Expected tool call missing"))
+                                        }
+                                    }.onFailure { toolsState = UiState.Error(it) }
+                                }
                             }
                         }
+                    ) {
+                        Text(stringResource(R.string.setting_provider_page_test))
                     }
-                ) {
-                    Text(stringResource(R.string.setting_provider_page_test))
                 }
-            }
-        )
+            )
+        }
     }
 }
 
@@ -288,6 +301,7 @@ private fun TestResultItem(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.extendColors.red6
                 )
+                CopySettingDiagnostic(safeDiagnostic)
                 Text(
                     text = safeDiagnostic,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),

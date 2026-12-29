@@ -9,6 +9,7 @@ import kotlin.uuid.Uuid
 internal fun Conversation.withInitialCompressionTimeMode(assistant: Assistant): Conversation = copy(
     compressionTimeMode = assistant.defaultCompressionTimeMode ?: CompressionTimeMode.REAL_TIME,
     compressionTimeModeConfirmed = assistant.defaultCompressionTimeMode != null,
+    autoCompressConfig = null,
 )
 
 internal fun Settings.withAssistantCompressionTimeDefault(

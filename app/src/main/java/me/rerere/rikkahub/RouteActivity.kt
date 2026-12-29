@@ -47,6 +47,12 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
+import androidx.activity.viewModels
+import androidx.compose.animation.core.tween
+import me.rerere.rikkahub.ui.pages.assistant.detail.LocalPromptDrafts
+import me.rerere.rikkahub.ui.pages.assistant.detail.PromptDrafts
+import me.rerere.rikkahub.ui.pages.setting.SettingsLookup
+import me.rerere.rikkahub.ui.components.ui.FeatureUpdateGuideDialog
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
@@ -176,6 +182,7 @@ class RouteActivity : ComponentActivity() {
     private var navStack: MutableList<NavKey>? = null
     private var pendingMomentsRoute by mutableStateOf<MomentsNotificationRoute?>(null)
     private var heartbeatAnswerId by mutableStateOf<String?>(null)
+    private val promptDrafts by viewModels<PromptDrafts>()
 
     // Volume key listener registry — last registered handler wins
     internal val volumeKeyListeners = mutableListOf<(isVolumeUp: Boolean) -> Boolean>()
@@ -399,10 +406,17 @@ class RouteActivity : ComponentActivity() {
             }
         }
 
+        val normalLaunch = remember {
+            intent.action == Intent.ACTION_MAIN && intent.data == null &&
+                !intent.hasExtra(EXTRA_OPEN_MOMENTS) && !intent.hasExtra(EXTRA_ANSWER_HEARTBEAT_CALL) &&
+                !intent.hasExtra("conversationId") && !intent.hasExtra(EXTRA_OPEN_MODEL_SETTINGS) &&
+                !intent.hasExtra(EXTRA_OPEN_USAGE_TRACKER)
+        }
         ShareHandler(backStack)
 
         SharedTransitionLayout {
             CompositionLocalProvider(
+                LocalPromptDrafts provides promptDrafts,
                 LocalNavController provides Navigator(backStack),
                 LocalSharedTransitionScope provides this,
                 LocalSettings provides settings,
@@ -441,17 +455,17 @@ class RouteActivity : ComponentActivity() {
                         transitionSpec = {
                             if (backStack.size == 1) fadeIn() togetherWith fadeOut()
                             else {
-                                slideInHorizontally { it } togetherWith
-                                    slideOutHorizontally { -it / 2 } + scaleOut(targetScale = 0.7f) + fadeOut()
+                                slideInHorizontally(tween(280)) { it / 5 } + fadeIn(tween(200)) togetherWith
+                                    slideOutHorizontally(tween(280)) { -it / 8 } + fadeOut(tween(200))
                             }
                         },
                         popTransitionSpec = {
-                            slideInHorizontally { -it / 2 } + scaleIn(initialScale = 0.7f) + fadeIn() togetherWith
-                                slideOutHorizontally { it }
+                            slideInHorizontally(tween(280)) { -it / 8 } + fadeIn(tween(200)) togetherWith
+                                slideOutHorizontally(tween(280)) { it / 5 } + fadeOut(tween(200))
                         },
                         predictivePopTransitionSpec = {
-                            slideInHorizontally { -it / 2 } + scaleIn(initialScale = 0.7f) + fadeIn() togetherWith
-                                slideOutHorizontally { it }
+                            slideInHorizontally(tween(280)) { -it / 8 } + fadeIn(tween(200)) togetherWith
+                                slideOutHorizontally(tween(280)) { it / 5 } + fadeOut(tween(200))
                         },
                         entryProvider = entryProvider {
                             entry<Screen.Chat>(
@@ -543,6 +557,10 @@ class RouteActivity : ComponentActivity() {
                             entry<Screen.Setting> {
                                 SettingPage()
                             }
+
+                            entry<Screen.SettingsLookup> { SettingsLookup() }
+                            entry<Screen.LookupModel> { SettingModelPage(initialItem = it.index) }
+                            entry<Screen.LookupSpeech> { SettingSpeechPage(initialTab = it.tab) }
 
                             entry<Screen.Backup> {
                                 BackupPage()
@@ -734,6 +752,15 @@ class RouteActivity : ComponentActivity() {
                             modifier = Modifier.align(Alignment.TopCenter),
                         )
                     }
+                    if (normalLaunch && currentHeartbeatInvite == null && pendingMomentsRoute == null &&
+                        requestedAnswer == null && !settings.init && migrationState !is MigrationState.Migrating &&
+                        backStack.size == 1 && backStack.lastOrNull() is Screen.Chat
+                    ) {
+                        FeatureUpdateGuideDialog {
+                            backStack.add(Screen.Setting)
+                            backStack.add(Screen.SettingsLookup)
+                        }
+                    }
                     AnimatedVisibility(
                         visible = migrationState is MigrationState.Migrating,
                         enter = fadeIn(),
@@ -860,6 +887,15 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object Setting : Screen
+
+    @Serializable
+    data object SettingsLookup : Screen
+
+    @Serializable
+    data class LookupModel(val index: Int) : Screen
+
+    @Serializable
+    data class LookupSpeech(val tab: Int) : Screen
 
     @Serializable
     data object Backup : Screen

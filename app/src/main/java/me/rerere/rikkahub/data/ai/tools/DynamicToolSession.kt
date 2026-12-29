@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -15,6 +19,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 
 private const val SEARCH_SCHEMA_BUDGET_BYTES = 8 * 1024
+private const val PRELOAD_LIMIT = 2
+private const val PRELOAD_TIMEOUT_MS = 250L
 
 internal class DynamicToolSession(
     private val catalog: ToolCatalog,
@@ -32,6 +38,46 @@ internal class DynamicToolSession(
         get() = synchronized(activatedNames) {
             activatedNames.mapNotNull { plan.toolByName[it] }
         }
+
+    @Suppress("DEPRECATION")
+    suspend fun preloadForFirstRequest(
+        messages: List<UIMessage>,
+        searchLocal: suspend (String, List<ToolSearchDocument>, Int) -> List<ToolSearchMatch>,
+    ) {
+        if (plan.deferredMcpTools.isEmpty()) return
+        val user = messages.lastOrNull()?.takeIf { it.role == MessageRole.USER } ?: return
+        if (user.parts.any { it is UIMessagePart.ToolResult }) return
+        val query = user.parts.filterIsInstance<UIMessagePart.Text>()
+            .joinToString("\n") { it.text }.trim().take(512)
+        if (query.isBlank()) return
+
+        val historical = visibleHistoricalToolNames(messages).toSet()
+        val candidates = plan.deferredMcpTools.filterNot { it.runtimeTool.name in historical }
+        if (candidates.isEmpty()) return
+        val selected = try {
+            withTimeoutOrNull(PRELOAD_TIMEOUT_MS) {
+                val exact = resolveName(query, plan.mcpTools).singleOrNull()
+                val matches = if (exact != null) {
+                    listOf(exact).filter { it in candidates }
+                } else {
+                    val allowed = candidates.associateBy { it.document.documentId }
+                    searchLocal(query, candidates.map { it.document }, PRELOAD_LIMIT)
+                        .mapNotNull { allowed[it.document.documentId] }
+                        .distinctBy { it.runtimeTool.name }
+                        .take(PRELOAD_LIMIT)
+                }
+                // Speculative loads may miss. Reserve the oversized-first-result exception for explicit searches.
+                fitSearchMatches(matches, allowOversizedFirst = false)
+            }.orEmpty()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Discovery is optional. The model can still use the original directory or search tools.
+            emptyList()
+        }
+        currentCoroutineContext().ensureActive()
+        activateEntries(selected)
+    }
 
     fun toolsForStep(messages: List<UIMessage>): List<Tool> {
         val historicalNames = visibleHistoricalToolNames(messages)
@@ -244,7 +290,10 @@ internal class DynamicToolSession(
         loaded.sortedBy { activatedNames.indexOf(it.runtimeTool.name) }
     }
 
-    private fun fitSearchMatches(entries: List<CatalogMcpTool>): List<CatalogMcpTool> = buildList {
+    private fun fitSearchMatches(
+        entries: List<CatalogMcpTool>,
+        allowOversizedFirst: Boolean = true,
+    ): List<CatalogMcpTool> = buildList {
         var remaining = SEARCH_SCHEMA_BUDGET_BYTES
         var addedSchema = false
         for (entry in entries) {
@@ -252,7 +301,7 @@ internal class DynamicToolSession(
             if (tool.name !in activatedNames && tool.name !in residentNames) {
                 val size = tool.definitionSize()
                 // Keep the best new match usable even if its schema alone exceeds the search budget.
-                if (addedSchema && size > remaining) break
+                if (size > remaining && (addedSchema || !allowOversizedFirst)) break
                 remaining -= size
                 addedSchema = true
             }

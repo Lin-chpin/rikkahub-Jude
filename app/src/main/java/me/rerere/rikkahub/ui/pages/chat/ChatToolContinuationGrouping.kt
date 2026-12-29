@@ -12,6 +12,7 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.rikkahub.service.stickerMarker
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.voice.chatVoiceReply
+import me.rerere.rikkahub.data.mcp.isStandaloneMcpTaskRecord
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.withEditedChatVoiceReplySegments
 import kotlin.uuid.Uuid
@@ -147,6 +148,7 @@ private fun UIMessage.hasAssistantToolStep(): Boolean =
     role == MessageRole.ASSISTANT &&
         modelId != null &&
         !isHeartbeatProactiveMessage() &&
+        !isStandaloneMcpTaskRecord() &&
         voiceCallRecord() == null &&
         parts.any { it is UIMessagePart.Tool }
 
@@ -154,6 +156,7 @@ private fun UIMessage.canContinueToolTurn(expectedModelId: kotlin.uuid.Uuid?): B
     role == MessageRole.ASSISTANT &&
         modelId == expectedModelId &&
         !isHeartbeatProactiveMessage() &&
+        !isStandaloneMcpTaskRecord() &&
         voiceCallRecord() == null
 
 private fun UIMessage.isHeartbeatProactiveMessage(): Boolean =

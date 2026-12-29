@@ -170,6 +170,7 @@ class UsageReminderService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        monitorForeground.value = false
         monitorJob?.cancel()
         removeLockOverlay()
         removeLockNotice()
@@ -194,6 +195,7 @@ class UsageReminderService : Service() {
             return
         }
         startForeground(NOTIFICATION_ID_MONITOR, buildMonitorNotification())
+        monitorForeground.value = true
         if (restart && monitorJob?.isActive == true) {
             logUsageLock("startMonitoring: restart requested, wake monitor loop")
             monitorJob?.cancel()
@@ -343,6 +345,7 @@ class UsageReminderService : Service() {
         if (lockedUntilMillis <= now) return
         if (!hasNotificationPermission(this)) return
         startForeground(NOTIFICATION_ID_MONITOR, buildMonitorNotification())
+        monitorForeground.value = true
         val lock = UsageReminderLock(
             lockedUntilMillis = lockedUntilMillis,
             reason = reason,
@@ -979,6 +982,9 @@ class UsageReminderService : Service() {
     }
 
     companion object {
+        private val monitorForeground = kotlinx.coroutines.flow.MutableStateFlow(false)
+        internal val foreground: kotlinx.coroutines.flow.StateFlow<Boolean> = monitorForeground
+
         const val ACTION_START = "me.rerere.rikkahub.usage_reminder.START"
         const val ACTION_STOP = "me.rerere.rikkahub.usage_reminder.STOP"
         const val ACTION_IGNORE_TODAY = "me.rerere.rikkahub.usage_reminder.IGNORE_TODAY"

@@ -48,6 +48,13 @@ class ConversationRepository(
         private const val NODE_DELETE_BATCH_SIZE = 900
     }
 
+    internal suspend fun conversationOwner(id: Uuid): Uuid? =
+        conversationDAO.ownerOf(id.toString())?.let { Uuid.parseOrNull(it) }
+
+    internal suspend fun latestUpdatedConversationId(owners: Set<Uuid>): Uuid? =
+        if (owners.isEmpty()) null else conversationDAO.latestUpdatedId(owners.map { it.toString() })
+            ?.let { Uuid.parseOrNull(it) }
+
     suspend fun getRecentConversations(assistantId: Uuid, limit: Int = 10): List<Conversation> {
         return conversationDAO.getRecentConversationsOfAssistant(
             assistantId = assistantId.toString(),

@@ -1,0 +1,4 @@
+<resources>
+    <string name="glass_text_protection">Text contrast on glass</string>
+    <string name="glass_text_protection_summary">Add a light or dark backing to glass bubbles, the input field and workspace so text and icons stand out against busy wallpapers.</string>
+</resources>

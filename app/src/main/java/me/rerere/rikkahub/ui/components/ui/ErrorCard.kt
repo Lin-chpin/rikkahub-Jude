@@ -4,8 +4,7 @@ import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -71,10 +70,11 @@ fun ErrorCardsDisplay(
     AnimatedVisibility(
         visible = errors.isNotEmpty(),
         modifier = modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(140)),
     ) {
         Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.End,
         ) {
@@ -132,9 +132,9 @@ fun ErrorCard(
     val linkColor = MaterialTheme.colorScheme.primary
     var showDetails by remember(error.id) { mutableStateOf(false) }
     var showExportConfirmation by remember(error.id) { mutableStateOf(false) }
-    val safeMessage = buildString {
-        appendLine(error.error.chatErrorExplanation())
-        append(error.error.safeFailureDiagnostic())
+    val explanation = error.error.chatErrorExplanation()
+    val safeMessage = remember(error.id, explanation) {
+        explanation + "\n" + error.error.safeFailureDiagnostic()
     }
 
     val canRepairContext = error.solution == ChatErrorSolution.CompressContext && onOpenCompressContext != null
@@ -148,7 +148,7 @@ fun ErrorCard(
     if (showDetails) {
         AlertDialog(
             onDismissRequest = { showDetails = false },
-            title = { Text("错误详情") },
+            title = { Text(stringResource(R.string.chat_error_technical_details)) },
             text = {
                 SelectionContainer {
                     Text(safeMessage, modifier = Modifier.verticalScroll(rememberScrollState()))
@@ -162,7 +162,7 @@ fun ErrorCard(
                             showExportConfirmation = true
                         },
                     )
-                    TextButton(onClick = { showDetails = false }) { Text("关闭") }
+                    TextButton(onClick = { showDetails = false }) { Text(stringResource(R.string.chat_error_close)) }
                 }
             },
         )
@@ -178,15 +178,15 @@ fun ErrorCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.errorContainer,
-        shadowElevation = 4.dp,
+        shadowElevation = 1.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
@@ -207,9 +207,9 @@ fun ErrorCard(
                         error.suggestedContextTokens?.takeIf { it > 0 }?.let { suggested ->
                             stringResource(R.string.compression_context_overflow_known_explanation, (suggested / 1024).coerceAtLeast(1))
                         } ?: stringResource(R.string.compression_context_overflow_explanation)
-                    } else error.error.chatErrorExplanation(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                    } else explanation,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (canRepairContext) {
@@ -218,7 +218,7 @@ fun ErrorCard(
                         onOpenCompressContext?.invoke(error.suggestedContextTokens)
                     }) { Text(stringResource(R.string.compression_context_open_repair)) }
                 }
-                TextButton(onClick = { showDetails = true }) { Text("查看错误详情") }
+                TextButton(onClick = { showDetails = true }) { Text(stringResource(R.string.chat_error_technical_details)) }
                 if (error.solution == ChatErrorSolution.CheckTitleModelSettings) {
                     Text(
                         text = buildAnnotatedString {
@@ -255,18 +255,18 @@ fun ErrorCard(
                         )
                     }
                 },
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = HugeIcons.Copy01,
-                    contentDescription = "复制错误说明",
+                    contentDescription = stringResource(R.string.chat_error_copy_details),
                     tint = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.size(18.dp),
                 )
             }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = HugeIcons.Cancel01,

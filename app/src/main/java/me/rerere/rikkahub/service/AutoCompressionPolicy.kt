@@ -26,6 +26,8 @@ internal data class CompressionContextBudget(
     val hasManualContextLength: Boolean,
     val showUnknownHintBadge: Boolean,
     val showManualContextField: Boolean,
+    val usesChatModel: Boolean = true,
+    val chatWindow: Int? = null,
 )
 
 internal fun resolveCompressionModel(settings: Settings, chatModel: Model? = settings.getCurrentChatModel()): Model? {
@@ -40,7 +42,9 @@ internal fun resolveCompressionModel(settings: Settings, chatModel: Model? = set
     )
 }
 
-internal fun resolveCompressionContextBudget(settings: Settings, chatModel: Model?): CompressionContextBudget {
+internal fun resolveCompressionContextBudget(
+    settings: Settings, chatModel: Model?, config: AutoCompressConfig? = null,
+): CompressionContextBudget {
     val model = resolveCompressionModel(settings, chatModel)
     val api = settings.compressOpenAIConfig
     val usesIndependentApi = api.enabled && api.modelId.isNotBlank()
@@ -49,20 +53,38 @@ internal fun resolveCompressionContextBudget(settings: Settings, chatModel: Mode
     } else {
         model?.let { "model:${it.id}" } ?: "chat:unavailable"
     }
-    val savedWindow = model?.contextLength?.takeIf { it > 0 }
-    val hasManual = savedWindow != null && !model.contextLengthFromApi
-    val autoResolved = savedWindow != null && model.contextLengthFromApi
+    val usesChatModel = !usesIndependentApi && model?.id == chatModel?.id
+    val repaired = config?.repairedChatWindow?.takeIf { chatModel != null && config.repairedChatModelId == chatModel.id }
+    val override = if (usesChatModel && repaired != null) repaired else config?.contextTokens?.takeIf { it > 0 }
+    val savedWindow = override ?: model?.contextLength?.takeIf { it > 0 }
+    val hasManual = override != null || (savedWindow != null && model?.contextLengthFromApi != true)
+    val autoResolved = override == null && savedWindow != null && model?.contextLengthFromApi == true
     val window = savedWindow ?: DEFAULT_FALLBACK_MODEL_CONTEXT_TOKENS
     val canIdentifyModel = !settings.init && model != null
     return CompressionContextBudget(
         targetKey = targetKey,
+        usesChatModel = usesChatModel,
+        chatWindow = (if (usesChatModel) override else repaired) ?: chatModelContextWindowTokens(chatModel),
         modelContextTokens = window,
         autoCompressTriggerTokens = modelContextSafetyTriggerTokens(window),
         isAutoResolved = autoResolved,
         hasManualContextLength = hasManual,
-        showUnknownHintBadge = canIdentifyModel && !autoResolved && !hasManual && model.contextLengthFallbackConfirmed != true,
+        showUnknownHintBadge = canIdentifyModel && !autoResolved && !hasManual && model?.contextLengthFallbackConfirmed != true,
         showManualContextField = canIdentifyModel && !autoResolved,
     )
+}
+
+// An overflow refers to the chat model, which may have a smaller window than the summarizer.
+internal fun AutoCompressConfig.withSavedWindow(
+    previous: AutoCompressConfig?, budget: CompressionContextBudget, chatModel: Model?, repairing: Boolean,
+): AutoCompressConfig = when {
+    repairing && !budget.usesChatModel && chatModel != null -> copy(
+        contextTokens = previous?.contextTokens,
+        repairedChatWindow = contextTokens,
+        repairedChatModelId = chatModel.id,
+    )
+    budget.usesChatModel -> copy(repairedChatWindow = null, repairedChatModelId = null)
+    else -> this
 }
 
 private fun modelContextSafetyTriggerTokens(window: Int): Int {

@@ -27,6 +27,48 @@ import org.junit.Test
 
 class ChatVoiceReplyTest {
     @Test
+    fun stripsTranscriptAcrossSegmentsBeforePaceAndTranslationParsing() {
+        val saved = mutableListOf<String>()
+        val parsed = requireNotNull(parseChatVoiceReplyArguments(Json.parseToJsonElement(
+            """{"segments":[
+                {"type":"text","text":"<voice_transcript>听感：轻柔</voice_transcript>"},
+                {"type":"text","text":"说明<voice_transcript>原话："},
+                {"type":"voice","text":"你好</voice_transcript>[pace:slow]Hello!","translation":" 你好！ "},
+                {"type":"voice","text":"Bye","translation":false}
+            ]}"""
+        )) { saved += it })
+        assertEquals(listOf("听感：轻柔\n原话：你好"), saved)
+        assertEquals(listOf("说明", "Hello!", "Bye"), parsed.segments.map { it.text })
+        assertTrue(parsed.transcriptStripped)
+        val voice = parsed.segments[1]
+        assertEquals("slow", voice.pace)
+        assertEquals("你好！", voice.translation)
+        assertTrue(voice.hasInlineTranslation)
+        assertFalse(parsed.segments.last().hasInlineTranslation)
+        assertNull(parsed.segments.last().translation)
+        val restored = Json.decodeFromString(ChatVoiceReplySegment.serializer(),
+            Json.encodeToString(ChatVoiceReplySegment.serializer(), voice))
+        assertEquals(voice, restored)
+        val edited = UIMessage.assistant("").withChatVoiceReply(parsed)
+            .withEditedChatVoiceReplySegments(listOf(voice.copy(text = "Changed")))
+        val changed = requireNotNull(edited.chatVoiceReply()).segments.single()
+        assertNull(changed.translation)
+        assertFalse(changed.hasInlineTranslation)
+    }
+
+    @Test
+    fun draftHidesUnfinishedTranscriptWithoutSavingIt() {
+        val tool = UIMessagePart.Tool(
+            toolCallId = "draft",
+            toolName = CHAT_VOICE_REPLY_TOOL_NAME,
+            input = """{"segments":[{"type":"voice","text":"Hello<voice_transcript>unfinished"}]}""",
+        )
+        val draft = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool))
+            .chatVoiceReplyDraft { error("Incomplete transcript must not be saved") }
+        assertEquals("Hello", draft?.plainText)
+    }
+
+    @Test
     fun voicePaceSurvivesSerializationAndAppliesToEveryAudioChunk() {
         val reply = requireNotNull(parseChatVoiceReplyArguments(Json.parseToJsonElement(
             """{"segments":[

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.components.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,7 +73,7 @@ private val LocalCardColor = staticCompositionLocalOf { Color.White }
 fun <T> ChainOfThought(
     modifier: Modifier = Modifier,
     cardColors: CardColors = CardDefaults.cardColors(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ),
     steps: List<T>,
     collapsedVisibleCount: Int = 2,
@@ -96,7 +98,7 @@ fun <T> ChainOfThought(
                 modifier = Modifier
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .animateContentSize(
-                        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
+                        animationSpec = tween(240)
                     ),
             ) {
                 val visibleSteps = if (expanded || !canCollapse) {
@@ -118,6 +120,7 @@ fun <T> ChainOfThought(
                             )
                             .clip(MaterialTheme.shapes.small)
                             .clickable { expanded = !expanded }
+                            .heightIn(min = 48.dp)
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -156,7 +159,7 @@ fun <T> ChainOfThought(
                 Box(
                     modifier = Modifier.drawBehind {
                         val x = 12.dp.toPx()
-                        val offsetPx = 18.dp.toPx()
+                        val offsetPx = 24.dp.toPx()
                         drawLine(
                             color = lineColor,
                             start = Offset(x, offsetPx),
@@ -328,7 +331,8 @@ private class ChainOfThoughtScopeImpl : ChainOfThoughtScope {
                             Modifier
                         }
                     )
-                    .padding(vertical = 8.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

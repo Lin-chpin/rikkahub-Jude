@@ -116,7 +116,7 @@ class AssistantAlbumRepositoryTest {
     }
 
     @Test
-    fun removingCompressedImageInvalidatesRenderedAndStructuredSummaryTogether() {
+    fun removingCompressedImagePreservesSummaryAndCoverage() {
         val node = MessageNode(messages = listOf(assistantMessage(first)))
         val conversation = Conversation(
             assistantId = assistant,
@@ -126,9 +126,10 @@ class AssistantAlbumRepositoryTest {
             compressedSummaryStateJson = "state",
         )
         val updated = checkNotNull(conversation.removeAlbumImage(conversation.entries(node).single()))
-        assertNull(updated.compressedSummary)
-        assertNull(updated.compressedSummaryStateJson)
-        assertEquals(emptySet<Uuid>(), updated.compressedMessageNodeIds)
+        assertEquals(listOf(UIMessagePart.Text("[图片已删除]")), updated.messageNodes.first().messages.single().parts)
+        assertEquals(conversation.compressedSummary, updated.compressedSummary)
+        assertEquals(conversation.compressedSummaryStateJson, updated.compressedSummaryStateJson)
+        assertEquals(conversation.compressedMessageNodeIds, updated.compressedMessageNodeIds)
     }
 
     @Test

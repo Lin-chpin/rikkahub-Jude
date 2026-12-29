@@ -56,7 +56,19 @@ internal data class VoiceCallSpeechInput(
     }
 }
 
-internal class VoiceCallSpeechSource {
+internal class VoiceCallSpeechSource(val callId: String = Uuid.random().toString()) {
+    // Capture ownership at the producer. Loading older rows must never add them to a live call.
+    private val owned = MutableStateFlow(emptySet<Uuid>())
+    val messageIds = owned.asStateFlow()
+
+    fun includeUser(id: Uuid) {
+        owned.update { it + id }
+    }
+
+    fun messagesInCall(messages: List<UIMessage>, ids: Set<Uuid> = owned.value): List<UIMessage> =
+        messages.filter { it.id in ids && (it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT) }
+
+
     private val input = MutableStateFlow(VoiceCallSpeechInput())
     val state = input.asStateFlow()
 
@@ -80,8 +92,23 @@ internal class VoiceCallSpeechSource {
         }
 
         fun publish(messages: List<UIMessage>) {
+            if (!generationJob.isActive || input.value.generationJob !== generationJob || input.value.finished) return
             currentReply(messages)?.let { reply ->
+                if (reply.id !in owned.value) {
+                    val newIds = messages.asSequence()
+                        .filter { it.role == MessageRole.ASSISTANT && it.id !in historyMessageIds }
+                        .map { it.id }.toSet()
+                    owned.update { it + newIds }
+                }
                 input.update { if (generationJob.isActive && it.generationJob === generationJob && !it.finished) it.copy(message = reply) else it }
+            }
+        }
+
+        fun refreshFinal(messages: List<UIMessage>) {
+            // The conversation may now include reloaded history. Refresh only the streamed reply.
+            input.update { current ->
+                if (current.generationJob !== generationJob || current.finished || !generationJob.isActive) current
+                else messages.lastOrNull { it.id == current.message?.id }?.let { current.copy(message = it) } ?: current
             }
         }
 

@@ -160,6 +160,9 @@ object DiagnosticBundleExporter {
 
     private fun isError(event: String?, fields: JsonObject): Boolean =
         event == "crash" || event == "provider_failure" ||
+            (event == "heartbeat" && fields.value("handshake_retry_attempted") == "true" &&
+                fields.value("handshake_retry_succeeded") == "false") ||
+            (event == "mcp_polling" && fields.value("silent_pause") == "true") ||
             (event == "minimax_speech" && fields.value("speech_outcome") in speechFailures) ||
             ("status_code" in fields && fields.value("status_code")?.toIntOrNull() !in 200..299) ||
             "exception_types" in fields || "failure_stage" in fields || "voice_error" in fields ||
@@ -237,6 +240,9 @@ object DiagnosticBundleExporter {
             appendLine()
             appendLine("=== 1. SUMMARY (summary.json) ===")
             appendLine(contents.summaryJson)
+            val snapshot = runCatching { Json.parseToJsonElement(contents.diagnosticsSnapshotJson) as? JsonObject }.getOrNull()
+            snapshot?.get("mcpPolling")?.let { appendLine("MCP polling: $it") }
+            snapshot?.get("heartbeatSchedules")?.let { appendLine("Heartbeat schedules: $it") }
             appendLine("=== 2. DIAGNOSTICS SNAPSHOT (diagnostics_snapshot.json) ===")
             appendLine(contents.diagnosticsSnapshotJson)
             appendLine("=== 3. RECENT CRASHES (crashes.txt) ===")

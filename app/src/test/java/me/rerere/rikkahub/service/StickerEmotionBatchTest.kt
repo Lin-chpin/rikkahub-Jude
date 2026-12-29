@@ -9,9 +9,11 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.datastore.CompressOpenAIConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Sticker
+import me.rerere.rikkahub.ui.pages.setting.emotionBatchGroups
 import me.rerere.rikkahub.ui.pages.setting.saveSticker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -131,6 +133,32 @@ class StickerEmotionBatchTest {
             assertEquals(listOf("Calm"), saved.stickers.single().emotionTags)
             assertFalse(requireNotNull(edited.edited(0, null)).checked)
         }
+    }
+
+    @Test fun recognitionKeepsSourceOrderThenGroupsMissingFirstAndPreservesManualChanges() {
+        val original = Sticker(url = "one", description = "开心")
+        val existing = Sticker(url = "two", description = "微笑", emotionTags = listOf("开心"))
+        val blank = Sticker(url = "three", description = "发呆")
+        val success = StickerEmotionPreview(original).withSuggestion(listOf("喜欢", "满足"))
+        val failed = StickerEmotionPreview(existing).withSuggestion(null)
+        val empty = StickerEmotionPreview(blank).withSuggestion(emptyList())
+        val rows = listOf(success, failed, empty)
+        assertEquals(listOf(rows), emotionBatchGroups(rows, running = true))
+        assertEquals(listOf(listOf(failed, empty), listOf(success)), emotionBatchGroups(rows, running = false))
+        assertEquals(listOf(failed, empty), rows.filter { it.retryable })
+
+        val keepOriginal = failed.copy(checked = true)
+        assertFalse(keepOriginal.retryable)
+        assertTrue(keepOriginal.copy(checked = false).retryable)
+        val added = requireNotNull(empty.edited(0, "愣住"))
+        val cleared = requireNotNull(failed.edited(0, null))
+        val revised = listOf(success.copy(checked = false), cleared, added)
+        assertEquals(listOf(listOf(cleared), listOf(revised.first(), added)), emotionBatchGroups(revised, false))
+        assertFalse(revised.any { it.retryable })
+        val saved = applyStickerEmotions(listOf(original, existing, blank), revised)
+        assertEquals(listOf(original, existing.copy(emotionTags = emptyList()),
+            blank.copy(emotionTags = listOf("愣住"))), saved.stickers)
+        assertEquals(listOf(listOf(added)), emotionBatchGroups(listOf(added), false))
     }
 
     @Test fun editingAndClearingReplaceOnlySelectedTagsAndSkipConcurrentChanges() {

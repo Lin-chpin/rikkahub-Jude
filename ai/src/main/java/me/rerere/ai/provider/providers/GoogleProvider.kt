@@ -58,6 +58,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.EncodedImage
 import me.rerere.ai.util.encodeAudioBase64
 import me.rerere.ai.util.encodeBase64
+import me.rerere.common.android.recordToolImages
 import me.rerere.ai.util.encodeMedia
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
@@ -702,10 +703,12 @@ class GoogleProvider(
     private fun alignGoogleHistory(contents: JsonArray): JsonArray {
         val firstUser = contents.indexOfFirst { entry ->
             val turn = entry as? JsonObject ?: return@indexOfFirst false
-            turn["role"] == JsonPrimitive("user") &&
-                (turn["parts"] as? JsonArray)?.any { part ->
-                    part is JsonObject && "functionResponse" !in part
-                } == true
+            val parts = turn["parts"] as? JsonArray ?: return@indexOfFirst false
+            // Tool images share the response turn. They must not turn an orphan pair into a user prompt.
+            val hasResponse = parts.any { it is JsonObject && "functionResponse" in it }
+            turn["role"] == JsonPrimitive("user") && parts.any { part ->
+                part is JsonObject && "functionResponse" !in part && (!hasResponse || "inlineData" !in part)
+            }
         }
         return buildJsonArray {
             if (firstUser < 0) {
@@ -896,6 +899,9 @@ class GoogleProvider(
 
                 is PartGroup.Tools -> {
                     val hasGroupSignature = group.tools.any { it.hasThoughtSignature() }
+                    val toolImages = group.tools.flatMap { tool ->
+                        tool.output.filterIsInstance<UIMessagePart.Image>().mapNotNull { it.toGooglePart() }
+                    }
                     if (requiresThoughtSignature && !hasGroupSignature) {
                         // Gemini 3/4 rejects historical functionCall turns that lost their thoughtSignature;
                         // degrade orphaned unsigned steps cleanly to text without forging a signature.
@@ -903,6 +909,18 @@ class GoogleProvider(
                             partsBuffer.add(buildJsonObject {
                                 put("text", tool.toUnsignedHistoryText())
                             })
+                        }
+                        if (toolImages.isNotEmpty()) {
+                            add(buildJsonObject {
+                                put("role", "model")
+                                put("parts", JsonArray(partsBuffer.toList()))
+                            })
+                            partsBuffer.clear()
+                            add(buildJsonObject {
+                                put("role", "user")
+                                put("parts", JsonArray(toolImages))
+                            })
+                            recordToolImages("google", toolImages.size)
                         }
                         continue
                     }
@@ -922,6 +940,8 @@ class GoogleProvider(
                         put("role", "user")
                         putJsonArray("parts") {
                             group.tools.forEach { add(it.toFunctionResponsePart()) }
+                            toolImages.forEach { add(it) }
+                            if (toolImages.isNotEmpty()) recordToolImages("google", toolImages.size)
                         }
                     })
                 }

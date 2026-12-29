@@ -242,11 +242,20 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         else -> false
     } || isDenied || hasImages || imagesRemoved || toolFailure != null || imageGenerationWarning != null
 
+    val running = loading && !isPending && !isDenied && !tool.isExecuted
+    val status = when {
+        isPending -> R.string.chat_step_approval
+        isDenied -> null
+        toolFailure != null || voiceReplyError != null -> R.string.chat_step_failed
+        running -> R.string.chat_step_running
+        tool.isExecuted -> R.string.chat_step_result
+        else -> null
+    }
     ControlledChainOfThoughtStep(
         expanded = expanded,
         onExpandedChange = { expanded = it },
         icon = {
-            if (loading) {
+            if (running) {
                 DotLoading(
                     size = 10.dp
                 )
@@ -260,23 +269,35 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             }
         },
         label = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.shimmer(isLoading = loading),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (status != null) {
+                    Text(
+                        text = stringResource(status),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when (status) {
+                            R.string.chat_step_failed -> MaterialTheme.colorScheme.error
+                            R.string.chat_step_approval -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
         },
         extra = if (isPending && !tool.isHeartbeatVoiceCall() && onToolApproval != null) {
             {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     FilledTonalIconButton(
                         onClick = { showDenyDialog = true },
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = HugeIcons.Cancel01,
@@ -286,7 +307,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                     }
                     FilledTonalIconButton(
                         onClick = { onToolApproval(tool.toolCallId, true, "") },
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = HugeIcons.Tick01,

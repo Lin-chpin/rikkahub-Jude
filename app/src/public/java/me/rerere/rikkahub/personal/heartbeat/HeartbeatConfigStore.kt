@@ -213,22 +213,6 @@ class HeartbeatConfigStore(
         preferences.edit().putLong(scopedKey("regular_trigger_at"), timestamp).apply()
     }
 
-    fun readDesireState(): HeartbeatDesireState {
-        val raw = preferences.getString(scopedKey(DESIRE_STATE_KEY), null)
-            ?: return HeartbeatDesireState()
-        return runCatching { json.decodeFromString<HeartbeatDesireState>(raw) }
-            .getOrElse { error ->
-                recordStateRecovery("desire_state", DESIRE_STATE_KEY, error)
-                HeartbeatDesireState()
-            }
-    }
-
-    fun recordDesireState(state: HeartbeatDesireState) {
-        preferences.edit()
-            .putString(scopedKey(DESIRE_STATE_KEY), json.encodeToString(state))
-            .apply()
-    }
-
     private fun readNextTriggerAtFromDisk(): Long? =
         preferences.getLong(scopedKey(NEXT_TRIGGER_KEY), 0L).takeIf { it > 0L }
 
@@ -501,6 +485,5 @@ class HeartbeatConfigStore(
         private const val GOOD_NIGHT_NO_USAGE_RUNS_KEY = "good_night_no_usage_runs"
         private const val LAST_USER_MESSAGE_AT_KEY = "last_user_message_at"
         private const val LAST_ASSISTANT_MESSAGE_AT_KEY = "last_assistant_message_at"
-        private const val DESIRE_STATE_KEY = "desire_state"
     }
 }

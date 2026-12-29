@@ -1,0 +1,9 @@
+<resources>
+    <string name="lookup_title">搜索设置</string>
+    <string name="lookup_clear">清空关键词</string>
+    <string name="lookup_empty">没找到相关设置，试试语音识别、OCR 或玻璃。</string>
+    <string name="lookup_new">更快找到设置</string>
+    <string name="lookup_help">在设置页点右上角的放大镜，输入名称或缩写，就能直达对应选项。只在本机查找设置项，不会联网。</string>
+    <string name="lookup_try">试一试</string>
+    <string name="lookup_skip">跳过</string>
+</resources>

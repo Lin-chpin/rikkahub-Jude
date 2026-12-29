@@ -1396,7 +1396,7 @@
   <string name="diagnostic_bundle_export_title">Export diagnostics</string>
   <string name="diagnostic_bundle_export_privacy_notice">Automatically redacted; contains no chat history, prompts, images, or API keys.</string>
   <string name="diagnostic_bundle_export_confirm">Export</string>
-  <string name="diagnostic_bundle_export_format_hint">Share the .txt report with an AI in a new temporary chat in Doubao or RikkaHub. The .zip contains the full multi-day archive.</string>
+  <string name="diagnostic_bundle_export_format_hint">Export the .txt report first for AI self-check.</string>
   <string name="diagnostic_bundle_export_txt">Export .txt report</string>
   <string name="diagnostic_bundle_export_zip">Full archive (.zip)</string>
   <string name="diagnostic_bundle_export_cancel">Cancel</string>
@@ -1435,7 +1435,8 @@
   <string name="compression_time_story">Story time</string>
   <string name="compression_time_real_hint">Enables time reminders. Chat and compression share the user messages\' actual timestamps.</string>
   <string name="compression_time_story_hint">Disables time reminders and automatic dates. Preserve story events, outcomes and sequence without expiring them by date or compression round.</string>
-  <string name="compression_time_remember">Use for this assistant\'s new conversations</string>
+  <string name="compression_time_remember">Default for this assistant\'s conversations</string>
+  <string name="compression_run_now">Compress now</string>
   <string name="compression_time_first_title">Choose a time mode</string>
   <string name="compression_time_first_hint">This choice becomes this assistant\'s default for new conversations. Existing conversations keep their mode. You can change it in the compression dialog.</string>
   <string name="compression_undo_last">Undo last compression</string>
@@ -1451,5 +1452,14 @@
   <string name="compression_time_existing_hint">Switching changes time handling for subsequent requests and does not automatically rewrite the saved summary.</string>
   <string name="compression_time_assistant_default">Time reminders for new conversations</string>
   <string name="compression_operation_in_progress">Working…</string>
+    <string name="feature_translation_title">Tap to read in Chinese</string>
+    <string name="feature_translation_voice">Tap the text button on a voice message to see both languages.</string>
+    <string name="feature_translation_sample">Want to catch the sunset together?</string>
+    <string name="feature_translation_zh">要一起去看日落吗？</string>
+    <string name="inline_original">Original ⇄ 中文</string>
+    <string name="inline_chinese">中文 · Tap for original</string>
+    <string name="feature_previous">Previous</string>
+    <string name="feature_next">Next</string>
+    <string name="feature_done">Got it</string>
 </resources>
 

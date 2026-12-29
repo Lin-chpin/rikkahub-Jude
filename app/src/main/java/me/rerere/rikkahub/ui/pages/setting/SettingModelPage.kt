@@ -80,7 +80,7 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 
 @Composable
-fun SettingModelPage(vm: SettingVM = koinViewModel()) {
+fun SettingModelPage(vm: SettingVM = koinViewModel(), initialItem: Int = 0) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -101,6 +101,7 @@ fun SettingModelPage(vm: SettingVM = koinViewModel()) {
         containerColor = CustomColors.topBarColors.containerColor,
     ) { contentPadding ->
         LazyColumn(
+            state = androidx.compose.foundation.lazy.rememberLazyListState(initialItem.coerceIn(0, 7)),
             modifier = Modifier.fillMaxSize(),
             contentPadding = contentPadding + PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

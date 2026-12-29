@@ -1191,7 +1191,7 @@
   <string name="diagnostic_bundle_export_title">匯出診斷包</string>
   <string name="diagnostic_bundle_export_privacy_notice">已自動脫敏，不含聊天記錄、提示詞、圖片與 API Key。</string>
   <string name="diagnostic_bundle_export_confirm">繼續匯出</string>
-  <string name="diagnostic_bundle_export_format_hint">建議在豆包、RikkaHub 等應用程式中開啟新的暫時對話，傳送 .txt 報告讓 AI 自我檢查。完整封存檔 (.zip) 包含多日記錄。</string>
+  <string name="diagnostic_bundle_export_format_hint">建議先匯出 .txt 報告給 AI 自我檢查。</string>
   <string name="diagnostic_bundle_export_txt">匯出自檢報告 (.txt)</string>
   <string name="diagnostic_bundle_export_zip">完整封存檔 (.zip)</string>
   <string name="diagnostic_bundle_export_cancel">取消</string>
@@ -1214,5 +1214,14 @@
     <string name="reply_stopped_safety">回覆被模型服務端安全政策中斷 (%1$s)</string>
     <string name="reply_stopped_limit">回覆達到模型長度上限，已中斷 (%1$s)</string>
     <string name="reply_stopped_server">回覆被模型服務端中斷 (%1$s)</string>
+    <string name="feature_translation_title">輕點外文訊息看中文</string>
+    <string name="feature_translation_voice">語音訊息點「文」，同時看原文和中文譯文。</string>
+    <string name="feature_translation_sample">Want to catch the sunset together?</string>
+    <string name="feature_translation_zh">要一起去看日落嗎？</string>
+    <string name="inline_original">外文 ⇄ 中</string>
+    <string name="inline_chinese">中文 · 點按看原文</string>
+    <string name="feature_previous">上一頁</string>
+    <string name="feature_next">下一頁</string>
+    <string name="feature_done">知道了</string>
 </resources>
 

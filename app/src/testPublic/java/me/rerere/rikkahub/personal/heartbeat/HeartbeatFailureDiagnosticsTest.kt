@@ -139,16 +139,11 @@ class HeartbeatFailureDiagnosticsTest {
         var diagnostics: HeartbeatRunDiagnostics,
     ) : HeartbeatUserActivityStore {
         private var goodNightActive = false
-        private var desireState = HeartbeatDesireState()
         var closed = false
             private set
 
         override fun isGoodNightActive() = goodNightActive
         override fun setLastUserMessageAt(timestampMillis: Long) = Unit
-        override fun readDesireState() = desireState
-        override fun recordDesireState(state: HeartbeatDesireState) {
-            desireState = state
-        }
         override fun setGoodNightActive(active: Boolean) {
             goodNightActive = active
         }

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -123,11 +124,11 @@ private fun TTSProviderSetting.normalizeKnownTtsProvider(): TTSProviderSetting {
 }
 
 @Composable
-fun SettingSpeechPage(vm: SettingVM = koinViewModel()) {
+fun SettingSpeechPage(vm: SettingVM = koinViewModel(), initialTab: Int = 0) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     var editingTTSProvider by remember { mutableStateOf<TTSProviderSetting?>(null) }
     var editingASRProvider by remember { mutableStateOf<ASRProviderSetting?>(null) }
-    var selectedPage by remember { mutableIntStateOf(0) }
+    var selectedPage by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -277,7 +278,7 @@ fun SettingSpeechPage(vm: SettingVM = koinViewModel()) {
                 previewErrorMessage = null
             },
             title = {
-                Text("TTS request failed")
+                Text(stringResource(R.string.status_tts_failed))
             },
             text = {
                 Column(

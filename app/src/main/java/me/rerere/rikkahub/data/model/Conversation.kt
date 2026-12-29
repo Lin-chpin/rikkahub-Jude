@@ -13,6 +13,8 @@ import me.rerere.ai.util.InstantSerializer
 import me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANT_ID
 import java.time.Instant
 import kotlin.uuid.Uuid
+import me.rerere.rikkahub.data.mcp.isStandaloneMcpTaskRecord
+import me.rerere.rikkahub.data.mcp.mcpTaskRecord
 import me.rerere.rikkahub.data.voice.isStandaloneVoiceCallRecord
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.voiceCallSummaryRecordsForGeneration
@@ -81,7 +83,7 @@ data class Conversation(
     val currentMessages
         get(): List<UIMessage> {
             return messageNodes
-                .filterNot { it.currentMessage.isStandaloneVoiceCallRecord() }
+                .filterNot { it.currentMessage.isStandaloneVoiceCallRecord() || it.currentMessage.isStandaloneMcpTaskRecord() }
                 .map { node -> node.currentMessage }
         }
 
@@ -200,6 +202,7 @@ data class Conversation(
                     val node = currentById[nodeId]
                     val current = node?.messages?.getOrNull(node.selectIndex)
                     current == null || current.id != expected.id || current.parts != expected.parts ||
+                        current.mcpTaskRecord() != expected.mcpTaskRecord() ||
                         current.voiceCallRecord()?.summary != expected.voiceCallRecord()?.summary ||
                         current.voiceCallRecord()?.messageIds != expected.voiceCallRecord()?.messageIds
                 }
@@ -350,6 +353,7 @@ data class Conversation(
         return indices.asSequence().filter { index ->
             val node = messageNodes[index]
             node.id !in archived && !node.currentMessage.isStandaloneVoiceCallRecord() &&
+                !node.currentMessage.isStandaloneMcpTaskRecord() &&
                 (hidden.isEmpty() || node.currentMessage.id.toString() !in hidden)
         }
     }
@@ -405,6 +409,11 @@ data class AutoCompressConfig(
     val targetTokens: Int = 2000,
     val keepRecentMessages: Int = 32,
     val triggerTokens: Int? = null,
+    val contextTokens: Int? = null,
+    val repairedChatWindow: Int? = null,
+    val repairedChatModelId: Uuid? = null,
+    val timeMode: CompressionTimeMode? = null,
+    val defaultsRevision: Uuid? = null,
 )
 
 data class ConversationForkCompressionState(

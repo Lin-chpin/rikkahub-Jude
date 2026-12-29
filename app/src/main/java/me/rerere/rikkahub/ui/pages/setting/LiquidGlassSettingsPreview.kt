@@ -56,7 +56,11 @@ internal fun LiquidGlassWorkspaceSettingsPreview(settings: Settings, opacity: Fl
     LiquidGlassPreviewScene(settings, opacity, blur, workspace = true) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PreviewGlassSurface(Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.chat_input_placeholder), Modifier.padding(16.dp))
+                Text(
+                    stringResource(R.string.chat_input_placeholder),
+                    Modifier.padding(16.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             PreviewGlassSurface(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -90,6 +94,7 @@ private fun LiquidGlassPreviewScene(
     val backdrop = rememberHazeState()
     LiquidGlassScene(
         enabled = settings.liquidGlassEnabled,
+        textProtection = settings.liquidGlassTextProtection,
         blurEnabled = Build.VERSION.SDK_INT >= 31,
         opacity = opacity,
         blurRadius = blur,

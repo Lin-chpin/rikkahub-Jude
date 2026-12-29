@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -26,6 +28,88 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class DynamicToolSessionTest {
+    private fun user(text: String) = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text(text)))
+
+    @Test
+    fun firstRequestUsesOnlyCurrentTextAndAllowedDeferredTools() = runBlocking {
+        val fixture = fixture(pinnedFirst = true)
+        val session = fixture.session
+        val messages = List(100) { user("old request tool9") } + UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Tool("call", fixture.toolNames[1], "{}")),
+        ) + user("use tool3 now")
+        session.preloadForFirstRequest(messages) { query, documents, limit ->
+            assertEquals("use tool3 now", query)
+            assertEquals((3..13).map { "tool$it" }, documents.map { it.toolName })
+            assertEquals(2, limit)
+            val foreign = documents.first().copy(serverId = "other")
+            (listOf(foreign, documents.first()) + documents).mapIndexed { rank, doc ->
+                ToolSearchMatch(doc, rank, false)
+            }
+        }
+        val first = session.toolsForStep(messages).map { it.name }
+        assertEquals(fixture.toolNames.subList(2, 4), session.activatedTools.map { it.name })
+        assertEquals(fixture.toolNames.take(4).toSet(), first.filter { it in fixture.toolNames }.toSet())
+        val prompt = session.dynamicPrompt(messages)
+        assertFalse("/tool3 |" in prompt)
+        assertTrue("/tool5 |" in prompt)
+        session.toolsForStep(messages).single { it.name == "load_tools" }
+            .execute(Json.parseToJsonElement("""{"names":["tool5"]}"""))
+        assertTrue(session.toolsForStep(messages).any { it.name == fixture.toolNames[4] })
+    }
+
+    @Test
+    fun exactNamesBypassLookupAndNonUserTurnsAndFullModeNeverPreload() = runBlocking {
+        val fixture = fixture()
+        val session = fixture.session
+        val noSearch: suspend (String, List<ToolSearchDocument>, Int) -> List<ToolSearchMatch> =
+            { _, _, _ -> throw AssertionError("unexpected lookup") }
+        session.preloadForFirstRequest(listOf(user("tool2"), user(" ")), noSearch)
+        session.preloadForFirstRequest(listOf(user("tool2"), user("next").copy(role = MessageRole.ASSISTANT)), noSearch)
+        assertTrue(session.activatedTools.isEmpty())
+        session.preloadForFirstRequest(listOf(user("tool3")), noSearch)
+        assertEquals(listOf(fixture.toolNames[2]), session.activatedTools.map { it.name })
+        val full = fixture(policy = McpToolLoadingPolicy.ALWAYS_FULL).session
+        full.preloadForFirstRequest(listOf(user("find tool2")), noSearch)
+        assertTrue(full.activatedTools.isEmpty())
+    }
+
+    @Test
+    fun speculativeLoadRespectsBudgetEvenForBestMatchAndModelCanStillSearch() = runBlocking {
+        val schema = InputSchema.Obj(properties = buildJsonObject { put("x", "大".repeat(3000)) })
+        val fixture = fixture(toolCount = 41, firstToolSchema = schema)
+        val session = fixture.session
+        val messages = listOf(user("tool1"))
+        session.preloadForFirstRequest(messages) { _, _, _ -> throw AssertionError() }
+        assertTrue(session.activatedTools.isEmpty())
+        session.toolsForStep(messages).single { it.name == "search_tools" }
+            .execute(Json.parseToJsonElement("""{"query":"tool1"}"""))
+        assertEquals(listOf(fixture.toolNames.first()), session.activatedTools.map { it.name })
+    }
+
+    @Test
+    fun missFailureAndTimeoutKeepModelSearchAvailableAndCancellationPropagates() = runBlocking {
+        var modelSearches = 0
+        val fixture = fixture(semanticSearchEnabled = true) { _, _, _ -> modelSearches++; emptyList() }
+        val session = fixture.session
+        val messages = listOf(user("please check my calendar"))
+        session.preloadForFirstRequest(messages) { _, _, _ -> emptyList() }
+        session.preloadForFirstRequest(messages) { _, _, _ -> error("index unavailable") }
+        session.preloadForFirstRequest(messages) { _, _, _ -> awaitCancellation() }
+        try {
+            session.preloadForFirstRequest(messages) { _, _, _ -> throw CancellationException("cancel") }
+            throw AssertionError("cancellation was swallowed")
+        } catch (expected: CancellationException) {
+            assertEquals("cancel", expected.message)
+        }
+        assertTrue(session.activatedTools.isEmpty())
+        assertEquals(0, modelSearches)
+        assertTrue("13 tools" in session.dynamicPrompt(messages))
+        session.toolsForStep(messages).single { it.name == "search_tools" }
+            .execute(Json.parseToJsonElement("""{"query":"calendar"}"""))
+        assertEquals(1, modelSearches)
+    }
+
     @Test
     fun activationOnlyGrowsAndKeepsItsInsertionOrder() = runBlocking {
         val fixture = fixture()
@@ -201,6 +285,7 @@ class DynamicToolSessionTest {
         policy: McpToolLoadingPolicy = McpToolLoadingPolicy.AUTO,
         semanticSearchEnabled: Boolean = false,
         firstToolSchema: InputSchema? = null,
+        pinnedFirst: Boolean = false,
         searchTools: suspend (String, Set<String>, Int) -> List<ToolSearchMatch> = { _, _, _ -> emptyList() },
     ): Fixture {
         val server = McpServerConfig.StreamableHTTPServer(
@@ -211,6 +296,7 @@ class DynamicToolSessionTest {
                     McpTool(
                         name = "tool$it",
                         description = "Tool $it",
+                        pinned = pinnedFirst && it == 1,
                         inputSchema = firstToolSchema.takeIf { _ -> it == 1 },
                     )
                 },

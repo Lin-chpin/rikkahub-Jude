@@ -99,7 +99,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.UUID
+import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
 import java.util.Locale
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessageAnnotation
@@ -121,7 +121,9 @@ import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.files.FilesManager
-import me.rerere.rikkahub.data.voice.VoiceCallCompletion
+import me.rerere.rikkahub.service.VoiceCallFinalization
+import me.rerere.rikkahub.service.recordHangupDuration
+import me.rerere.common.android.DiagnosticField
 import me.rerere.rikkahub.data.voice.VoiceCallVisualCapture
 import me.rerere.rikkahub.data.voice.VoiceCallVisualRequest
 import me.rerere.rikkahub.data.voice.VoiceCallVisualRoundState
@@ -179,11 +181,11 @@ private const val VOICE_CALL_VISUAL_DEFAULT_QUESTION = "请看一下我发送的
 private const val VOICE_CALL_VISUAL_IDLE_TIMEOUT_MS = 5_000L
 
 @Composable
-fun VoiceCallOverlay(
+internal fun VoiceCallOverlay(
     visible: Boolean,
     historyCallId: String? = null,
     awaitInitialAssistantReply: Boolean = false,
-    initialAssistantMessageId: String? = null,
+    activeCallId: String,
     initialVoiceCallToolCallId: String? = null,
     conversation: Conversation,
     userAvatar: Avatar,
@@ -194,7 +196,7 @@ fun VoiceCallOverlay(
     hasChatModel: Boolean,
     vm: ChatVM,
     onDismiss: () -> Unit,
-    onVoiceCallClosed: suspend (failureMessage: String?, completion: VoiceCallCompletion?) -> Unit = { _, _ -> },
+    onVoiceCallClosed: (VoiceCallFinalization) -> Unit,
     onMessageSubmitted: () -> Unit,
 ) {
     if (!visible) return
@@ -316,21 +318,14 @@ fun VoiceCallOverlay(
     val stopDuplexInput = remember { arrayOf<() -> Unit>({}) }
     val voiceCallFlowSteps = remember { mutableStateListOf<String>() }
     val callStartedAt = remember { System.currentTimeMillis() }
-    val callId = remember { UUID.randomUUID().toString() }
-    var hasSubmittedUserMessage by remember(callId) { mutableStateOf(false) }
-    val callStartBaseline = remember(initialAssistantMessageId) {
-        val messages = conversation.currentMessages
-        val messageCount = initialAssistantMessageId
-            ?.let { id -> messages.indexOfFirst { it.id.toString() == id } }
-            ?.takeIf { it >= 0 }
-            ?.plus(1)
-            ?: messages.size
-        messages.take(messageCount).mapTo(mutableSetOf()) { it.id.toString() } to messageCount
+    val callId = historyCallId ?: activeCallId
+    val call = remember(vm, callId, isHistory) {
+        if (isHistory) VoiceCallSpeechSource(callId) else vm.voiceCall(callId)
     }
-    val callStartMessageIds = callStartBaseline.first
+    val ownedIds by call.messageIds.collectAsState()
+    var hasSubmittedUserMessage by remember(callId) { mutableStateOf(false) }
     var callElapsedMillis by remember { mutableStateOf(0L) }
-    val callStartMessageCount = callStartBaseline.second
-    var voiceRequestStartMessageCount by remember { mutableStateOf(callStartMessageCount) }
+    var voiceRequestStartMessageCount by remember(callId) { mutableStateOf(0) }
 
     DisposableEffect(callId, isHistory) {
         if (!isHistory) {
@@ -420,22 +415,16 @@ fun VoiceCallOverlay(
             }
         }
     } else {
-        conversation.currentMessages.filter { message ->
-            message.id.toString() !in callStartMessageIds &&
-                (message.role == MessageRole.USER || message.role == MessageRole.ASSISTANT)
-        }
+        call.messagesInCall(conversation.currentMessages, ownedIds)
     }
     val historyAudioSegmentsByMessageId = standaloneHistoryRecord?.audioSegmentsByMessageId.orEmpty()
     val historyDurationMillis = (standaloneHistoryRecord?.durationSeconds
         ?: visibleMessages.firstNotNullOfOrNull { it.voiceCallRecord()?.durationSeconds }
         ?: 0) * 1000L
     val messageListState = rememberLazyListState()
-    // The incoming-call assistant/tool message is the baseline; only show the
-    // new assistant reply produced after the call was accepted.
-    val latestGeneratedAssistantMessage = conversation.currentMessages
+    val currentAssistantMessage = if (isHistory) null else visibleMessages
         .drop(voiceRequestStartMessageCount)
         .lastOrNull { it.role == MessageRole.ASSISTANT }
-    val currentAssistantMessage = latestGeneratedAssistantMessage
     val currentAssistantId = currentAssistantMessage?.id?.toString()
     val currentAssistantRawText = currentAssistantMessage?.toText().orEmpty()
     val currentAssistantText = if (showRealtimeVoiceCallTags) {
@@ -463,7 +452,7 @@ fun VoiceCallOverlay(
     LaunchedEffect(Unit) {
         recordVoiceCallFlow(
             "通话页打开 history=" + isHistory + ", ttsAvailable=" + ttsAvailable +
-                ", initialAssistant=" + (initialAssistantMessageId != null)
+                ", initialAssistant=" + awaitInitialAssistantReply
         )
         recordVoiceCallFlow(
             "TTS路径 provider=" + (selectedTtsProvider?.javaClass?.simpleName ?: "none") +
@@ -523,12 +512,12 @@ fun VoiceCallOverlay(
 
     fun hangUp(failureMessage: String? = null) {
         if (voiceCallResultReported) return
+        val started = System.nanoTime()
         voiceCallResultReported = true
+        localVadRecorder.stop()
         visualCapture.close()
         stopDuplexInput[0]()
         callAsr.stop()
-        val closingGeneration = vm.cancelGeneration()
-        vm.stopGeneration()
         recordVoiceCallFlow(
             "挂断开始 failurePresent=" + (failureMessage != null) +
                 ", audioSegments=" + speechPlayback.audioSegmentCount()
@@ -541,27 +530,18 @@ fun VoiceCallOverlay(
         tts.setRealtimeDialoguePreconnectionEnabled(false)
         tts.stop()
         speechPlayback.stopReply()
-        callScope.launch {
-            closingGeneration?.join()
-            speechPlayback.awaitAudioSaves()
-            val callMessages = vm.conversation.value.currentMessages.filter { message ->
-                message.id.toString() !in callStartMessageIds &&
-                    (message.role == MessageRole.USER || message.role == MessageRole.ASSISTANT)
-            }
-            val callMessageIds = callMessages.mapTo(mutableSetOf()) { it.id.toString() }
-            val completion = VoiceCallCompletion(
-                callId = callId,
+        onVoiceCallClosed(
+            VoiceCallFinalization(
+                call = call,
+                toolCallId = initialVoiceCallToolCallId,
+                failureMessage = failureMessage,
                 durationSeconds = ((callElapsedMillis + 999L) / 1000L).toInt().coerceAtLeast(1),
-                messageIds = callMessageIds,
-                audioSegmentsByMessageId = speechPlayback.audioSegmentsSnapshot().filterKeys { it in callMessageIds },
+                awaitAudioSaves = speechPlayback::awaitAudioSaves,
+                audioSnapshot = speechPlayback::audioSegmentsSnapshot,
             )
-            recordVoiceCallFlow(
-                "通话记录完成 messages=" + completion.messageIds.size +
-                    ", audioSegments=" + completion.audioSegmentsByMessageId.values.sumOf { it.size }
-            )
-            onVoiceCallClosed(failureMessage, completion)
-            onDismiss()
-        }
+        )
+        onDismiss()
+        recordHangupDuration(DiagnosticField.HANGUP_DISMISS_MS, started)
     }
 
     LaunchedEffect(visible, ttsProviderReady, ttsAvailable) {
@@ -631,8 +611,8 @@ fun VoiceCallOverlay(
         if (speechPlayback.isReplyActive(loadingJob, playbackState.status, currentAssistantId, currentAssistantText.length)) {
             tts.stop()
         }
-        voiceRequestStartMessageCount = conversation.currentMessages.size
-        speechPlayback.beginReply(vm.voiceCallSpeech.value.generationJob)
+        voiceRequestStartMessageCount = visibleMessages.size
+        speechPlayback.beginReply(call.state.value.generationJob)
         submittedKeyboardInput = contentText
         val includeConnectedEvent = !hasSubmittedUserMessage
         var visualRequestHasParts = false
@@ -688,6 +668,7 @@ fun VoiceCallOverlay(
         vm.handleMessageSend(
             content = listOf(UIMessagePart.Text(contentText)),
             requestMode = ChatRequestMode.VoiceCall,
+            call = call,
             includeVoiceCallConnectedEvent = includeConnectedEvent,
             requestMessagePartsProvider = visualPartsProvider,
             voiceCallArchiveImageBytesProvider = visualArchiveImageBytesProvider,
@@ -705,12 +686,13 @@ fun VoiceCallOverlay(
         if (speechPlayback.isReplyActive(loadingJob, playbackState.status, currentAssistantId, currentAssistantText.length)) {
             tts.stop()
         }
-        voiceRequestStartMessageCount = conversation.currentMessages.size
-        speechPlayback.beginReply(vm.voiceCallSpeech.value.generationJob)
+        voiceRequestStartMessageCount = visibleMessages.size
+        speechPlayback.beginReply(call.state.value.generationJob)
         val includeConnectedEvent = !hasSubmittedUserMessage
         vm.handleMessageSend(
             content = listOf(UIMessagePart.Audio(file.toUri().toString())),
             requestMode = ChatRequestMode.VoiceCall,
+            call = call,
             includeVoiceCallConnectedEvent = includeConnectedEvent,
         )
         hasSubmittedUserMessage = true
@@ -1141,7 +1123,7 @@ fun VoiceCallOverlay(
         BindVoiceCallRealtimeTtsPlayback(
             state = speechPlayback,
             awaitInitialAssistantReply = awaitInitialAssistantReply,
-            speechInput = vm.voiceCallSpeech,
+            speechInput = call.state,
             loadingJob = vm.conversationJob,
             ttsOnlyReadQuoted = settings.displaySetting.ttsOnlyReadQuoted,
             fullDuplex = fullDuplex,
@@ -1153,7 +1135,7 @@ fun VoiceCallOverlay(
         BindVoiceCallSpeechPlayback(
             state = speechPlayback,
             awaitInitialAssistantReply = awaitInitialAssistantReply,
-            speechInput = vm.voiceCallSpeech,
+            speechInput = call.state,
             loadingJob = loadingJob,
             useWholeReplyTts = useWholeReplyTts,
             ttsOnlyReadQuoted = settings.displaySetting.ttsOnlyReadQuoted,

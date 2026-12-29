@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -106,6 +108,17 @@ class ToolSearchIndex internal constructor(
         searchLexically(query, searchSnapshot, limit)
     }
 
+    // Only model-initiated searches may send a query to the configured embedding provider.
+    internal suspend fun searchForPreload(
+        query: String,
+        candidates: List<ToolSearchDocument>,
+        limit: Int,
+    ): List<ToolSearchMatch> = withContext(Dispatchers.IO) {
+        val keyword = preloadKeyword(query, candidates) ?: return@withContext emptyList()
+        currentCoroutineContext().ensureActive()
+        searchLexically(keyword, candidates, limit)
+    }
+
     private suspend fun searchLexically(
         query: String,
         allowed: List<ToolSearchDocument>,
@@ -133,6 +146,33 @@ class ToolSearchIndex internal constructor(
     }
 
     companion object {
+        private val preloadWords = Regex("""(?=([\u3400-\u9fff]{2}))|[\p{L}\p{N}&&[^\u3400-\u9fff]]{3,}""")
+        private val commonWords = setOf(
+            "the", "and", "for", "with", "can", "you", "this", "that", "please", "use", "get",
+            "what", "how", "are", "does", "help", "from", "your", "have", "not", "about",
+            "帮我", "一下", "可以", "请问", "这个", "一个", "使用", "查询", "获取", "工具",
+        )
+
+        private fun terms(text: String) = preloadWords.findAll(text).map { it.groups[1]?.value ?: it.value }
+
+        // Whole user sentences often contain arguments absent from the index (e.g. a city name).
+        // Prefer the most specific shared term and leave ranking of the matching tools to BM25.
+        internal fun preloadKeyword(query: String, candidates: List<ToolSearchDocument>): String? {
+            val words = terms(splitIdentifier(query))
+                .filterNot { it in commonWords || it.all(Char::isDigit) }
+                .distinct().take(32).toList()
+            if (words.isEmpty()) return null
+            val counts = IntArray(words.size)
+            candidates.forEach { doc ->
+                val text = doc.nameTokens + " " + doc.description.take(256).lowercase(Locale.ROOT)
+                if (words.none { it in text }) return@forEach
+                val docTerms = terms(text).toSet()
+                words.forEachIndexed { index, word -> if (word in docTerms) counts[index]++ }
+            }
+            return words.indices.filter { counts[it] > 0 }
+                .minByOrNull { counts[it] }?.let { words[it] }
+        }
+
         internal fun documentsFor(servers: List<McpServerConfig>): List<ToolSearchDocument> =
             servers.asSequence()
                 .filter { it.commonOptions.enable }

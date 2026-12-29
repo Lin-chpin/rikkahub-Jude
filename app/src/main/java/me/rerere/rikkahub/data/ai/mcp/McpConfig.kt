@@ -24,6 +24,7 @@ data class McpTool(
     val validationSchema: JsonObject? = null,
     val needsApproval: Boolean = false,
     val pinned: Boolean = false,
+    val pollTool: Boolean = name == "open_watch_cinema_tick",
 )
 
 @Serializable

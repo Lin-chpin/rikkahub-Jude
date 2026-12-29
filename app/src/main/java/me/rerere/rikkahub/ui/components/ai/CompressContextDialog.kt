@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.ui.components.ai
 
-import androidx.compose.foundation.BorderStroke
 import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
 import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 import androidx.compose.foundation.layout.Arrangement
@@ -54,27 +53,19 @@ internal fun CompressContextDialog(
     manualContextLength: Int?,
     suggestedContextTokens: Int? = null,
     forceShowManualContextField: Boolean = false,
-    timeMode: CompressionTimeMode,
-    assistantDefaultTimeMode: CompressionTimeMode? = null,
-    onSaveTimeMode: (CompressionTimeMode, Boolean) -> Job,
+    timeMode: CompressionTimeMode?,
+    initialAsDefault: Boolean,
+    required: Boolean,
     canUndo: Boolean,
     busy: Boolean,
     onUndo: () -> Job,
     chatModelWindow: Int?,
     onDismiss: () -> Unit,
-    onSaveModelContext: (contextLength: Int?, fallbackConfirmed: Boolean) -> Job,
-    onSaveConfig: (
-        additionalPrompt: String, targetTokens: Int, keepRecentMessages: Int,
-        autoCompress: Boolean, triggerTokens: Int?,
-    ) -> Unit,
-    onConfirm: (
-        additionalPrompt: String, targetTokens: Int, keepRecentMessages: Int,
-        autoCompress: Boolean, triggerTokens: Int?,
-    ) -> Job,
+    onSave: (AutoCompressConfig, Boolean, Boolean) -> Job,
 ) {
     val scope = rememberCoroutineScope()
     var selectedTimeMode by remember { mutableStateOf(timeMode) }
-    var rememberTimeMode by remember { mutableStateOf(assistantDefaultTimeMode == timeMode) }
+    var asDefault by remember { mutableStateOf(initialAsDefault) }
     var keepRecentMessages by remember { mutableStateOf(autoCompressConfig?.keepRecentMessages?.toString().orEmpty()) }
     var triggerTokensK by remember {
         mutableStateOf(autoCompressConfig?.triggerTokens?.takeIf { it > 0 }?.let { (it / 1000).toString() }.orEmpty())
@@ -82,8 +73,7 @@ internal fun CompressContextDialog(
     var manualContextTokensK by remember {
         mutableStateOf(initialCompressionContextTokensK(manualContextLength, suggestedContextTokens, forceShowManualContextField))
     }
-    val showManualContextField = budget.showManualContextField || forceShowManualContextField
-    val minimumContextTokensK = if (forceShowManualContextField) 4 else 16
+    val minimumContextTokensK = if (forceShowManualContextField || (manualContextLength ?: 16_000) < 16_000) 4 else 16
     var currentJob by remember { mutableStateOf<Job?>(null) }
     var showErrors by remember { mutableStateOf(false) }
     val isLoading = currentJob?.isActive == true
@@ -91,38 +81,23 @@ internal fun CompressContextDialog(
     val validation = validateCompressionForm(
         keepRecentMessages = keepRecentMessages,
         manualContextTokensK = manualContextTokensK,
-        showManualContextField = showManualContextField,
         minimumContextTokensK = minimumContextTokensK,
-        manualContextRequired = forceShowManualContextField,
         triggerTokensK = triggerTokensK,
     )
 
     fun submit(compressNow: Boolean) {
         showErrors = true
-        val result = validateCompressionForm(
-            keepRecentMessages = keepRecentMessages,
-            manualContextTokensK = manualContextTokensK,
-            showManualContextField = showManualContextField,
-            minimumContextTokensK = minimumContextTokensK,
-            manualContextRequired = forceShowManualContextField,
-            triggerTokensK = triggerTokensK,
+        if (isBusy || !validation.isValid || selectedTimeMode == null) return
+        val config = (autoCompressConfig ?: AutoCompressConfig()).copy(
+            enabled = true,
+            timeMode = selectedTimeMode,
+            contextTokens = requireNotNull(validation.manualContextTokens),
+            triggerTokens = requireNotNull(validation.triggerTokens),
+            keepRecentMessages = requireNotNull(validation.keepRecentMessages),
         )
-        if (!result.isValid) return
-        currentJob = scope.launch {
-            awaitCompressionDialogJob(onSaveTimeMode(selectedTimeMode, rememberTimeMode))
-            // Saving the selected model window must finish before a manual compression reads settings.
-            if (showManualContextField) {
-                awaitCompressionDialogJob(onSaveModelContext(result.manualContextTokens, result.manualContextTokens == null))
-            }
-            val additionalPrompt = autoCompressConfig?.additionalPrompt.orEmpty()
-            val targetTokens = autoCompressConfig?.targetTokens ?: 2000
-            val keep = requireNotNull(result.keepRecentMessages)
-            if (compressNow) {
-                awaitCompressionDialogJob(onConfirm(additionalPrompt, targetTokens, keep, true, result.triggerTokens))
-            } else {
-                onSaveConfig(additionalPrompt, targetTokens, keep, true, result.triggerTokens)
-            }
-        }
+        // Saving can satisfy the required setup before the subsequent compression finishes.
+        val job = onSave(config, asDefault, compressNow)
+        currentJob = if (required) job else scope.launch { awaitCompressionDialogJob(job) }
     }
 
     var isUndoing by remember { mutableStateOf(false) }
@@ -135,7 +110,7 @@ internal fun CompressContextDialog(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
+        onDismissRequest = { if (!required && !isBusy) onDismiss() },
         modifier = Modifier.inputDialogInsets(),
         properties = InputDialogProperties,
         title = { Text(stringResource(R.string.chat_page_compress_context_title)) },
@@ -173,79 +148,57 @@ internal fun CompressContextDialog(
                         Text(stringResource(R.string.compression_operation_in_progress))
                     }
                 } else {
-                    CompressionTimeModeDropdown(
-                        selected = selectedTimeMode,
-                        enabled = !busy,
-                        onSelect = {
-                            selectedTimeMode = it
-                            rememberTimeMode = assistantDefaultTimeMode == it
-                        },
-                    )
+                    CompressionDefaultsCheckbox(asDefault, enabled = !busy, onChange = { asDefault = it })
+                    CompressionTimeModeField(selected = selectedTimeMode, enabled = !busy, onSelect = { selectedTimeMode = it })
                     Text(stringResource(R.string.compression_time_existing_hint), style = MaterialTheme.typography.bodySmall)
-                    RememberCompressionTimeMode(rememberTimeMode, enabled = !busy, onChange = { rememberTimeMode = it })
-                    FilledTonalButton(
-                        shape = RoundedCornerShape(20.dp),
-                        enabled = canUndo && !isBusy && !isUndoing,
-                        onClick = {
-                            isUndoing = true
-                            currentJob = scope.launch { awaitCompressionDialogJob(onUndo()) }
-                        },
-                    ) {
-                        if (isUndoing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.compression_undoing))
-                        } else {
-                            Text(stringResource(R.string.compression_undo_last))
-                        }
-                    }
-                    if (!canUndo && !busy) {
-                        Text(stringResource(R.string.compression_undo_no_record), style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (showManualContextField) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.3f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
+                    if (!required) {
+                        FilledTonalButton(
+                            shape = RoundedCornerShape(20.dp),
+                            enabled = canUndo && !isBusy && !isUndoing,
+                            onClick = {
+                                isUndoing = true
+                                currentJob = scope.launch { awaitCompressionDialogJob(onUndo()) }
+                            },
                         ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    stringResource(R.string.compression_context_manual_title),
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                OutlinedTextField(
-                                    value = manualContextTokensK,
-                                    onValueChange = { manualContextTokensK = it },
-                                    label = { Text(stringResource(R.string.compression_context_manual_label)) },
-                                    suffix = { Text("k") },
-                                    placeholder = {
-                                        Text(if (forceShowManualContextField && suggestedContextTokens == null) {
-                                            compressionContextPlaceholderK(usedTokens)
-                                        } else "128")
-                                    },
-                                    supportingText = {
-                                        Text(stringResource(when {
-                                            showErrors && validation.manualContextError && forceShowManualContextField -> R.string.compression_context_manual_small_error
-                                            showErrors && validation.manualContextError -> R.string.compression_context_manual_error
-                                            forceShowManualContextField && suggestedContextTokens != null -> R.string.compression_context_server_limit_hint
-                                            forceShowManualContextField -> R.string.compression_context_server_unknown_hint
-                                            else -> R.string.compression_context_manual_hint
-                                        }))
-                                    },
-                                    isError = showErrors && validation.manualContextError,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                            if (isUndoing) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.compression_undoing))
+                            } else {
+                                Text(stringResource(R.string.compression_undo_last))
                             }
+                        }
+                        if (!canUndo && !busy) {
+                            Text(stringResource(R.string.compression_undo_no_record), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     OutlinedTextField(
+                        value = manualContextTokensK,
+                        onValueChange = { manualContextTokensK = it },
+                        label = { Text(stringResource(R.string.compression_context_manual_label) + " *") },
+                        placeholder = {
+                            Text(if (forceShowManualContextField && suggestedContextTokens == null) {
+                                compressionContextPlaceholderK(usedTokens)
+                            } else "128")
+                        },
+                        supportingText = {
+                            Text(stringResource(when {
+                                showErrors && validation.manualContextError && minimumContextTokensK == 4 -> R.string.compression_context_manual_small_error
+                                showErrors && validation.manualContextError -> R.string.compression_context_manual_error
+                                forceShowManualContextField && suggestedContextTokens != null -> R.string.compression_context_server_limit_hint
+                                forceShowManualContextField -> R.string.compression_context_server_unknown_hint
+                                else -> R.string.compression_context_manual_hint
+                            }))
+                        },
+                        isError = showErrors && validation.manualContextError,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
                         value = triggerTokensK,
                         onValueChange = { triggerTokensK = it },
-                        label = { Text(stringResource(R.string.compression_context_trigger_label)) },
-                        suffix = { Text("k") },
+                        label = { Text(stringResource(R.string.compression_context_trigger_label) + " *") },
                         placeholder = { Text((triggerTokens / 1000).toString()) },
                         supportingText = {
                             Text(stringResource(
@@ -258,14 +211,14 @@ internal fun CompressContextDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (compressionTriggerExceedsChatWindow(validation.triggerTokens, chatModelWindow)) {
+                    if (compressionTriggerExceedsChatWindow(validation.triggerTokens, if (budget.usesChatModel) validation.manualContextTokens else chatModelWindow)) {
                         Text(stringResource(R.string.compression_trigger_window_warning), color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall)
                     }
                     OutlinedTextField(
                         value = keepRecentMessages,
                         onValueChange = { keepRecentMessages = it },
-                        label = { Text(stringResource(R.string.chat_page_compress_keep_recent)) },
+                        label = { Text(stringResource(R.string.chat_page_compress_keep_recent) + " *") },
                         placeholder = { Text(stringResource(R.string.chat_page_compress_keep_hint)) },
                         supportingText = {
                             Text(stringResource(
@@ -284,15 +237,15 @@ internal fun CompressContextDialog(
         },
         confirmButton = {
             if (isLoading) {
-                TextButton(onClick = { currentJob?.cancel(); currentJob = null }) { Text(stringResource(R.string.cancel)) }
+                if (!required) TextButton(onClick = { currentJob?.cancel(); currentJob = null }) { Text(stringResource(R.string.cancel)) }
             } else {
                 Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = !busy, onClick = { submit(false) }) { Text(stringResource(R.string.chat_page_save)) }
-                    TextButton(enabled = !busy, onClick = { submit(true) }) { Text(stringResource(R.string.confirm)) }
+                    TextButton(enabled = !busy && selectedTimeMode != null, onClick = { submit(false) }) { Text(stringResource(R.string.chat_page_save)) }
+                    TextButton(enabled = !busy && selectedTimeMode != null, onClick = { submit(true) }) { Text(stringResource(R.string.compression_run_now)) }
                 }
             }
         },
-        dismissButton = { if (!isLoading) TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { if (!required && !isLoading) TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
 

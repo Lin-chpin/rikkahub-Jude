@@ -13,6 +13,7 @@ import me.rerere.hugeicons.stroke.Cancel01
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -44,7 +45,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -62,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -114,6 +115,8 @@ import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.data.mcp.mcpTaskRecord
+import me.rerere.rikkahub.ui.components.message.mcpTaskTitle
 import me.rerere.rikkahub.ui.components.message.ChatMessage
 import androidx.compose.ui.draw.clipToBounds
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
@@ -127,13 +130,20 @@ import me.rerere.rikkahub.ui.components.ui.Tooltip
 import me.rerere.rikkahub.ui.hooks.ImeLazyListAutoScroller
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
 import me.rerere.rikkahub.utils.plus
-import kotlin.math.roundToInt
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatList"
 private const val HISTORY_SEARCH_TAG = "HistorySearch"
 private const val LoadingIndicatorKey = "LoadingIndicator"
 private const val ScrollBottomKey = "ScrollBottomKey"
+
+// Only the final spacer proves the visible item belongs to the end of the grouped list.
+internal fun isChatTailVisible(
+    lastKey: Any?,
+    lastBottom: Int,
+    viewportEnd: Int,
+    obscuredHeight: Int,
+): Boolean = lastKey == ScrollBottomKey && lastBottom <= viewportEnd - obscuredHeight
 
 @OptIn(ExperimentalFoundationApi::class)
 private object SearchTargetBringIntoViewSpec : BringIntoViewSpec {
@@ -184,6 +194,7 @@ fun ChatList(
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     routeJumpNodeId: Uuid? = null,
     onRouteJumpHandled: () -> Unit = {},
+    onOpenMcpTaskRecord: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -300,6 +311,7 @@ fun ChatList(
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
                 onOpenVoiceCallRecord = onOpenVoiceCallRecord,
+                onOpenMcpTaskRecord = onOpenMcpTaskRecord,
                 onToggleFavorite = onToggleFavorite,
                 onConversationSystemPromptChange = onConversationSystemPromptChange,
             )
@@ -348,17 +360,20 @@ private fun ChatListNormal(
     onOpenVoiceCallRecord: ((String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
+    onOpenMcpTaskRecord: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val liquidGlass = LocalLiquidGlass.current.enabled
     val loadingState by rememberUpdatedState(loading)
     var isRecentScroll by remember { mutableStateOf(false) }
-    val conversationUpdated by rememberUpdatedState(conversation)
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
     val activity = LocalContext.current as? me.rerere.rikkahub.RouteActivity
 
-    DisposableEffect(Unit) {
+    DisposableEffect(
+        activity, state, settings.displaySetting.enableVolumeKeyScroll,
+        settings.displaySetting.volumeKeyScrollRatio, liquidGlass, density, innerPadding,
+    ) {
         val listener: (Boolean) -> Boolean = { isVolumeUp ->
             if (settings.displaySetting.enableVolumeKeyScroll) {
                 val bottomPaddingPx = with(density) {
@@ -376,13 +391,19 @@ private fun ChatListNormal(
         }
     }
 
-    fun List<LazyListItemInfo>.isAtBottom(): Boolean {
-        val lastItem = lastOrNull() ?: return false
-        val inputBarHeight = with(density) { if (liquidGlass) 0f else innerPadding.calculateBottomPadding().toPx() }
-        val lastPos = lastItem.offset + lastItem.size
-        val inputPos = (state.layoutInfo.viewportEndOffset - inputBarHeight.roundToInt())
-        // println("lastPos = $lastPos, inputPos = $inputPos  | ${lastPos <= inputPos - 8}")
-        return lastPos <= inputPos - 8
+    val tailVisible by remember(state, density, liquidGlass, innerPadding) {
+        derivedStateOf {
+            val layout = state.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()
+            last != null && isChatTailVisible(
+                lastKey = last.key,
+                lastBottom = last.offset + last.size,
+                viewportEnd = layout.viewportEndOffset,
+                obscuredHeight = if (liquidGlass) 0 else with(density) {
+                    innerPadding.calculateBottomPadding().roundToPx()
+                },
+            )
+        }
     }
 
     // 聊天选择
@@ -394,7 +415,7 @@ private fun ChatListNormal(
     // 自动跟随键盘滚动
     ImeLazyListAutoScroller(
         lazyListState = state,
-        enabled = !systemPromptEditorVisible && !externalEditorVisible && pendingJumpNodeId == null,
+        enabled = tailVisible && !systemPromptEditorVisible && !externalEditorVisible && pendingJumpNodeId == null,
     )
 
     // 对话大小警告对话框
@@ -424,7 +445,7 @@ private fun ChatListNormal(
     val displayItems = remember(displayedMessageNodes) {
         displayedMessageNodes.groupAssistantToolContinuations()
     }
-    val lastMessageNodeId = displayedMessageNodes.lastOrNull()?.id
+    val lastMessageNodeId = displayedMessageNodes.lastOrNull { it.currentMessage.mcpTaskRecord() == null }?.id
 
     val jumpIndex = pendingJumpNodeId?.let(displayItems::indexOfChatNode) ?: -1
     val jumpRowId = displayItems.getOrNull(jumpIndex)?.node?.id
@@ -464,16 +485,12 @@ private fun ChatListNormal(
         modifier = Modifier.fillMaxSize(),
     ) {
         // 自动滚动到底部
-        if (settings.displaySetting.enableAutoScroll) {
-            LaunchedEffect(state) {
-                snapshotFlow { state.layoutInfo.visibleItemsInfo }.collect { visibleItemsInfo ->
-                    // println("is bottom = ${visibleItemsInfo.isAtBottom()}, scroll = ${state.isScrollInProgress}, can_scroll = ${state.canScrollForward}, loading = $loading")
-                    if (!keepJumpPosition && !state.isScrollInProgress && loadingState) {
-                        if (visibleItemsInfo.isAtBottom()) {
-                            state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
-                            // Log.i(TAG, "ChatList: scroll to ${conversationUpdated.messageNodes.lastIndex}")
-                        }
-                    }
+        if (settings.displaySetting.enableAutoScroll && pendingJumpNodeId == null && !selecting) {
+            LaunchedEffect(state, conversation.id, density, liquidGlass, innerPadding) {
+                snapshotFlow {
+                    !keepJumpPosition && loadingState && !state.isScrollInProgress && tailVisible && state.canScrollForward
+                }.collect { follow ->
+                    if (follow) state.requestScrollToItem(state.layoutInfo.totalItemsCount - 1)
                 }
             }
         }
@@ -616,6 +633,7 @@ private fun ChatListNormal(
                                 onToolApproval = onToolApproval,
                                 onToolAnswer = onToolAnswer,
                                 onOpenVoiceCallRecord = onOpenVoiceCallRecord,
+                                onOpenMcpTaskRecord = onOpenMcpTaskRecord,
                                 lastMessage = displayItem.sourceNodes.any { it.id == lastMessageNodeId },
                             )
                         }
@@ -643,14 +661,18 @@ private fun ChatListNormal(
                         RabbitLoadingIndicator(
                             modifier = Modifier.size(28.dp)
                         )
-                        AnimatedVisibility(
-                            visible = processingStatus != null,
-                        ) {
-                            Text(
-                                text = processingStatus ?: "",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        AnimatedContent(
+                            targetState = processingStatus,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                            label = "Processing status",
+                        ) { status ->
+                            if (!status.isNullOrBlank()) {
+                                Text(
+                                    text = status,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -765,6 +787,21 @@ private fun ChatListNormal(
             )
 
             val captureProgress = LocalScrollCaptureInProgress.current
+
+            val offerJump = settings.displaySetting.showMessageJumper && !captureProgress && !selecting
+            if (offerJump && !tailVisible && !state.isScrollInProgress && !isRecentScroll &&
+                loading && errors.isEmpty() && conversation.chatSuggestions.isEmpty()
+            ) {
+                FilledIconButton(
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onClick = {
+                        val end = state.layoutInfo.totalItemsCount - 1
+                        if (end >= 0) scope.launch { state.scrollToItem(end) }
+                    },
+                ) {
+                    Icon(HugeIcons.ArrowDownDouble, stringResource(R.string.chat_page_scroll_to_bottom))
+                }
+            }
 
             // 消息快速跳转
             MessageJumper(
@@ -917,7 +954,8 @@ private fun ChatListPreview(
     // Keep search results tied to message identity; the normal list resolves its current index after switching back.
     val filteredMessages = remember(messageNodes, searchQuery) {
         messageNodes.filter { node ->
-            searchQuery.isBlank() || node.currentMessage.toText().contains(searchQuery, ignoreCase = true)
+            searchQuery.isBlank() || (node.currentMessage.mcpTaskRecord()?.mcpTaskTitle() ?: node.currentMessage.toText())
+                .contains(searchQuery, ignoreCase = true)
         }
     }
 
@@ -1001,7 +1039,7 @@ private fun ChatListPreview(
                             val highlightColor = MaterialTheme.colorScheme.tertiaryContainer
                             val highlightTextColor = MaterialTheme.colorScheme.onTertiaryContainer
                             val highlightedText = remember(searchQuery, message, highlightColor, highlightTextColor) {
-                                val fullText = message.toText().trim().ifBlank { "[...]" }
+                                val fullText = message.mcpTaskRecord()?.mcpTaskTitle() ?: message.toText().trim().ifBlank { "[...]" }
                                 val messageText = extractMatchingSnippet(
                                     text = fullText,
                                     query = searchQuery

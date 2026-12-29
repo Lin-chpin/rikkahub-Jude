@@ -12,6 +12,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -46,7 +52,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
@@ -73,6 +82,10 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.pages.chat.HeartbeatIncomingCallBanner
 import org.koin.android.ext.android.inject
 import java.text.DateFormat
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 
 internal fun resolveHeartbeatSettingsAssistant(
@@ -271,6 +284,7 @@ class HeartbeatSettingsActivity : ComponentActivity() {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
                         }
+                        key(currentAssistantId) { HeartbeatSchedules(currentAssistantId) }
                         HeartbeatSetupChecklist(
                             model = currentModel,
                             notificationReady = notificationPermissionState.allPermissionsGranted,
@@ -665,3 +679,204 @@ private fun heartbeatTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = MaterialTheme.colorScheme.primary,
     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
 )
+
+internal enum class ScheduleRule(val title: String) {
+    ONCE("一次"), INTERVAL("固定间隔"), DAILY("每天"), WEEKDAYS("工作日"),
+}
+
+private val reminderDate = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+private val nextReminderDate = DateTimeFormatter.ofPattern("M月d日 HH:mm")
+
+private fun HeartbeatSchedulePlan.rule() = when {
+    repeatIntervalMinutes != null -> ScheduleRule.INTERVAL
+    recurrence == HeartbeatSchedulePlanner.RECURRENCE_DAILY -> ScheduleRule.DAILY
+    recurrence == HeartbeatSchedulePlanner.RECURRENCE_WEEKDAYS -> ScheduleRule.WEEKDAYS
+    else -> ScheduleRule.ONCE
+}
+
+internal fun HeartbeatSchedulePlan.valueFor(rule: ScheduleRule): String {
+    val next = wakeAtMillis.minOrNull()?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()) }
+    return when (rule) {
+        ScheduleRule.INTERVAL -> (repeatIntervalMinutes ?: 30L).toString()
+        ScheduleRule.ONCE -> next?.format(reminderDate).orEmpty()
+        else -> {
+            val minutes = recurrenceTimeMinutes ?: next?.let { it.hour * 60 + it.minute } ?: 480
+            "%02d:%02d".format(java.util.Locale.ROOT, minutes / 60, minutes % 60)
+        }
+    }
+}
+
+private fun HeartbeatSchedulePlan.ruleDescription() = when (val rule = rule()) {
+    ScheduleRule.INTERVAL -> "每 $repeatIntervalMinutes 分钟"
+    ScheduleRule.ONCE -> if (wakeAtMillis.size > 1) "剩余 ${wakeAtMillis.size} 次" else rule.title
+    else -> "${rule.title} ${valueFor(rule)}"
+}
+
+internal fun HeartbeatSchedulePlan.edited(label: String, rule: ScheduleRule, value: String): HeartbeatSchedulePlan {
+    if (rule == this.rule() && value == valueFor(rule)) return copy(label = label)
+    val request = when (rule) {
+        ScheduleRule.ONCE -> HeartbeatScheduleRequest(
+            mode = HeartbeatSchedulePlanner.MODE_AT,
+            at = LocalDateTime.parse(value.replace(' ', 'T')).toString(),
+        )
+        ScheduleRule.INTERVAL -> HeartbeatScheduleRequest(
+            mode = HeartbeatSchedulePlanner.MODE_INTERVAL, intervalMinutes = value.toLong(), repeat = true,
+        )
+        else -> HeartbeatScheduleRequest(
+            mode = HeartbeatSchedulePlanner.MODE_CALENDAR,
+            triggerType = HeartbeatSchedulePlanner.TRIGGER_RECURRING,
+            time = value,
+            recurrence = if (rule == ScheduleRule.DAILY) HeartbeatSchedulePlanner.RECURRENCE_DAILY
+                else HeartbeatSchedulePlanner.RECURRENCE_WEEKDAYS,
+        )
+    }
+    val revised = HeartbeatSchedulePlanner().create(request, assistantId)
+    val remaining = if (rule == ScheduleRule.ONCE && this.rule() == ScheduleRule.ONCE) wakeAtMillis.sorted().drop(1)
+        else emptyList()
+    return revised.copy(label = label, wakeAtMillis = revised.wakeAtMillis + remaining)
+}
+
+@Composable
+private fun HeartbeatSchedules(assistantId: String) {
+    val context = LocalContext.current
+    val store = remember(assistantId) { HeartbeatScheduleStore(context, assistantId) }
+    val plans by remember(store) { store.observe() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    var editing by remember { mutableStateOf<HeartbeatSchedulePlan?>(null) }
+    var deleting by remember { mutableStateOf<HeartbeatSchedulePlan?>(null) }
+    fun reschedule() = HeartbeatScheduler.planChanged(context, assistantId)
+    fun notice(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    HeartbeatExpandableSection("定时计划") {
+        if (plans.isEmpty()) Text("暂无定时计划", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        plans.forEach { plan ->
+            key(plan.id) {
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${plan.label} · ${plan.ruleDescription()}", style = MaterialTheme.typography.bodyMedium)
+                        val next = plan.wakeAtMillis.minOrNull()?.let {
+                            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(nextReminderDate)
+                        }
+                        Text(
+                            if (!plan.enabled) "已停用" else next?.let { "下次 $it" } ?: "暂无下次触发",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = plan.enabled,
+                        modifier = Modifier.semantics { contentDescription = "启用${plan.label}" },
+                        onCheckedChange = { enabled ->
+                            if (store.setEnabled(plan.id, enabled)) {
+                                if (editing?.id == plan.id) editing = editing?.copy(enabled = enabled)
+                                reschedule()
+                            } else if (enabled) notice("计划已过期或已变更，请先修改时间")
+                        },
+                    )
+                    TextButton(
+                        onClick = { editing = plan },
+                        modifier = Modifier.width(48.dp),
+                        contentPadding = PaddingValues(0.dp),
+                    ) { Text("修改") }
+                    TextButton(
+                        onClick = { deleting = plan },
+                        modifier = Modifier.width(48.dp),
+                        contentPadding = PaddingValues(0.dp),
+                    ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }
+                editing?.takeIf { it.id == plan.id }?.let { original ->
+                    ScheduleEditor(
+                        original = original,
+                        cancel = { editing = null },
+                        save = { revised ->
+                            runCatching { store.save(revised, original.id, expectedPlan = original) }
+                                .onSuccess { reschedule() }
+                                .onFailure { notice("计划已变更，请重新修改") }
+                            editing = null
+                        },
+                    )
+                }
+            }
+        }
+    }
+    deleting?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("删除定时计划？") },
+            text = { Text("确定删除“${plan.label}”？") },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (store.delete(plan.id)) reschedule()
+                    if (editing?.id == plan.id) editing = null
+                    deleting = null
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ScheduleEditor(
+    original: HeartbeatSchedulePlan,
+    cancel: () -> Unit,
+    save: (HeartbeatSchedulePlan) -> Unit,
+) {
+    var label by remember { mutableStateOf(original.label) }
+    var rule by remember { mutableStateOf(original.rule()) }
+    var value by remember(rule) { mutableStateOf(original.valueFor(rule)) }
+    var menu by remember { mutableStateOf(false) }
+    var invalid by remember(rule, value) { mutableStateOf(false) }
+    val hint = when (rule) {
+        ScheduleRule.ONCE -> "下次时间（年-月-日 时:分）"
+        ScheduleRule.INTERVAL -> "间隔（分钟）"
+        else -> "时间（HH:mm）"
+    }
+    OutlinedTextField(
+        value = label,
+        onValueChange = { label = it.take(120) },
+        label = { Text("标题") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        colors = heartbeatTextFieldColors(),
+    )
+    Box {
+        OutlinedButton(onClick = { menu = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("重复 · ${rule.title}  ▾")
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            ScheduleRule.entries.forEach { option ->
+                DropdownMenuItem(text = { Text(option.title) }, onClick = {
+                    rule = option
+                    menu = false
+                })
+            }
+        }
+    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = { value = it },
+        label = { Text(hint) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        isError = invalid,
+        keyboardOptions = KeyboardOptions(keyboardType = if (rule == ScheduleRule.INTERVAL) KeyboardType.Number else KeyboardType.Text),
+        colors = heartbeatTextFieldColors(),
+    )
+    if (invalid) Text(
+        when (rule) {
+            ScheduleRule.ONCE -> "请输入未来时间，例如 2028-01-31 08:30"
+            ScheduleRule.INTERVAL -> "请输入有效的正整数分钟数"
+            else -> "请输入有效时间，例如 08:30"
+        },
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = cancel) { Text("取消") }
+        Button(enabled = label.isNotBlank() && value.isNotBlank(), onClick = {
+            val edited = runCatching { original.edited(label.trim(), rule, value.trim()) }.getOrNull()
+            if (edited == null) invalid = true else save(edited)
+        }) { Text("保存") }
+    }
+}

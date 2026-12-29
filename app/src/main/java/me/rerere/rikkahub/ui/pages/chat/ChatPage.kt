@@ -83,7 +83,9 @@ import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.hugeicons.stroke.Voice
-import me.rerere.rikkahub.ui.components.ai.InitialCompressionTimeModeDialog
+import me.rerere.rikkahub.service.compressionFor
+import me.rerere.rikkahub.service.withEffectiveTime
+import me.rerere.rikkahub.service.hasCompleteCompressionFor
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
@@ -98,6 +100,8 @@ import me.rerere.rikkahub.data.model.momentPersonaName
 import me.rerere.rikkahub.data.model.momentScopeId
 import me.rerere.rikkahub.data.model.personaScopeId
 import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.data.mcp.mcpTaskRecord
+import me.rerere.rikkahub.data.mcp.standaloneMcpTaskRecord
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.VOICE_CALL_UNAVAILABLE_MESSAGE
 import me.rerere.rikkahub.ui.components.ai.ChatInput
@@ -147,7 +151,8 @@ fun ChatPage(
     val scope = rememberCoroutineScope()
 
     val storedSetting by vm.settings.collectAsStateWithLifecycle()
-    val conversation by vm.conversation.collectAsStateWithLifecycle()
+    val storedConversation by vm.conversation.collectAsStateWithLifecycle()
+    val conversation = storedConversation.withEffectiveTime(storedSetting.getAssistantById(storedConversation.assistantId))
     val setting = remember(storedSetting, conversation.assistantId) {
         storedSetting.withDisplayedAssistant(conversation.assistantId)
     }
@@ -189,9 +194,8 @@ fun ChatPage(
         }
     }
 
-    if (!isInitializing && !conversation.compressionTimeModeConfirmed) {
-        InitialCompressionTimeModeDialog(onConfirm = { mode -> vm.saveCompressionTimeMode(mode, true) })
-    }
+    val requireCompressionSetup = !isInitializing && conversation.id == id &&
+        setting.getAssistantById(conversation.assistantId)?.hasCompleteCompressionFor(conversation) == false
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
@@ -282,6 +286,7 @@ fun ChatPage(
                         }
                     ) {
                         ChatPageContent(
+                            requireCompressionSetup = requireCompressionSetup,
                             inputState = inputState,
                             loadingJob = loadingJob,
                             processingStatus = processingStatus,
@@ -320,6 +325,7 @@ fun ChatPage(
                         }
                     ) {
                         ChatPageContent(
+                            requireCompressionSetup = requireCompressionSetup,
                             inputState = inputState,
                             loadingJob = loadingJob,
                             processingStatus = processingStatus,
@@ -395,6 +401,7 @@ fun ChatPage(
 
 @Composable
 private fun ChatPageContent(
+    requireCompressionSetup: Boolean,
     inputState: ChatInputState,
     loadingJob: Job?,
     processingStatus: String? = null,
@@ -427,13 +434,40 @@ private fun ChatPageContent(
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
     var showCompressedMessages by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var pendingHistoryToggle by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    val waitingForRoute = jumpToRouteTarget && conversation.needsHistoryForRoute(routeTargetNodeId)
+    LaunchedEffect(conversation.id, pendingHistoryToggle, showCompressedMessages, waitingForRoute,
+        conversation.hasUnloadedCompressedNodes, jumpToRouteTarget, previewMode) {
+        when (historyToggleAction(
+            pendingHistoryToggle, showCompressedMessages || waitingForRoute, conversation.hasUnloadedCompressedNodes,
+            jumpToRouteTarget || previewMode,
+        )) {
+            HistoryToggleAction.LOAD -> {
+                if (!vm.loadCompressedHistory()) {
+                    if (waitingForRoute) {
+                        onRouteJumpHandled()
+                        toaster.show(context.getString(R.string.favorite_page_source_unavailable), type = ToastType.Error)
+                    }
+                    showCompressedMessages = false
+                    pendingHistoryToggle = false
+                }
+            }
+            HistoryToggleAction.SCROLL_TO_LATEST -> {
+                pendingHistoryToggle = false
+                chatListState.requestScrollToItem(Int.MAX_VALUE)
+            }
+            HistoryToggleAction.NONE -> pendingHistoryToggle = false
+        }
+    }
     var summaryEditorVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var voiceCallVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var voiceCallHistoryId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var awaitInitialVoiceCallReply by rememberSaveable(conversation.id) { mutableStateOf(false) }
-    var initialVoiceCallAssistantMessageId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
+    var activeCallId by rememberSaveable(conversation.id) { mutableStateOf(Uuid.random().toString()) }
     var initialVoiceCallToolCallId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var handledIncomingVoiceCallId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
+    var openMcpTaskId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
+    var pendingMcpTaskDeleteId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var pendingVoiceCallDeleteId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var anonymousQuestionBoxVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var showImmersiveChatTipDialog by remember { mutableStateOf(false) }
@@ -461,11 +495,13 @@ private fun ChatPageContent(
         val invitationId = heartbeatAnswerId ?: return@LaunchedEffect
         if (!ttsProviderReady) return@LaunchedEffect
         val request = routedVoiceCall ?: return@LaunchedEffect
+        val callId = Uuid.random().toString()
         if (!ttsAvailable) {
             toaster.show(VOICE_CALL_UNAVAILABLE_MESSAGE, type = ToastType.Error)
-        } else if (!voiceCallVisible && vm.acceptHeartbeatVoiceCall(invitationId)) {
+        } else if (!voiceCallVisible && vm.acceptHeartbeatVoiceCall(invitationId, callId)) {
             awaitInitialVoiceCallReply = true
-            initialVoiceCallAssistantMessageId = request.assistantMessageId
+            activeCallId = callId
+            voiceCallHistoryId = null
             initialVoiceCallToolCallId = request.toolCallId
             voiceCallVisible = true
         }
@@ -535,14 +571,12 @@ private fun ChatPageContent(
                             navigateToChatPage(navController)
                         },
                         onClickMenu = {
+                            pendingHistoryToggle = false
                             previewMode = !previewMode
                         },
                         onToggleCompressedMessages = {
-                            if (!showCompressedMessages && conversation.hasUnloadedCompressedNodes) {
-                                vm.ensureFullHistoryLoaded()
-                            }
                             showCompressedMessages = !showCompressedMessages
-                            chatListState.requestScrollToItem(Int.MAX_VALUE)
+                            pendingHistoryToggle = !previewMode && !jumpToRouteTarget
                         },
                         onToggleThinkingAndToolCards = {
                             vm.toggleAssistantChatThinkingAndToolCards(assistant.id)
@@ -567,7 +601,7 @@ private fun ChatPageContent(
                         onOpenVoiceCall = {
                             voiceCallHistoryId = null
                             awaitInitialVoiceCallReply = false
-                            initialVoiceCallAssistantMessageId = null
+                            activeCallId = Uuid.random().toString()
                             initialVoiceCallToolCallId = null
                             voiceCallVisible = true
                         },
@@ -672,15 +706,9 @@ private fun ChatPageContent(
                             )
                         )
                     },
-                    onCompressContext = { additionalPrompt, targetTokens, keepRecentMessages, autoCompress, triggerTokens ->
-                        vm.handleCompressContext(
-                            additionalPrompt,
-                            targetTokens,
-                            keepRecentMessages,
-                            autoCompress,
-                            triggerTokens,
-                        ).also { job ->
-                            scope.launch {
+                    onSaveCompression = { targetKey, config, asDefault, clearRevision, compressNow ->
+                        vm.saveCompression(assistant.id, targetKey, config, asDefault, clearRevision, compressNow).also { job ->
+                            if (compressNow) scope.launch {
                                 job.join()
                                 if (!job.isCancelled) {
                                     val editingMessage = inputState.editingMessage
@@ -697,11 +725,6 @@ private fun ChatPageContent(
                             }
                         }
                     },
-                    onSaveAutoCompressConfig = {
-                        vm.saveAutoCompressConfig(it)
-                    },
-                    onSaveCompressionContext = vm::saveCompressionContext,
-                    onSaveCompressionTimeMode = vm::saveCompressionTimeMode,
                     onUndoCompression = {
                         vm.undoLastCompression().also { job ->
                             job.invokeOnCompletion { cause ->
@@ -714,7 +737,8 @@ private fun ChatPageContent(
                         }
                     },
                     compressionBusy = vm.cleaningCompressedSummary,
-                    showCompressDialog = showCompressDialog,
+                    showCompressDialog = showCompressDialog || requireCompressionSetup,
+                    requireCompressionSetup = requireCompressionSetup,
                     onShowCompressDialogChange = { showCompressDialog = it },
                     onOpenCompressDialog = {
                         compressSuggestedContextTokens = null
@@ -746,11 +770,14 @@ private fun ChatPageContent(
                 processingStatus = processingStatus,
                 previewMode = previewMode,
                 showCompressedMessages = showCompressedMessages,
-                routeJumpNodeId = routeTargetNodeId.takeIf { jumpToRouteTarget },
+                routeJumpNodeId = routeTargetNodeId.takeIf { jumpToRouteTarget && !waitingForRoute },
                 onRouteJumpHandled = onRouteJumpHandled,
                 externalEditorVisible = summaryEditorVisible,
                 onQuote = if (inputState.isEditing()) null else { quote -> inputState.quotedMessage = quote },
-                onRevealCompressed = { showCompressedMessages = true },
+                onRevealCompressed = {
+                    pendingHistoryToggle = false
+                    showCompressedMessages = true
+                },
                 settings = setting,
                 hazeState = hazeState,
                 glassHazeState = glassBackdropState,
@@ -779,10 +806,11 @@ private fun ChatPageContent(
                         vm.showDeleteBlockedWhileGeneratingError()
                     } else {
                         val record = it.voiceCallRecord()
-                        if (record?.standalone == true) {
-                            pendingVoiceCallDeleteId = record.callId
-                        } else {
-                            vm.deleteMessage(it)
+                        val task = it.mcpTaskRecord()
+                        when {
+                            task != null -> pendingMcpTaskDeleteId = task.taskId
+                            record?.standalone == true -> pendingVoiceCallDeleteId = record.callId
+                            else -> vm.deleteMessage(it)
                         }
                     }
                 },
@@ -830,6 +858,7 @@ private fun ChatPageContent(
                 onToggleFavorite = { node ->
                     vm.toggleMessageFavorite(node)
                 },
+                onOpenMcpTaskRecord = { openMcpTaskId = it },
                 onOpenVoiceCallRecord = { callId ->
                     voiceCallHistoryId = callId
                     voiceCallVisible = true
@@ -840,36 +869,36 @@ private fun ChatPageContent(
             )
             }
         }
-        VoiceCallOverlay(
-            visible = voiceCallVisible,
-            historyCallId = voiceCallHistoryId,
-            awaitInitialAssistantReply = awaitInitialVoiceCallReply,
-            initialAssistantMessageId = initialVoiceCallAssistantMessageId,
-            initialVoiceCallToolCallId = initialVoiceCallToolCallId,
-            conversation = conversation,
-            userAvatar = setting.displaySetting.userAvatar,
-            userName = setting.displaySetting.userNickname.ifBlank { "我" },
-            assistantAvatar = assistant.avatar,
-            assistantName = assistant.name.ifBlank { "AI" },
-            loadingJob = loadingJob,
-            hasChatModel = currentChatModel != null,
-            vm = vm,
-            onDismiss = {
-                voiceCallVisible = false
-                voiceCallHistoryId = null
-                awaitInitialVoiceCallReply = false
-                initialVoiceCallAssistantMessageId = null
-                initialVoiceCallToolCallId = null
-            },
-            onVoiceCallClosed = { failureMessage, completion ->
-                vm.reportVoiceCallClosed(initialVoiceCallToolCallId, failureMessage, completion)
-            },
-            onMessageSubmitted = {
-                scope.launch {
-                    chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+        key(conversation.id, activeCallId, voiceCallHistoryId) {
+            VoiceCallOverlay(
+                visible = voiceCallVisible,
+                historyCallId = voiceCallHistoryId,
+                awaitInitialAssistantReply = awaitInitialVoiceCallReply,
+                activeCallId = activeCallId,
+                initialVoiceCallToolCallId = initialVoiceCallToolCallId,
+                conversation = conversation,
+                userAvatar = setting.displaySetting.userAvatar,
+                userName = setting.displaySetting.userNickname.ifBlank { "我" },
+                assistantAvatar = assistant.avatar,
+                assistantName = assistant.name.ifBlank { "AI" },
+                loadingJob = loadingJob,
+                hasChatModel = currentChatModel != null,
+                vm = vm,
+                onDismiss = {
+                    voiceCallVisible = false
+                    voiceCallHistoryId = null
+                    awaitInitialVoiceCallReply = false
+                    vm.releaseVoiceCall(activeCallId)
+                    initialVoiceCallToolCallId = null
+                },
+                onVoiceCallClosed = vm::reportVoiceCallClosed,
+                onMessageSubmitted = {
+                    scope.launch {
+                        chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                    }
                 }
-            }
-        )
+            )
+        }
         incomingVoiceCall?.let { request ->
             IncomingVoiceCallOverlay(
                 request = request,
@@ -881,9 +910,11 @@ private fun ChatPageContent(
                 assistantName = assistant.name.ifBlank { "AI" },
                 onAccept = {
                     handledIncomingVoiceCallId = request.toolCallId
-                    if (vm.acceptForegroundChatVoiceCall(request.toolCallId)) {
+                    val callId = Uuid.random().toString()
+                    if (vm.acceptForegroundChatVoiceCall(request.toolCallId, callId)) {
                         awaitInitialVoiceCallReply = true
-                        initialVoiceCallAssistantMessageId = request.assistantMessageId
+                        activeCallId = callId
+                        voiceCallHistoryId = null
                         initialVoiceCallToolCallId = request.toolCallId
                         voiceCallVisible = true
                     }
@@ -972,6 +1003,32 @@ private fun ChatPageContent(
             onDismiss = { anonymousQuestionBoxVisible = false },
         )
     }
+    openMcpTaskId?.let { taskId ->
+        conversation.standaloneMcpTaskRecord(taskId)?.let { record ->
+            val compressing by vm.compressingMcpTasks.collectAsStateWithLifecycle()
+            McpTaskRecordSheet(
+                record = record,
+                compressing = taskId in compressing,
+                onFinish = { vm.finishMcpTaskRecord(taskId) },
+                onRetry = { vm.compressMcpTaskRecord(taskId) },
+                onSave = { summary, complete -> vm.updateMcpTaskRecordSummary(taskId, summary, complete) },
+                onDismiss = { openMcpTaskId = null },
+            )
+        }
+    }
+    RikkaConfirmDialog(
+        show = pendingMcpTaskDeleteId != null,
+        title = "删除后台任务记录？",
+        confirmText = stringResource(R.string.delete),
+        dismissText = stringResource(R.string.cancel),
+        onConfirm = {
+            if (loadingJob != null) vm.showDeleteBlockedWhileGeneratingError()
+            else pendingMcpTaskDeleteId?.let(vm::deleteMcpTaskRecord)
+            pendingMcpTaskDeleteId = null
+        },
+        onDismiss = { pendingMcpTaskDeleteId = null },
+        text = { Text("这张卡片里的账单、过程记忆和动作记录将一并删除，无法撤销。") },
+    )
     RikkaConfirmDialog(
         show = pendingVoiceCallDeleteId != null,
         title = "是否删除",
@@ -1079,13 +1136,7 @@ private fun TopBar(
 
         conversation.compressedSummary?.takeIf { it.isNotBlank() }?.let { summary ->
             val autoCompressConfig = settings.getAssistantById(conversation.assistantId)
-                ?.let { assistant ->
-                    if (assistant.allowConversationSystemPrompt) {
-                        conversation.autoCompressConfig
-                    } else {
-                        assistant.autoCompressConfig
-                    }
-                }
+                ?.compressionFor(conversation)
             add {
                 key(conversation.id) {
                     ConversationSummaryButton(

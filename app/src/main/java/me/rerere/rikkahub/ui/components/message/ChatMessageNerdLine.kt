@@ -39,18 +39,19 @@ import java.time.Duration
 fun ChatMessageNerdLine(
     message: UIMessage,
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     showTokenUsage: Boolean = LocalSettings.current.displaySetting.showTokenUsage,
     showGenerationSpeed: Boolean = true,
 ) {
     if (!showTokenUsage || message.role != MessageRole.ASSISTANT) return
 
-    ProvideTextStyle(MaterialTheme.typography.labelSmall.copy(color = color)) {
+    ProvideTextStyle(MaterialTheme.typography.labelMedium.copy(color = color)) {
         CompositionLocalProvider(LocalContentColor provides color) {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
-                modifier = modifier.padding(horizontal = 4.dp),
+                modifier = modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 val usage = message.usage
                 if (usage != null) {

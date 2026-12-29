@@ -69,6 +69,7 @@ class HeartbeatSchedulePlanner(
         val recurrence = if (request.mode == MODE_CALENDAR) request.recurrence else null
         return HeartbeatSchedulePlan(
             assistantId = assistantId,
+            id = kotlin.uuid.Uuid.random().toString(),
             wakeAtMillis = wakeTimes,
             repeatIntervalMinutes = repeatInterval,
             recurrence = recurrence,

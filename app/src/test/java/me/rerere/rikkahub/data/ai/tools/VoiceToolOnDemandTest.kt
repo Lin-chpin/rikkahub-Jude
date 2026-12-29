@@ -1,7 +1,5 @@
 package me.rerere.rikkahub.data.ai.tools
 
-import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -40,33 +38,25 @@ class VoiceToolOnDemandTest {
     }
 
     @Test
-    fun voiceSchemaAndDirectorGuidanceAreAbsentUntilExplicitlyLoadedWithOrWithoutMcpTools() = runBlocking {
+    fun voiceSchemaAndDirectorGuidanceAreResidentWithOrWithoutMcpTools() {
         for (mcpCount in listOf(0, 1, 41)) {
             val fixture = fixture(mcpCount = mcpCount)
             val initial = fixture.session.toolsForStep(emptyList())
-            assertFalse(initial.any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
-            assertFalse(initial.any { DIRECTOR_GUIDANCE in it.description })
+            val voice = initial.single { it.name == CHAT_VOICE_REPLY_TOOL_NAME }
+            assertSame(fixture.voiceTool, voice)
+            assertTrue(DIRECTOR_GUIDANCE in voice.description)
+            assertTrue(DIRECTOR_GUIDANCE in voice.parameters().toString())
+            assertEquals(mcpCount > 0, initial.any { it.name == "load_tools" })
             val index = fixture.session.dynamicPrompt(emptyList())
-            assertTrue(CHAT_VOICE_REPLY_TOOL_NAME in index)
+            assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in index)
             assertFalse(DIRECTOR_GUIDANCE in index)
-            val load = initial.single { it.name == "load_tools" }
-            val receipt = load.execute(Json.parseToJsonElement("""{"names":["$CHAT_VOICE_REPLY_TOOL_NAME"]}"""))
-                .single() as UIMessagePart.Text
-
-            val loaded = fixture.session.toolsForStep(emptyList()).single { it.name == CHAT_VOICE_REPLY_TOOL_NAME }
-            assertSame(fixture.voiceTool, loaded)
-            assertTrue(DIRECTOR_GUIDANCE in loaded.description)
-            assertTrue(DIRECTOR_GUIDANCE in loaded.parameters().toString())
-            assertTrue(CHAT_VOICE_REPLY_TOOL_NAME in receipt.text)
-            assertTrue("Call the loaded tool" in receipt.text)
-            assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in fixture.session.dynamicPrompt(emptyList()))
-            assertEquals(listOf(CHAT_VOICE_REPLY_TOOL_NAME), fixture.session.activatedTools.map { it.name })
+            assertTrue(fixture.session.activatedTools.isEmpty())
         }
     }
 
     @Test
-    fun completedVoiceHistoryDoesNotRestoreItsSchemaInAFreshSession() {
-        val fixture = fixture()
+    fun completedVoiceHistoryKeepsDynamicCatalogStable() {
+        val fixture = fixture(mcpCount = 13)
         val history = listOf(
             userMessage(),
             UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
@@ -74,13 +64,14 @@ class VoiceToolOnDemandTest {
             )),
             userMessage(),
         )
-        assertFalse(fixture.session.toolsForStep(history).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
-        assertTrue(CHAT_VOICE_REPLY_TOOL_NAME in fixture.session.dynamicPrompt(history))
+        assertEquals(fixture.session.toolsForStep(emptyList()), fixture.session.toolsForStep(history))
+        assertEquals(fixture.session.dynamicPrompt(emptyList()), fixture.session.dynamicPrompt(history))
+        assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in fixture.session.dynamicPrompt(history))
         assertFalse(DIRECTOR_GUIDANCE in fixture.session.dynamicPrompt(history))
     }
 
     @Test
-    fun onlyPendingVoiceCallsInTheCurrentTurnRestoreTheSchema() {
+    fun pendingVoiceCallsAndNewTurnsKeepTheSchema() {
         val fixture = fixture()
         val currentTurn = listOf(
             userMessage(),
@@ -90,12 +81,12 @@ class VoiceToolOnDemandTest {
         )
         assertTrue(fixture.session.toolsForStep(currentTurn).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
         assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in fixture.session.dynamicPrompt(currentTurn))
-        assertFalse(fixture.session.toolsForStep(currentTurn + userMessage()).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
+        assertTrue(fixture.session.toolsForStep(currentTurn + userMessage()).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
     }
 
     @Suppress("DEPRECATION")
     @Test
-    fun completedLegacyVoiceCallsDoNotRestoreTheSchemaEvenWithoutANewerUserMessage() {
+    fun completedLegacyVoiceCallsKeepTheSchema() {
         val fixture = fixture()
         val history = listOf(
             userMessage(),
@@ -107,7 +98,7 @@ class VoiceToolOnDemandTest {
             )),
         )
         assertTrue(fixture.session.toolsForStep(history.take(2)).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
-        assertFalse(fixture.session.toolsForStep(history).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
+        assertTrue(fixture.session.toolsForStep(history).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
     }
 
     @Test

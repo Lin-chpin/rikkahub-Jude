@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -116,6 +116,7 @@ fun AssistantPromptPage(id: String) {
             parametersOf(id)
         }
     )
+    val drafts = LocalPromptDrafts.current
     val assistant by vm.assistant.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -140,6 +141,7 @@ fun AssistantPromptPage(id: String) {
                                 try {
                                     vm.saveAssistantSystemPrompt(prompt)
                                     vm.assistant.first { it.systemPrompt == prompt }
+                                    drafts.clear(id)
                                     promptToEdit = null
                                 } catch (error: Exception) {
                                     if (error is CancellationException) throw error
@@ -206,11 +208,14 @@ private fun AssistantPromptContent(
     val recoverSavedPrompt = remember(assistant.systemPrompt) {
         needsAssistantPromptRecovery(assistant.systemPrompt)
     }
+    val drafts = LocalPromptDrafts.current
+    val session = remember(assistant.id) { drafts.Session(assistant.id.toString(), assistant.systemPrompt) }
     val savePrompt: (String) -> Unit = { prompt ->
         scope.launch {
             savingPrompt = true
             try {
                 latestOnSaveSystemPrompt(prompt)
+                session.saved(prompt)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 toaster.show(
@@ -249,9 +254,10 @@ private fun AssistantPromptContent(
                         onEdit = { onEditFullPrompt(assistant.systemPrompt) },
                     )
                 } else {
-                    val systemPromptValue = rememberTextFieldState(
-                        initialText = assistant.systemPrompt,
-                    )
+                    val systemPromptValue = remember(session) { TextFieldState(initialText = session.initial) }
+                    androidx.compose.runtime.DisposableEffect(session, systemPromptValue) {
+                        onDispose { session.close(systemPromptValue.text.toString()) }
+                    }
                     if (needsAssistantPromptRecovery(systemPromptValue.text)) {
                         AssistantPromptRecovery(
                             prompt = systemPromptValue.text.toString(),

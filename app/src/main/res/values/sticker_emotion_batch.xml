@@ -3,12 +3,15 @@
     <string name="stickers_ai_emotion_action">Suggest emotion tags with AI</string>
     <string name="stickers_ai_emotion_model">Model: %1$s</string>
     <string name="stickers_ai_emotion_preview_note">Only descriptions are sent. Tap an image to enlarge it, a tag to edit it, or × to delete it. Up to 6 tags per sticker.</string>
+    <string name="stickers_ai_emotion_running">Recognizing %1$d of %2$d…</string>
+    <string name="stickers_ai_emotion_unrecognized">AI could not identify (%1$d)</string>
+    <string name="stickers_ai_emotion_completed">Completed (%1$d)</string>
     <string name="stickers_ai_emotion_progress">Processed %1$d of %2$d</string>
     <string name="stickers_ai_emotion_retry">Retry missing (%1$d)</string>
     <string name="stickers_ai_emotion_failed">No suggestions. Add tags manually.</string>
     <string name="stickers_ai_emotion_tags">Enter a tag</string>
     <string name="stickers_ai_emotion_invalid_tags">Enter one distinct tag.</string>
-    <string name="stickers_ai_emotion_save">Save selected</string>
+    <string name="stickers_ai_emotion_save">Save</string>
     <string name="stickers_ai_emotion_missing_model">No usable compression or chat model is configured.</string>
     <string name="stickers_ai_emotion_skipped">Skipped %1$d stickers that were changed or deleted.</string>
     <string name="stickers_ai_emotion_save_error">Could not save the tags. Try again.</string>
@@ -16,7 +19,7 @@
     <string name="stickers_ai_emotion_clear">Saving will clear existing tags</string>
     <string name="stickers_ai_emotion_empty">No tags</string>
     <string name="stickers_ai_emotion_suggested">AI suggestions</string>
-    <string name="stickers_ai_emotion_add">＋ Add</string>
+    <string name="stickers_ai_emotion_add">＋ Add tag</string>
     <string name="stickers_ai_emotion_zoom">Enlarge sticker</string>
     <string name="stickers_ai_emotion_selected">%1$d selected</string>
 </resources>

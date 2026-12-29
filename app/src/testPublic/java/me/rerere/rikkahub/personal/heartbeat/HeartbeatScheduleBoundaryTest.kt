@@ -27,6 +27,7 @@ class HeartbeatScheduleBoundaryTest {
     @Test fun anOverlappingRegularWakeRunsBeforeTheNextAutonomousOne() {
         val plan = HeartbeatSchedulePlan(wakeAtMillis = listOf(100L))
         assertSame(plan, dueAutonomousPlan(plan, 200L, 100L))
+        assertNull(dueAutonomousPlan(plan.copy(enabled = false), 200L, 100L))
         val regular = retainedRegularTrigger(200L, 300L, preserve = true, autonomousRun = true)
         assertEquals(200L, regular)
         assertNull(dueAutonomousPlan(plan, regular, 300L))

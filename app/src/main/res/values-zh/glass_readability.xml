@@ -1,0 +1,4 @@
+<resources>
+    <string name="glass_text_protection">局部文字保护</string>
+    <string name="glass_text_protection_summary">为玻璃气泡、输入框和工作区加上随主题明暗变化的衬底，让复杂壁纸上的文字和图标更清晰。</string>
+</resources>

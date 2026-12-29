@@ -45,6 +45,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,8 +83,11 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.androidx.compose.koinViewModel
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
-import kotlin.uuid.Uuid
 import androidx.compose.foundation.lazy.items as lazyItems
+import kotlin.uuid.Uuid
+
+internal fun <T> availableAssistantTags(selected: Set<T>, available: List<T>, loading: Boolean): Set<T> =
+    if (loading) selected else selected.intersect(available.toSet())
 
 @Composable
 fun AssistantPage(vm: AssistantVM = koinViewModel()) {
@@ -94,9 +99,20 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     // 搜索关键词状态
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     // 标签过滤状态
-    var selectedTagIds by remember { mutableStateOf(emptySet<Uuid>()) }
+    var savedTagIds by rememberSaveable(
+        stateSaver = listSaver<Set<Uuid>, String>(
+            save = { ids -> ids.map { it.toString() } },
+            restore = { ids -> ids.map { Uuid.parse(it) }.toSet() },
+        )
+    ) { mutableStateOf(emptySet()) }
+    val selectedTagIds = remember(savedTagIds, settings.assistantTags, settings.init) {
+        availableAssistantTags(savedTagIds, settings.assistantTags.map { it.id }, settings.init)
+    }
+    androidx.compose.runtime.LaunchedEffect(selectedTagIds, savedTagIds) {
+        if (savedTagIds != selectedTagIds) savedTagIds = selectedTagIds
+    }
     // 操作菜单状态
     var actionSheetAssistant by remember { mutableStateOf<Assistant?>(null) }
 
@@ -203,7 +219,7 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                 assistantTags = settings.assistantTags,
                 selectedTagIds = selectedTagIds,
                 onUpdateSelectedTagIds = { ids ->
-                    selectedTagIds = ids
+                    savedTagIds = ids
                 },
                 onUpdateTags = vm::updateAssistantTags,
             )

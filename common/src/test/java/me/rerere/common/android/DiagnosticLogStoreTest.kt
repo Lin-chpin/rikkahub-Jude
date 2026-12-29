@@ -14,6 +14,164 @@ import java.nio.file.Files
 
 class DiagnosticLogStoreTest {
     @Test
+    fun pollingSessionMetricsOnlyAcceptKnownEndReasonsAndNonnegativeCounts() {
+        val kind = DiagnosticEventKind.MCP_POLLING
+        val count = DiagnosticField.STALE_IMAGES_DROPPED
+        val reason = DiagnosticField.SESSION_END_REASON
+        val codes = setOf("idle_15m", "mcp_session_ended", "manual_end", "session_switched", "expired_3h")
+        assertEquals(codes, McpSessionEndReason.entries.map { it.code }.toSet())
+        for (code in codes) {
+            val fields = mapOf(count to DiagnosticValue.NumberValue(2), reason to DiagnosticValue.EnumValue(code))
+            assertEquals(mapOf(count to JsonPrimitive(2L), reason to JsonPrimitive(code)), sanitizeFields(kind, fields))
+            for (other in DiagnosticEventKind.entries.filter { it != kind }) {
+                assertTrue(sanitizeFields(other, fields).isEmpty())
+            }
+        }
+        assertEquals(JsonPrimitive(0L), sanitizeFields(kind, mapOf(count to DiagnosticValue.NumberValue(0)))[count])
+        assertTrue(sanitizeFields(kind, mapOf(
+            count to DiagnosticValue.NumberValue(-1),
+            reason to DiagnosticValue.EnumValue("manual_end: private session"),
+        )).isEmpty())
+        assertTrue(sanitizeFields(kind, mapOf(
+            count to DiagnosticValue.EnumValue("1"),
+            reason to DiagnosticValue.NumberValue(1),
+        )).isEmpty())
+    }
+
+    @Test
+    fun taskMetricsAcceptOnlyPollingValuesAndNeverFreeText() {
+        val counters = setOf(
+            DiagnosticField.TASK_PROMPT_TOKENS,
+            DiagnosticField.TASK_CACHED_TOKENS,
+            DiagnosticField.TASK_COMPLETION_TOKENS,
+            DiagnosticField.TASK_TOTAL_TOKENS,
+            DiagnosticField.TASK_TOOL_CALL_COUNT,
+            DiagnosticField.TASK_FAILED_TOOL_COUNT,
+            DiagnosticField.TASK_NOTE_COUNT,
+        )
+        val flags = setOf(DiagnosticField.TASK_SUMMARY_COMPRESSED, DiagnosticField.CACHE_PREFIX_SHARED)
+        val protocol = DiagnosticField.POLL_PROTOCOL_FORMAT
+        val kind = DiagnosticEventKind.MCP_POLLING
+        for (format in listOf("generic", "legacy_cinema")) {
+            val fields = counters.associateWith { DiagnosticValue.NumberValue(0) } +
+                flags.associateWith { DiagnosticValue.BooleanValue(false) } +
+                (protocol to DiagnosticValue.EnumValue(format))
+            assertEquals(fields.keys, sanitizeFields(kind, fields).keys)
+            assertTrue(sanitizeFields(DiagnosticEventKind.MCP_RECONNECT, fields).isEmpty())
+        }
+        val invalid = counters.associateWith { DiagnosticValue.NumberValue(-1) } +
+            flags.associateWith { DiagnosticValue.NumberValue(1) }
+        assertTrue(sanitizeFields(kind, invalid).isEmpty())
+        val raw = (counters + flags + protocol + DiagnosticField.STAGE).associateWith {
+            DiagnosticValue.EnumValue("<task_note>private result</task_note>")
+        }
+        assertTrue(sanitizeFields(kind, raw).isEmpty())
+        for (stage in listOf("task_card_updated", "task_summary_compressed", "task_summary_failed")) {
+            val fields = mapOf(DiagnosticField.STAGE to DiagnosticValue.EnumValue(stage))
+            assertEquals(JsonPrimitive(stage), sanitizeFields(kind, fields)[DiagnosticField.STAGE])
+        }
+    }
+
+    @Test
+    fun pollingResumeOnlyAcceptsKnownTriggersAndReasons() {
+        val kind = DiagnosticEventKind.MCP_POLLING
+        val stage = DiagnosticField.STAGE
+        val trigger = DiagnosticField.RESUME_TRIGGER
+        val reason = DiagnosticField.PREVIOUS_PAUSE_REASON
+        for (source in listOf("cold_start", "mcp_reconnected", "manual_tool_call", "assistant_rebound")) {
+            for (previous in listOf("legacy", "consecutive_failures", "expired_3h", "assistant_unbound", "silent_pause")) {
+                val fields = mapOf(stage to DiagnosticValue.EnumValue("auto_resumed"),
+                    trigger to DiagnosticValue.EnumValue(source), reason to DiagnosticValue.EnumValue(previous))
+                assertEquals(fields.keys, sanitizeFields(kind, fields).keys)
+                assertEquals(setOf(stage), sanitizeFields(DiagnosticEventKind.MCP_RECONNECT, fields).keys)
+            }
+        }
+        for (value in listOf("manual_notification", "https://192.168.1.1/private", "arbitrary_text")) {
+            assertTrue(sanitizeFields(kind, mapOf(trigger to DiagnosticValue.EnumValue(value),
+                reason to DiagnosticValue.EnumValue(value))).isEmpty())
+        }
+    }
+
+    @Test
+    fun featureEventsAcceptOnlyTypedMetricsAndKnownCategories() {
+        val flag = DiagnosticValue.BooleanValue(true)
+        val count = DiagnosticValue.NumberValue(42)
+        val events = mapOf(
+            DiagnosticEventKind.MCP_POLLING to mapOf(
+                DiagnosticField.SUCCESSFUL_TICKS to count,
+                DiagnosticField.SILENT_PAUSE to flag,
+                DiagnosticField.ERROR_CATEGORY to DiagnosticValue.EnumValue("remote_tool"),
+            ),
+            DiagnosticEventKind.HEARTBEAT to mapOf(
+                DiagnosticField.HANDSHAKE_RETRY_ATTEMPTED to flag,
+                DiagnosticField.HANDSHAKE_RETRY_SUCCEEDED to flag,
+            ),
+            DiagnosticEventKind.TEXT_LOG to mapOf(
+                DiagnosticField.HANGUP_DISMISS_MS to count,
+                DiagnosticField.HANGUP_BACKGROUND_PERSIST_MS to count,
+            ),
+            DiagnosticEventKind.GENERATION_STAGE to mapOf(
+                DiagnosticField.VOICE_REPLY_TRANSCRIPT_STRIPPED to flag,
+                DiagnosticField.INLINE_TRANSLATION_ATTACHED to flag,
+            ),
+        )
+        events.forEach { (kind, fields) ->
+            assertEquals(fields.keys, sanitizeFields(kind, fields).keys)
+            val injected = fields.mapValues { DiagnosticValue.EnumValue("私人原文与译文 192.168.1.1/token") }
+            assertTrue(sanitizeFields(kind, injected).isEmpty())
+        }
+    }
+
+    @Test
+    fun pollingKeepsOnlyHashedConversationTagsAndNumericBackoff() {
+        val tag = "0123456789abcdef01234567"
+        val metrics = mapOf(
+            DiagnosticField.CONVERSATION_TAG to DiagnosticValue.ConversationTagValue(tag),
+            DiagnosticField.BACKOFF_POLL_SEC to DiagnosticValue.NumberValue(30),
+        )
+        val fields = sanitizeFields(DiagnosticEventKind.MCP_POLLING, metrics +
+            (DiagnosticField.STAGE to DiagnosticValue.EnumValue("inference_skipped_busy")) +
+            (DiagnosticField.BUFFERED_URGENT_COUNT to DiagnosticValue.NumberValue(2)) +
+            (DiagnosticField.URGENT_TRIGGERED to DiagnosticValue.BooleanValue(true)))
+        assertEquals(JsonPrimitive(tag), fields[DiagnosticField.CONVERSATION_TAG])
+        assertEquals(JsonPrimitive(30), fields[DiagnosticField.BACKOFF_POLL_SEC])
+        assertEquals(JsonPrimitive("inference_skipped_busy"), fields[DiagnosticField.STAGE])
+        assertEquals(JsonPrimitive(2), fields[DiagnosticField.BUFFERED_URGENT_COUNT])
+        assertEquals(JsonPrimitive(true), fields[DiagnosticField.URGENT_TRIGGERED])
+        assertTrue(sanitizeFields(DiagnosticEventKind.MCP_RECONNECT, metrics).isEmpty())
+        assertTrue(sanitizeFields(DiagnosticEventKind.MCP_POLLING, mapOf(
+            DiagnosticField.CONVERSATION_TAG to DiagnosticValue.ConversationTagValue("private conversation"),
+            DiagnosticField.BACKOFF_POLL_SEC to DiagnosticValue.NumberValue(-1),
+            DiagnosticField.BUFFERED_URGENT_COUNT to DiagnosticValue.NumberValue(-1),
+            DiagnosticField.URGENT_TRIGGERED to DiagnosticValue.EnumValue("private danmaku"),
+        )).isEmpty())
+    }
+
+    @Test
+    fun pollingEventsRejectUntrustedContentAndRetainOperationalFields() {
+        val request = sanitizeFields(DiagnosticEventKind.AI_REQUEST, mapOf(
+            DiagnosticField.SOURCE to DiagnosticValue.EnumValue("McpPolling"),
+        ))
+        assertEquals("McpPolling", request.getValue(DiagnosticField.SOURCE).toString().trim('"'))
+        val reset = sanitizeFields(DiagnosticEventKind.MCP_POLLING, mapOf(
+            DiagnosticField.STAGE to DiagnosticValue.EnumValue("watch_session_reset"),
+            DiagnosticField.STOP_REASON to DiagnosticValue.EnumValue("manual_notification"),
+        ))
+        assertEquals(setOf(DiagnosticField.STAGE), reset.keys)
+        val fields = sanitizeFields(DiagnosticEventKind.MCP_POLLING, mapOf(
+            DiagnosticField.STAGE to DiagnosticValue.EnumValue("tick_buffered"),
+            DiagnosticField.META_PRESENT to DiagnosticValue.BooleanValue(true),
+            DiagnosticField.HAS_MATERIAL to DiagnosticValue.BooleanValue(false),
+            DiagnosticField.POLL_INTERVAL_SEC to DiagnosticValue.NumberValue(10),
+            DiagnosticField.HOST to DiagnosticValue.HostValue("192.168.1.55"),
+            DiagnosticField.PROVIDER_TYPE to DiagnosticValue.EnumValue("token"),
+            DiagnosticField.ERROR_CLASS to DiagnosticValue.EnumValue("http://private/token"),
+        ))
+        assertEquals(setOf(DiagnosticField.STAGE, DiagnosticField.META_PRESENT, DiagnosticField.HAS_MATERIAL,
+            DiagnosticField.POLL_INTERVAL_SEC), fields.keys)
+    }
+
+    @Test
     fun miniMaxSpeechKeepsTerminalStateAndCountsWithoutResponseText() {
         val kind = DiagnosticEventKind.MINIMAX_SPEECH
         val fields = sanitizeFields(kind, mapOf(

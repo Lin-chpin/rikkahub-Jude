@@ -1360,7 +1360,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="diagnostic_bundle_export_title">导出诊断包</string>
   <string name="diagnostic_bundle_export_privacy_notice">已自动脱敏，不含聊天记录、提示词、图片与 API Key。</string>
   <string name="diagnostic_bundle_export_confirm">继续导出</string>
-  <string name="diagnostic_bundle_export_format_hint">建议在豆包、RikkaHub 等应用中新开临时对话，发送 .txt 报告让 AI 自检。完整归档 (.zip) 包含多日记录。</string>
+  <string name="diagnostic_bundle_export_format_hint">建议先导出 .txt 报告给 AI 自检。</string>
   <string name="diagnostic_bundle_export_txt">导出自检报告 (.txt)</string>
   <string name="diagnostic_bundle_export_zip">完整归档 (.zip)</string>
   <string name="diagnostic_bundle_export_cancel">取消</string>
@@ -1399,7 +1399,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="compression_time_story">剧情时间</string>
   <string name="compression_time_real_hint">自动开启时间提醒，聊天和压缩共用用户消息的真实时间。</string>
   <string name="compression_time_story_hint">自动关闭时间提醒，不补现实日期；保留剧情事件、结果与顺序，不按时间或轮次过期。</string>
-  <string name="compression_time_remember">设为此助手的新会话默认值</string>
+  <string name="compression_time_remember">该助手的会话默认值</string>
+  <string name="compression_run_now">立即压缩</string>
   <string name="compression_time_first_title">选择时间模式</string>
   <string name="compression_time_first_hint">本次选择将记为此助手的默认值，以后新会话自动沿用。已有会话不受影响，可在压缩弹窗修改。</string>
   <string name="compression_undo_last">撤销上一次压缩</string>
@@ -1415,4 +1416,13 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="compression_time_existing_hint">切换只影响后续请求的时间处理，不会自动重写已有摘要。</string>
   <string name="compression_time_assistant_default">新会话时间提醒</string>
   <string name="compression_operation_in_progress">正在处理…</string>
+    <string name="feature_translation_title">轻点外文消息看中文</string>
+    <string name="feature_translation_voice">语音条点「文」，同时看原文和中文译文。</string>
+    <string name="feature_translation_sample">Want to catch the sunset together?</string>
+    <string name="feature_translation_zh">要一起去看日落吗？</string>
+    <string name="inline_original">外文 ⇄ 中</string>
+    <string name="inline_chinese">中文 · 点按看原文</string>
+    <string name="feature_previous">上一页</string>
+    <string name="feature_next">下一页</string>
+    <string name="feature_done">知道了</string>
 </resources>

@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArrayBuilder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -49,6 +51,7 @@ import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.SSEEventSource
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
+import me.rerere.common.android.recordToolImages
 import me.rerere.ai.util.encodeMedia
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
@@ -492,9 +495,7 @@ class ResponseAPI(
                         add(buildJsonObject {
                             put("type", "function_call_output")
                             put("call_id", tool.toolCallId)
-                            put(
-                                "output",
-                                tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
+                            put("output", tool.responseOutput())
                         })
                         toolEmittedSinceReasoning = true
                     }
@@ -536,6 +537,31 @@ class ResponseAPI(
                 }
             }
         })
+    }
+
+    private fun UIMessagePart.Tool.responseOutput(): JsonElement {
+        fun textOnly() = JsonPrimitive(output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
+        if (output.none { it is UIMessagePart.Image }) return textOnly()
+
+        val blocks = output.mapNotNull { part ->
+            when (part) {
+                is UIMessagePart.Text -> buildJsonObject {
+                    put("type", "input_text")
+                    put("text", part.text)
+                }
+                is UIMessagePart.Image -> part.encodeBase64().getOrNull()?.let { image ->
+                    buildJsonObject {
+                        put("type", "input_image")
+                        put("image_url", image.base64)
+                    }
+                }
+                else -> null
+            }
+        }
+        val imageCount = blocks.count { it["type"] == JsonPrimitive("input_image") }
+        if (imageCount == 0) return textOnly()
+        recordToolImages("openai_responses", imageCount)
+        return JsonArray(blocks)
     }
 
     private fun JsonArrayBuilder.addUserItems(message: UIMessage) {

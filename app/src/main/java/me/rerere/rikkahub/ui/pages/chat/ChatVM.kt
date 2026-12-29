@@ -39,16 +39,18 @@ import me.rerere.rikkahub.data.datastore.mergeSettingsUpdate
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.service.withCompressionContextLength
+import me.rerere.rikkahub.service.resolveCompressionContextBudget
+import me.rerere.rikkahub.service.withCompressionDefaults
+import me.rerere.rikkahub.service.withLocalCompression
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.files.FilesManager
-import me.rerere.rikkahub.data.voice.VoiceCallCompletion
+import me.rerere.rikkahub.service.VoiceCallFinalization
 import me.rerere.rikkahub.data.voice.VoiceCallVisualSendStatus
 import me.rerere.rikkahub.data.voice.withStandaloneVoiceCallSummary
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.CompressionTimeMode
-import me.rerere.rikkahub.service.withCompressionTimeMode
-import me.rerere.rikkahub.service.updateAssistantCompressionTimeDefault
+import me.rerere.rikkahub.service.withInheritedCompression
+import me.rerere.rikkahub.service.withoutCompressionDefaults
+import me.rerere.rikkahub.service.isCompleteForCompression
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
@@ -57,8 +59,10 @@ import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
 import me.rerere.rikkahub.service.ChatRequestMode
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.data.mcp.McpTaskControl
 import me.rerere.rikkahub.service.GenerationDoneEvent
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
 import me.rerere.rikkahub.ui.hooks.ChatInputState
@@ -115,7 +119,14 @@ class ChatVM(
             .getGenerationJobStateFlow(_conversationId)
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    internal val voiceCallSpeech = chatService.getVoiceCallSpeechFlow(_conversationId)
+    private var activeCall: VoiceCallSpeechSource? = null
+
+    internal fun voiceCall(id: String): VoiceCallSpeechSource =
+        activeCall?.takeIf { it.callId == id } ?: VoiceCallSpeechSource(id).also { activeCall = it }
+
+    internal fun releaseVoiceCall(id: String) {
+        if (activeCall?.callId == id) activeCall = null
+    }
 
     val processingStatus: StateFlow<String?> =
         chatService
@@ -264,7 +275,7 @@ class ChatVM(
      * @param content 消息内容
      * @param answer 是否触发消息生成，如果为false，则仅添加消息到消息列表中
      */
-    fun handleMessageSend(
+    internal fun handleMessageSend(
         content: List<UIMessagePart>,
         answer: Boolean = true,
         requestMode: ChatRequestMode = ChatRequestMode.Normal,
@@ -274,6 +285,7 @@ class ChatVM(
         onVoiceCallArchiveImagesSaved: (() -> Unit)? = null,
         onVoiceCallVisualSendStatus: ((VoiceCallVisualSendStatus) -> Unit)? = null,
         voiceCallInputTiming: GenerationTimingTrace? = null,
+        call: VoiceCallSpeechSource? = null,
         quote: MessageQuote? = null,
         stickers: List<Sticker> = emptyList(),
     ) {
@@ -293,6 +305,7 @@ class ChatVM(
             onVoiceCallArchiveImagesSaved = onVoiceCallArchiveImagesSaved,
             onVoiceCallVisualSendStatus = onVoiceCallVisualSendStatus,
             voiceCallInputTiming = voiceCallInputTiming,
+            call = call,
             onInputRejected = {
                 viewModelScope.launch {
                     if (!inputState.isEditing() && inputState.isEmpty() && inputState.quotedMessage == null &&
@@ -316,28 +329,14 @@ class ChatVM(
         }
     }
 
-    fun saveCompressionTimeMode(mode: CompressionTimeMode, rememberForAssistant: Boolean): Job =
-        viewModelScope.launch {
-            try {
-                val assistantId = liveConversation.value.assistantId
-                settingsStore.update {
-                    it.updateAssistantCompressionTimeDefault(assistantId, mode, rememberForAssistant)
-                }
-                chatService.mutateConversation(_conversationId) { current ->
-                    current.withCompressionTimeMode(mode)
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                chatService.addError(error, _conversationId)
-                throw CancellationException("Could not save compression time mode", error)
-            }
-        }
-
-    fun ensureFullHistoryLoaded() {
-        viewModelScope.launch {
-            chatService.ensureFullHistoryLoaded(_conversationId)
-        }
+    suspend fun loadCompressedHistory(): Boolean = try {
+        chatService.ensureFullHistoryLoaded(_conversationId)
+        !liveConversation.value.hasUnloadedCompressedNodes
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        chatService.addError(error, _conversationId)
+        false
     }
 
     fun undoLastCompression(): Job = viewModelScope.launch {
@@ -347,34 +346,59 @@ class ChatVM(
         }
     }
 
-    fun handleCompressContext(
-        additionalPrompt: String,
-        targetTokens: Int,
-        keepRecentMessages: Int,
-        autoCompress: Boolean,
-        triggerTokens: Int?,
-    ): Job {
-        return viewModelScope.launch {
-            val autoCompressConfig = AutoCompressConfig(
-                enabled = autoCompress,
-                additionalPrompt = additionalPrompt,
-                targetTokens = targetTokens,
-                keepRecentMessages = keepRecentMessages,
-                triggerTokens = triggerTokens,
-            )
-            val assistant = settings.value.getAssistantById(liveConversation.value.assistantId)
-            val conversationScoped = assistant?.allowConversationSystemPrompt == true
-            chatService.compressConversation(
-                conversationId = _conversationId,
-                additionalPrompt = additionalPrompt,
-                targetTokens = targetTokens,
-                keepRecentMessages = keepRecentMessages,
-                autoCompressConfig = if (conversationScoped) autoCompressConfig else null
-            ).onSuccess {
-                saveAutoCompressConfigInternal(autoCompressConfig)
-            }.onFailure {
-                chatService.addError(it, title = context.getString(R.string.error_title_compress_conversation))
+    fun saveCompression(
+        assistantId: Uuid,
+        targetKey: String,
+        config: AutoCompressConfig,
+        asDefault: Boolean,
+        clearRevision: Uuid?,
+        compressNow: Boolean,
+    ): Job = viewModelScope.launch {
+        fun verifyTarget(current: Settings) {
+            check(liveConversation.value.assistantId == assistantId)
+            val assistant = checkNotNull(current.getAssistantById(assistantId))
+            val model = current.findModelById(assistant.chatModelId ?: current.chatModelId)
+            check(targetKey == resolveCompressionContextBudget(current, model).targetKey ||
+                (model != null && targetKey == "model:${model.id}"))
+        }
+        try {
+            require(config.isCompleteForCompression())
+            if (asDefault) {
+                settingsStore.update { current ->
+                    verifyTarget(current)
+                    current.withCompressionDefaults(assistantId, config)
+                }
+                chatService.mutateConversation(_conversationId) { it.withInheritedCompression(assistantId, config) }
+            } else {
+                val current = settingsStore.settingsFlowRaw.first()
+                verifyTarget(current)
+                val assistant = checkNotNull(current.getAssistantById(assistantId))
+                // Persist the local choice before removing the shared default that other chats rely on.
+                val owner = if (clearRevision == null) assistant else {
+                    check(assistant.autoCompressConfig?.defaultsRevision == clearRevision)
+                    assistant.copy(autoCompressConfig = null)
+                }
+                chatService.mutateConversation(_conversationId) { it.withLocalCompression(owner, config) }
+                if (clearRevision != null) {
+                    settingsStore.update {
+                        verifyTarget(it)
+                        it.withoutCompressionDefaults(assistantId, clearRevision)
+                    }
+                }
             }
+            if (compressNow) {
+                chatService.compressConversation(
+                    conversationId = _conversationId,
+                    additionalPrompt = config.additionalPrompt,
+                    targetTokens = config.targetTokens,
+                    keepRecentMessages = config.keepRecentMessages,
+                ).getOrThrow()
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            chatService.addError(error, _conversationId, title = context.getString(R.string.error_title_compress_conversation))
+            throw CancellationException("Compression operation failed", error)
         }
     }
 
@@ -395,6 +419,51 @@ class ChatVM(
         }
     }
 
+    val compressingMcpTasks = chatService.compressingMcpTaskIds
+
+    fun finishMcpTaskRecord(taskId: String) {
+        McpTaskControl.finish(taskId)
+        viewModelScope.launch {
+            try {
+                chatService.finishMcpTaskRecord(_conversationId, taskId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                chatService.addError(error, _conversationId, title = "后台任务结束失败")
+            }
+        }
+    }
+
+    fun compressMcpTaskRecord(taskId: String) {
+        viewModelScope.launch { chatService.compressMcpTaskRecord(_conversationId, taskId) }
+    }
+
+    fun updateMcpTaskRecordSummary(taskId: String, summary: String, onComplete: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val saved = try {
+                chatService.updateMcpTaskRecordSummary(_conversationId, taskId, summary)
+                true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                false
+            }
+            onComplete(saved)
+        }
+    }
+
+    fun deleteMcpTaskRecord(taskId: String) {
+        viewModelScope.launch {
+            try {
+                chatService.deleteMcpTaskRecord(_conversationId, taskId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                chatService.addError(error, _conversationId, title = "后台任务记录删除失败")
+            }
+        }
+    }
+
     fun compressVoiceCallRecord(callId: String, onComplete: (Result<Unit>) -> Unit) {
         viewModelScope.launch {
             onComplete(chatService.compressVoiceCallRecord(_conversationId, callId))
@@ -404,42 +473,6 @@ class ChatVM(
     fun updateVoiceCallRecordSummary(callId: String, summary: String) {
         updateConversation { current ->
             current.withStandaloneVoiceCallSummary(callId, summary) ?: current
-        }
-    }
-
-    fun saveCompressionContext(targetKey: String, contextLength: Int?, fallbackConfirmed: Boolean): Job =
-        viewModelScope.launch {
-            settingsStore.update { current ->
-                val assistant = current.getAssistantById(liveConversation.value.assistantId) ?: current.getCurrentAssistant()
-                val chatModel = current.findModelById(assistant.chatModelId ?: current.chatModelId)
-                current.withCompressionContextLength(chatModel, targetKey, contextLength, fallbackConfirmed)
-            }
-        }
-
-    fun saveAutoCompressConfig(config: AutoCompressConfig) {
-        viewModelScope.launch {
-            saveAutoCompressConfigInternal(config)
-        }
-    }
-
-    private suspend fun saveAutoCompressConfigInternal(config: AutoCompressConfig) {
-        val currentConversation = liveConversation.value
-        val assistant = settings.value.getAssistantById(currentConversation.assistantId)
-            ?: return
-        if (assistant.allowConversationSystemPrompt) {
-            chatService.mutateConversation(_conversationId) { it.copy(autoCompressConfig = config) }
-        } else {
-            settingsStore.update { currentSettings ->
-                currentSettings.copy(
-                    assistants = currentSettings.assistants.map { item ->
-                        if (item.id == assistant.id) {
-                            item.copy(autoCompressConfig = config)
-                        } else {
-                            item
-                        }
-                    }
-                )
-            }
         }
     }
 
@@ -485,11 +518,11 @@ class ChatVM(
         chatService.handleToolApproval(_conversationId, toolCallId, approved, reason)
     }
 
-    internal fun acceptForegroundChatVoiceCall(toolCallId: String): Boolean =
-        chatService.acceptForegroundChatVoiceCall(_conversationId, toolCallId)
+    internal fun acceptForegroundChatVoiceCall(toolCallId: String, callId: String): Boolean =
+        chatService.acceptForegroundChatVoiceCall(_conversationId, toolCallId, voiceCall(callId))
 
-    internal fun acceptHeartbeatVoiceCall(invitationId: String): Boolean =
-        chatService.acceptHeartbeatVoiceCall(_conversationId, invitationId)
+    internal fun acceptHeartbeatVoiceCall(invitationId: String, callId: String): Boolean =
+        chatService.acceptHeartbeatVoiceCall(_conversationId, invitationId, voiceCall(callId))
 
     fun handleToolAnswer(
         toolCallId: String,
@@ -499,8 +532,8 @@ class ChatVM(
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }
 
-    suspend fun reportVoiceCallClosed(toolCallId: String?, failureMessage: String? = null, voiceCallCompletion: VoiceCallCompletion? = null) {
-        chatService.reportVoiceCallClosed(_conversationId, toolCallId, failureMessage, voiceCallCompletion).join()
+    internal fun reportVoiceCallClosed(finalization: VoiceCallFinalization) {
+        chatService.reportVoiceCallClosed(_conversationId, finalization)
     }
 
     fun cancelGeneration(): Job? = chatService.cancelGeneration(_conversationId)

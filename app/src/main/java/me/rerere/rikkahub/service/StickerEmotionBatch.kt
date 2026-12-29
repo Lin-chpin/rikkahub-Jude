@@ -188,6 +188,8 @@ internal data class StickerEmotionPreview(
     val manual: Boolean = false,
     val checked: Boolean = false,
 ) {
+    val unrecognized get() = failed || tags.isEmpty()
+    val retryable get() = unrecognized && !manual && !checked
     val selectable get() = tags.size <= MaxStickerEmotionTags &&
         (tags.isNotEmpty() || sticker.emotionTags.isNotEmpty())
 

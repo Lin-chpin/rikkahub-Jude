@@ -1,0 +1,9 @@
+<resources>
+    <string name="lookup_title">Search settings</string>
+    <string name="lookup_clear">Clear search</string>
+    <string name="lookup_empty">No matching settings. Try ASR, OCR or glass.</string>
+    <string name="lookup_new">Find settings faster</string>
+    <string name="lookup_help">Tap the magnifier in Settings and type a name or abbreviation to open a matching option. Search stays on this device.</string>
+    <string name="lookup_try">Try it</string>
+    <string name="lookup_skip">Skip</string>
+</resources>

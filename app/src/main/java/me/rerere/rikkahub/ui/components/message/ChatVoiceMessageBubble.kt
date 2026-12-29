@@ -176,7 +176,7 @@ internal fun ChatVoiceMessageBubble(
                             style = MaterialTheme.typography.bodyMedium,
                             color = bubbleContentColor,
                         )
-                        if (onTranslate != null && onClearTranslation != null) {
+                        if (!segment.hasInlineTranslation && onTranslate != null && onClearTranslation != null) {
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 TranslateMessageButton(
                                     onTranslate = onTranslate,

@@ -151,11 +151,5 @@ internal fun Conversation.removeAlbumImage(image: AssistantAlbumImage): Conversa
     }
     val messages = node.messages.toMutableList().apply { set(image.variantIndex, message.copy(parts = parts)) }
     val nodes = messageNodes.toMutableList().apply { set(nodeIndex, node.copy(messages = messages)) }
-    val wasCompressed = node.id in activeCompressedMessageNodeIds
-    return copy(
-        messageNodes = nodes,
-        compressedSummary = if (wasCompressed) null else compressedSummary,
-        compressedSummaryStateJson = if (wasCompressed) null else compressedSummaryStateJson,
-        compressedMessageNodeIds = if (wasCompressed) emptySet() else compressedMessageNodeIds,
-    )
+    return copy(messageNodes = nodes)
 }

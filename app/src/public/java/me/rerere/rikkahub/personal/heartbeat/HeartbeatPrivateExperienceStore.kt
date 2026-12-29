@@ -9,8 +9,6 @@ data class HeartbeatPrivateExperience(
     val createdAtMillis: Long,
     val conversationId: String?,
     val outcome: String,
-    val pressure: Double? = null,
-    val score: Double? = null,
     val text: String? = null,
 )
 
@@ -35,14 +33,6 @@ class HeartbeatPrivateExperienceStore(
             .putString(experienceKey(), json.encodeToString(entries))
             .apply()
     }
-
-    fun recentDeliveredTexts(limit: Int = 20): List<String> = read()
-        .asSequence()
-        .filter { it.outcome == OUTCOME_SENT }
-        .mapNotNull { it.text }
-        .filter(String::isNotBlank)
-        .toList()
-        .takeLast(limit)
 
     private fun read(): List<HeartbeatPrivateExperience> {
         val raw = preferences.getString(experienceKey(), null) ?: return emptyList()

@@ -1,16 +1,59 @@
 package me.rerere.rikkahub.data.voice
 
-private const val OPEN_TAG = "<voice_transcript>"
-private const val CLOSE_TAG = "</voice_transcript>"
+private const val OPEN_PREFIX = "<voice_transcript"
+private val opening = Regex("""<voice_transcript(?=\s|>|$)[^>]*(?:>|\z)""", RegexOption.IGNORE_CASE)
+private val closing = Regex("""</voice_transcript\s*>""", RegexOption.IGNORE_CASE)
 
-// Emotion markers can contain their own angle brackets before the transcript.
-internal fun voiceCallTranscriptStart(raw: String): Int {
-    val complete = raw.indexOf(OPEN_TAG)
-    if (complete >= 0) return complete
-    val partial = raw.lastIndexOf('<')
-    return if (partial >= 0 && raw.length - partial < OPEN_TAG.length &&
-        OPEN_TAG.startsWith(raw.substring(partial))
-    ) partial else -1
+internal data class VoiceTranscriptRanges(
+    val ranges: List<IntRange>,
+    val transcript: String?,
+    val tagClosed: Boolean,
+) {
+    // Offsets refer to the original joined text, including hidden parts.
+    fun visiblePart(text: String, offset: Int): String {
+        if (ranges.none { it.first < offset + text.length && it.last >= offset }) return text
+        return buildString {
+            var cursor = 0
+            for (range in ranges) {
+                if (range.first >= offset + text.length) break
+                if (range.last < offset) continue
+                append(text, cursor, maxOf(0, range.first - offset))
+                cursor = minOf(text.length, range.last + 1 - offset)
+            }
+            append(text, cursor, text.length)
+        }
+    }
+}
+
+internal fun findVoiceTranscriptRemovalRanges(raw: String): VoiceTranscriptRanges {
+    val ranges = mutableListOf<IntRange>()
+    val transcripts = mutableListOf<String>()
+    var cursor = 0
+    var closed = false
+    var leading = true
+    while (cursor < raw.length) {
+        val start = opening.find(raw, cursor)
+        val index = start?.range?.first ?: raw.lastIndexOf('<').takeIf {
+            it >= cursor && raw.length - it < OPEN_PREFIX.length &&
+                OPEN_PREFIX.startsWith(raw.substring(it), ignoreCase = true)
+        } ?: break
+        leading = leading && raw.substring(cursor, index).isBlank()
+        val from = if (leading) cursor else index
+        val contentStart = start?.let { it.range.last + 1 } ?: raw.length
+        val end = closing.find(raw, contentStart)
+        if (end == null) {
+            ranges += from until raw.length
+            break
+        }
+        closed = true
+        raw.substring(contentStart, end.range.first).trim().takeIf { it.isNotEmpty() }?.let(transcripts::add)
+        cursor = end.range.last + 1
+        if (leading) {
+            while (cursor < raw.length && raw[cursor].isWhitespace()) cursor++
+        }
+        ranges += from until cursor
+    }
+    return VoiceTranscriptRanges(ranges, transcripts.takeIf { it.isNotEmpty() }?.joinToString("\n"), closed)
 }
 
 internal data class VoiceTranscriptExtraction(
@@ -19,29 +62,9 @@ internal data class VoiceTranscriptExtraction(
     val tagClosed: Boolean,
 )
 
-/**
- * Extracts a leading <voice_transcript>...</voice_transcript> tag emitted by an omnimodal model.
- * While streaming an unclosed leading tag, visibleText stays empty so raw markup never flickers.
- */
 internal fun extractVoiceTranscriptTag(raw: String): VoiceTranscriptExtraction {
-    val trimmedStart = raw.trimStart()
-    if (trimmedStart.isEmpty()) {
-        return VoiceTranscriptExtraction(transcript = null, visibleText = raw, tagClosed = false)
-    }
-    if (trimmedStart.startsWith(OPEN_TAG)) {
-        val closeIndex = trimmedStart.indexOf(CLOSE_TAG, startIndex = OPEN_TAG.length)
-        if (closeIndex < 0) {
-            return VoiceTranscriptExtraction(transcript = null, visibleText = "", tagClosed = false)
-        }
-        val transcript = trimmedStart.substring(OPEN_TAG.length, closeIndex).trim().takeIf { it.isNotEmpty() }
-        val remainder = trimmedStart.substring(closeIndex + CLOSE_TAG.length).trimStart('\r', '\n', ' ')
-        return VoiceTranscriptExtraction(transcript = transcript, visibleText = remainder, tagClosed = true)
-    }
-    // Partial opening tag prefix while streaming (e.g. "<voice_").
-    if (OPEN_TAG.startsWith(trimmedStart)) {
-        return VoiceTranscriptExtraction(transcript = null, visibleText = "", tagClosed = false)
-    }
-    return VoiceTranscriptExtraction(transcript = null, visibleText = raw, tagClosed = false)
+    val result = findVoiceTranscriptRemovalRanges(raw)
+    return VoiceTranscriptExtraction(result.transcript, result.visiblePart(raw, 0), result.tagClosed)
 }
 
 internal fun stripVoiceTranscriptTagForDisplay(raw: String): String =
@@ -107,7 +130,7 @@ internal fun formatVoiceTranscriptForDisplay(raw: String): FormattedVoiceTranscr
         start.removeAnyPrefix(SENSE_PREFIXES) != null || start.removeAnyPrefix(SPOKEN_PREFIXES) != null
     }
     if (hasStructuredLabel) {
-        var sense: String? = null
+        val senses = mutableListOf<String>()
         val spokenLines = mutableListOf<String>()
         var inSpoken = false
         for (line in lines) {
@@ -119,7 +142,7 @@ internal fun formatVoiceTranscriptForDisplay(raw: String): FormattedVoiceTranscr
                     inSpoken = false
                     val cleaned = senseValue.stripOneOuterParens()
                     if (cleaned.isNotEmpty()) {
-                        sense = "（$cleaned）"
+                        senses += "（$cleaned）"
                     }
                 }
                 spokenValue != null -> {
@@ -130,7 +153,7 @@ internal fun formatVoiceTranscriptForDisplay(raw: String): FormattedVoiceTranscr
             }
         }
         val spoken = spokenLines.joinToString("\n").trim()
-        return FormattedVoiceTranscript(listeningSense = sense, spokenText = spoken)
+        return FormattedVoiceTranscript(listeningSense = senses.joinToString("\n").ifEmpty { null }, spokenText = spoken)
     }
 
     // Legacy single-line format fallback: "（语气描述）说的话" or "(语气描述)说的话"

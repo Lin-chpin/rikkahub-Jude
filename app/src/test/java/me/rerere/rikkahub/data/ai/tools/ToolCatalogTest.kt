@@ -1,10 +1,24 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import me.rerere.rikkahub.data.datastore.McpToolLoadingPolicy
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Assistant
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ToolCatalogTest {
+    @Test
+    fun voiceToolAloneDoesNotRequireAnOnDemandCatalog() {
+        val tools = listOf(ttsTool(null))
+        val plan = ToolCatalog().createPlan(
+            Settings(mcpToolLoadingPolicy = McpToolLoadingPolicy.ALWAYS_ON_DEMAND),
+            Assistant(), tools, tools.size, emptyMap(),
+        )
+        assertEquals(ToolCatalogTier.FULL_SCHEMA, plan.tier)
+        assertEquals(tools, plan.baseTools)
+        assertEquals(0, plan.deferredBuiltInTools.size)
+    }
+
     @Test
     fun automaticTierBoundariesUseTheSelectedThresholds() {
         assertEquals(ToolCatalogTier.FULL_SCHEMA, ToolCatalog.tierFor(12, 11, McpToolLoadingPolicy.AUTO))

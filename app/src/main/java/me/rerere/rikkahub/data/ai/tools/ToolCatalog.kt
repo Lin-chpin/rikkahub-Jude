@@ -7,7 +7,6 @@ import me.rerere.rikkahub.data.ai.mcp.mcpToolName
 import me.rerere.rikkahub.data.datastore.McpToolLoadingPolicy
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 
 internal enum class ToolCatalogTier {
     FULL_SCHEMA,
@@ -47,18 +46,13 @@ class ToolCatalog {
     ): ToolCatalogPlan {
         val mcpTools = createMcpTools(settings, assistant, allTools)
         val mcpRuntimeNames = mcpTools.mapTo(mutableSetOf()) { it.runtimeTool.name }
-        val deferredBuiltInTools = allTools.filter {
-            settings.mcpToolLoadingPolicy == McpToolLoadingPolicy.ALWAYS_ON_DEMAND &&
-                it.name == CHAT_VOICE_REPLY_TOOL_NAME
-        }
-        val deferredBuiltInNames = deferredBuiltInTools.mapTo(mutableSetOf()) { it.name }
-        val baseTools = allTools.filter { it.name !in mcpRuntimeNames && it.name !in deferredBuiltInNames }
+        // Keep built-ins, including voice direction, stable across text and voice turns.
+        val baseTools = allTools.filterNot { it.name in mcpRuntimeNames }
         val tier = tierFor(
             totalToolCount = totalToolCount,
             mcpToolCount = mcpTools.size,
             policy = settings.mcpToolLoadingPolicy,
             semanticSearchEnabled = settings.mcpToolSemanticConfig.enabled,
-            hasDeferredBuiltInTools = deferredBuiltInTools.isNotEmpty(),
         )
 
         val frequent = mcpTools.asSequence()
@@ -92,7 +86,7 @@ class ToolCatalog {
             mcpTools = mcpTools,
             residentMcpTools = resident,
             deferredMcpTools = deferred,
-            deferredBuiltInTools = deferredBuiltInTools,
+            deferredBuiltInTools = emptyList(),
             toolByName = allTools.associateBy { it.name },
         )
     }
@@ -166,12 +160,6 @@ class ToolCatalog {
                     }
                     appendLine("Use search_tools to find and activate relevant tools. If search returns no results, use list_server_tools, then load_tools.")
                 }
-            }
-        }
-
-        plan.deferredBuiltInTools.filterNot { it.name in visibleMcpToolNames }.forEach { tool ->
-            when (tool.name) {
-                CHAT_VOICE_REPLY_TOOL_NAME -> appendLine("- ${tool.name}: Send a spoken voice message reply to the user (call load_tools with [\"${tool.name}\"] first to load its schema and voice performance instructions before sending a voice reply).")
             }
         }
 

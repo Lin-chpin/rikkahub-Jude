@@ -15,6 +15,29 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class VoiceCallSpeechSourceTest {
+    @Test fun redialAndRehydrationKeepOnlyMessagesProducedByThisCall() {
+        val previous = VoiceCallSpeechSource()
+        val past = UIMessage.user("previous")
+        previous.includeUser(past.id)
+        val late = previous.begin(Job(), setOf(past.id), VoiceCallAudioTagMode.DISABLED)
+        val call = VoiceCallSpeechSource()
+        assertNotEquals(call.callId, previous.callId)
+        val user = UIMessage.user("this call")
+        val reply = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("reply")))
+        val restored = reply.copy(id = Uuid.random(), parts = listOf(UIMessagePart.Text("older")))
+        val history = listOf(past, restored, user, reply)
+        late.publish(listOf(restored))
+        assertNull(call.state.value.message)
+        assertTrue(call.messagesInCall(history).isEmpty())
+        call.includeUser(user.id)
+        val turn = call.begin(Job(), setOf(past.id, user.id), VoiceCallAudioTagMode.DISABLED)
+        turn.publish(listOf(past, user, reply))
+        turn.refreshFinal(history + restored)
+        assertEquals(reply.id, call.state.value.message?.id)
+        assertEquals(listOf(user, reply), call.messagesInCall(history))
+        assertEquals(listOf(past, restored), previous.messagesInCall(history))
+    }
+
     @Test
     fun displayHidesCompleteAndStreamingPaceMarkersAcrossTagModes() {
         for (mode in listOf(VoiceCallAudioTagMode.DISABLED, VoiceCallAudioTagMode.REALTIME_MODEL)) {
@@ -87,6 +110,7 @@ class VoiceCallSpeechSourceTest {
             speech.finish()
             assertEquals("接通后的回复。", source.state.value.speechText().trim())
             assertEquals(responseMessages.last().id, source.state.value.message?.id)
+            assertEquals(listOf(responseMessages.last().id), source.messagesInCall(generated).map { it.id })
             assertEquals("来电前的邀请。", generated.first().toText().trim())
         }
     }

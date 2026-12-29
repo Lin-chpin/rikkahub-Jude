@@ -12,6 +12,12 @@ import me.rerere.rikkahub.data.repository.LightConversationEntity
 
 @Dao
 interface ConversationDAO {
+    @Query("SELECT assistant_id FROM conversationentity WHERE id = :id")
+    suspend fun ownerOf(id: String): String?
+
+    @Query("SELECT id FROM conversationentity WHERE assistant_id IN (:owners) ORDER BY update_at DESC, id DESC LIMIT 1")
+    suspend fun latestUpdatedId(owners: List<String>): String?
+
     @Query("SELECT * FROM conversationentity ORDER BY is_pinned DESC, update_at DESC")
     fun getAll(): Flow<List<ConversationEntity>>
 

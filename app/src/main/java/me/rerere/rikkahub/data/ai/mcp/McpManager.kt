@@ -13,26 +13,39 @@ import io.modelcontextprotocol.kotlin.sdk.shared.AbstractTransport
 import io.modelcontextprotocol.kotlin.sdk.shared.RequestOptions
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequestParams
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.ImageContent
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
-import kotlinx.serialization.SerializationException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.ClassDiscriminatorMode
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -50,7 +63,6 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.utils.JsonInstant
-import me.rerere.rikkahub.utils.checkDifferent
 import me.rerere.ai.util.safeFailureDiagnostic
 import okhttp3.OkHttpClient
 import java.io.IOException
@@ -59,6 +71,7 @@ import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlin.io.encoding.Base64
@@ -108,6 +121,324 @@ private fun Throwable.mcpConnectionDiagnostic(): String {
     return safeFailureDiagnostic() + status?.let { " http_status=$it" }.orEmpty()
 }
 
+data class McpToolCallResult(val parts: List<UIMessagePart>, val meta: JsonObject?)
+
+internal fun Settings.permitsBackgroundTool(owner: Uuid, server: Uuid, name: String, polling: Boolean): Boolean {
+    val assistant = assistants.find { it.id == owner } ?: return false
+    return availableMcpTools(this, assistant).any { (id, tool) ->
+        id == server && tool.name == name && !tool.needsApproval && (!polling || tool.pollTool)
+    }
+}
+
+// An explicit generic false must win even if a bridge still sends the old true flag.
+internal class McpPollingMeta(private val meta: JsonObject?) {
+    private fun value(key: String, legacy: String = key) =
+        (meta?.get(key) ?: meta?.get("open-watch-cinema/$legacy")) as? JsonPrimitive
+    private fun JsonPrimitive?.label() = this?.contentOrNull?.trim()?.ifEmpty { null }
+
+    val pollTool get() = value("pollTool")?.takeUnless { it.isString }?.booleanOrNull
+    val hasMaterial get() = value("hasMaterial", "bridgeHasMaterial")?.booleanOrNull
+    val pollIntervalSec get() = value("pollIntervalSec")?.longOrNull
+    val minInferenceIntervalSec get() = value("minInferenceIntervalSec")?.longOrNull
+    val sessionEnded get() = listOf("", "open-watch-cinema/").any { prefix ->
+        fun flag(key: String) = (meta?.get(prefix + key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+        flag("sessionEnded") == true || flag("roomActive") == false || flag("sessionActive") == false
+    }
+    val hasUrgentMessage get() = listOf("", "open-watch-cinema/").any { prefix ->
+        fun flag(key: String) = (meta?.get(prefix + key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+        val priority = (meta?.get(prefix + "priority") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+        flag("hasUserMessage") == true || flag("urgent") == true ||
+            (prefix.isNotEmpty() && flag("hasUserDanmaku") == true) ||
+            priority.equals("high", ignoreCase = true)
+    }
+    val urgentTexts: List<String> get() {
+        val array = listOf(
+            "userMessages",
+            "urgentTexts",
+            "open-watch-cinema/userDanmaku",
+            "open-watch-cinema/userMessages",
+        ).firstNotNullOfOrNull { key -> meta?.get(key) as? JsonArray } ?: return emptyList()
+        return array.mapNotNull { element ->
+            (element as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+    val sessionId get() = value("sessionId").label()
+    val sessionTitle get() = value("sessionTitle").label()
+        ?: (meta?.get("open-watch-cinema/movieTitle") as? JsonPrimitive).label()
+    val format get() = when {
+        meta == null -> null
+        meta.keys.any { it in genericKeys } -> "generic"
+        meta.keys.any { it.startsWith("open-watch-cinema/") } -> "legacy_cinema"
+        else -> null
+    }
+
+    private companion object {
+        val genericKeys = setOf("pollTool", "hasMaterial", "pollIntervalSec",
+            "minInferenceIntervalSec", "sessionId", "sessionTitle", "sessionEnded", "roomActive", "sessionActive",
+            "hasUserMessage", "urgent", "priority", "userMessages", "urgentTexts")
+    }
+}
+
+internal fun isMcpPollTool(name: String, meta: JsonObject?): Boolean =
+    McpPollingMeta(meta).pollTool ?: (name == "open_watch_cinema_tick")
+
+internal suspend fun CallToolResult.toMcpToolCallResult(
+    temporaryImages: Boolean,
+    polling: Boolean = false,
+    saveImage: suspend (ImageContent) -> UIMessagePart.Image,
+): McpToolCallResult {
+    if (polling && McpPollingMeta(meta).run { sessionEnded || (hasMaterial == false && !hasUrgentMessage && urgentTexts.isEmpty()) }) {
+        return McpToolCallResult(emptyList(), meta)
+    }
+    if (isError == true) throw ToolExecutionException("remote_tool", "mcp_tool_reported_failure")
+    val parts = content.map {
+        when (it) {
+            is TextContent -> UIMessagePart.Text(it.text)
+            is ImageContent -> if (temporaryImages) {
+                UIMessagePart.Image(url = "data:${it.mimeType};base64,${it.data}")
+            } else saveImage(it)
+            else -> UIMessagePart.Text(JsonInstant.encodeToString(it))
+        }
+    }
+    return McpToolCallResult(parts, meta)
+}
+
+// Changes to the synchronized tool list should never restart its own transport.
+private fun McpServerConfig.sameEndpoint(other: McpServerConfig): Boolean =
+    id == other.id && commonOptions.enable == other.commonOptions.enable &&
+        commonOptions.headers == other.commonOptions.headers && clone(commonOptions = other.commonOptions) == other
+
+/**
+ * One lock per server coordinates transport callbacks, settings changes and calls.
+ * Only connection setup is serialized. A tool request is never replayed after a failure.
+ */
+internal class McpConnection<C : Any>(
+    private val scope: CoroutineScope,
+    private val config: () -> McpServerConfig?,
+    private val keepAlive: () -> Boolean,
+    private val connected: (C) -> Boolean,
+    private val open: suspend (McpServerConfig, (C) -> Unit) -> C,
+    private val close: suspend (C) -> Unit,
+    private val emitStatus: (McpStatus) -> Unit,
+    private val event: (String, Int, Throwable?) -> Unit,
+    private val waitBeforeRetry: suspend (Long) -> Unit = { delay(it) },
+) {
+    private val mutex = Mutex()
+    private var endpoint: McpServerConfig? = null
+    private var retry: Job? = null
+    private var failures = 0
+    @Volatile
+    var client: C? = null
+        private set
+
+    // Pollers can distinguish a new connection without retaining the old client.
+    @Volatile
+    var connectionToken = Any()
+        private set
+
+    suspend fun reconcile(force: Boolean = false) = mutex.withLock {
+        val current = config()
+        if (current == null) {
+            clear()
+        } else if (force || endpoint?.sameEndpoint(current) != true) {
+            clear()
+            attempt(current, 0)
+        } else if (keepAlive() && client == null && retry == null) {
+            schedule()
+        } else if (!keepAlive() && failures >= MAX_RECONNECT_ATTEMPTS && retry != null) {
+            retry?.cancel()
+            retry = null
+            emitStatus(McpStatus.Error("连接断开，已达最大重连次数"))
+        }
+        Unit
+    }
+
+    suspend fun refresh(sync: suspend (McpServerConfig, C) -> Unit) = mutex.withLock {
+        val current = config() ?: return@withLock clear()
+        val live = client
+        if (live == null || endpoint?.sameEndpoint(current) != true || !connected(live)) {
+            clear()
+            attempt(current, 0)
+        } else {
+            try {
+                sync(current, live)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                clear()
+                endpoint = current
+                if (keepAlive()) schedule() else emitStatus(McpStatus.Error(error.mcpConnectionMessage()))
+            }
+        }
+        Unit
+    }
+
+    suspend fun disconnect() = mutex.withLock { clear() }
+
+    private suspend fun clear() {
+        retry?.cancel()
+        retry = null
+        failures = 0
+        endpoint = null
+        val previous = client
+        client = null
+        emitStatus(McpStatus.Idle)
+        previous?.let { close(it) }
+    }
+
+    suspend fun requireClient(): C = mutex.withLock {
+        val current = config() ?: throw ToolExecutionException("connection", "mcp_client_unavailable")
+        if (endpoint?.sameEndpoint(current) == true) {
+            client?.takeIf(connected)?.let { return@withLock it }
+        }
+        val number = failures + 1
+        retry?.cancel()
+        retry = null
+        val previous = client
+        client = null
+        previous?.let { close(it) }
+        attempt(current, number) ?: throw ToolExecutionException("connection", "mcp_client_unavailable")
+    }
+
+    suspend fun <T> call(
+        authorized: suspend () -> Boolean,
+        send: suspend (C) -> T,
+    ): T {
+        val active = requireClient()
+        // A reconnect can suspend while the user revokes a tool or changes its server.
+        if (!authorized() || active !== client || !connected(active) ||
+            config()?.let { endpoint?.sameEndpoint(it) } != true
+        ) throw ToolExecutionException("resolution", "mcp_tool_unavailable")
+        currentCoroutineContext().ensureActive()
+        return try {
+            send(active)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // JSON-only transports can fail a POST without notifying their listener.
+            // Invalidate this instance synchronously. Never replay a possibly committed tool call.
+            if (generateSequence<Throwable>(error) { it.cause }.take(8).any { it is IOException || it is StreamableHttpError }) {
+                invalidate(active)
+            }
+            throw error
+        }
+    }
+
+    private fun lost(source: C) {
+        scope.launch { invalidate(source) }
+    }
+
+    private suspend fun invalidate(source: C) = mutex.withLock {
+        // Closing an old transport can notify us after its replacement has connected.
+        if (source !== client) return@withLock
+        client = null
+        if (config() != null) schedule() else emitStatus(McpStatus.Idle)
+        close(source)
+    }
+
+    private suspend fun attempt(current: McpServerConfig, number: Int): C? {
+        endpoint = current
+        emitStatus(McpStatus.Connecting)
+        if (number > 0) event("reconnect_attempt", number, null)
+        return try {
+            val fresh = open(current, ::lost)
+            if (config()?.sameEndpoint(current) != true) {
+                close(fresh)
+                endpoint = null
+                emitStatus(McpStatus.Idle)
+                return null
+            }
+            connectionToken = Any()
+            client = fresh
+            failures = 0
+            emitStatus(McpStatus.Connected)
+            if (number > 0) event("reconnect_ok", number, null)
+            fresh
+        } catch (error: Exception) {
+            failures = number
+            if (number > 0) event("reconnect_failed", number, error)
+            if (config()?.sameEndpoint(current) == true && (keepAlive() || number > 0)) {
+                schedule()
+            } else {
+                emitStatus(McpStatus.Error(error.mcpConnectionMessage()))
+            }
+            if (error is CancellationException) throw error
+            null
+        }
+    }
+
+    private fun schedule() {
+        val number = failures + 1
+        if (number > MAX_RECONNECT_ATTEMPTS && !keepAlive()) {
+            emitStatus(McpStatus.Error("连接断开，已达最大重连次数"))
+            return
+        }
+        val limit = if (keepAlive()) Int.MAX_VALUE else MAX_RECONNECT_ATTEMPTS
+        emitStatus(McpStatus.Reconnecting(number, limit))
+        retry = scope.launch {
+            val backoff = BASE_RECONNECT_DELAY_MS * (1L shl (number - 1).coerceAtMost(10))
+            waitBeforeRetry(backoff.coerceAtMost(MAX_RECONNECT_DELAY_MS))
+            mutex.withLock {
+                if (retry !== coroutineContext[Job]) return@withLock
+                retry = null
+                val current = config()
+                if (current == null || endpoint?.sameEndpoint(current) != true) {
+                    clear()
+                } else if (number > MAX_RECONNECT_ATTEMPTS && !keepAlive()) {
+                    emitStatus(McpStatus.Error("连接断开，已达最大重连次数"))
+                } else {
+                    attempt(current, number)
+                }
+            }
+        }
+    }
+}
+
+internal fun buildMcpHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(20, TimeUnit.SECONDS)
+    // SSE streams may have no events for hours. Bound individual requests separately.
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .writeTimeout(120, TimeUnit.SECONDS)
+    .followSslRedirects(true)
+    .followRedirects(true)
+    .build()
+
+// The transport can suspend before the SDK starts waiting for a response.
+// Only our own deadline becomes an I/O failure. Caller cancellation must propagate.
+internal suspend fun <T : Any> mcpRequest(timeoutMillis: Long = 300_000L, block: suspend () -> T): T =
+    withTimeoutOrNull(timeoutMillis) { block() } ?: throw SocketTimeoutException("MCP request timed out")
+
+internal class McpActivity {
+    private val tokens = MutableStateFlow<Map<Uuid, Any>>(emptyMap())
+    private val manual = MutableStateFlow<Map<Uuid, Long>>(emptyMap())
+    val connectionTokens = tokens.asStateFlow()
+    val manualToolActivity = manual.asStateFlow()
+
+    // A fast reconnect can leave status collectors seeing Connected twice as one value.
+    fun statusChanged(id: Uuid, status: McpStatus, token: () -> Any) {
+        tokens.update { if (status == McpStatus.Connected) it + (id to token()) else it - id }
+    }
+
+    suspend fun finishCall(
+        id: Uuid,
+        result: CallToolResult,
+        temporaryImages: Boolean,
+        polling: Boolean,
+        saveImage: suspend (ImageContent) -> UIMessagePart.Image,
+    ): McpToolCallResult {
+        val converted = result.toMcpToolCallResult(temporaryImages, polling, saveImage)
+        if (!polling) {
+            currentCoroutineContext().ensureActive()
+            manual.update { previous ->
+                val now = System.nanoTime()
+                val last = previous[id]
+                previous + (id to if (last != null && now <= last) last + 1 else now)
+            }
+        }
+        return converted
+    }
+}
+
 class McpManager(
     private val settingsStore: SettingsStore,
     private val appScope: AppScope,
@@ -115,17 +446,9 @@ class McpManager(
     private val toolSearchIndex: ToolSearchIndex,
 ) {
     private val httpClientProvider = McpHttpClientProvider {
-        val okHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.MINUTES)
-            .writeTimeout(120, TimeUnit.SECONDS)
-            .followSslRedirects(true)
-            .followRedirects(true)
-            .build()
-
         HttpClient(OkHttp) {
             engine {
-                preconfigured = okHttpClient
+                preconfigured = buildMcpHttpClient()
             }
             install(ContentNegotiation) {
                 json(Json {
@@ -137,46 +460,57 @@ class McpManager(
         }
     }
 
-    private val clients: MutableMap<McpServerConfig, Client> = mutableMapOf()
-    private val reconnectJobs: MutableMap<Uuid, Job> = mutableMapOf()
-    private val reconnectAttempts: MutableMap<Uuid, Int> = mutableMapOf()
-    val syncingStatus = MutableStateFlow<Map<Uuid, McpStatus>>(mapOf())
+    private val connections = ConcurrentHashMap<Uuid, McpConnection<Client>>()
+    @Volatile private var keepAliveServers = emptySet<Uuid>()
+    val syncingStatus = MutableStateFlow<Map<Uuid, McpStatus>>(emptyMap())
+    private val activity = McpActivity()
+    val connectionTokens: StateFlow<Map<Uuid, Any>> = activity.connectionTokens
+    val manualToolActivity: StateFlow<Map<Uuid, Long>> = activity.manualToolActivity
+
+    private fun enabled(id: Uuid): McpServerConfig? =
+        settingsStore.settingsFlow.value.mcpServers.find { it.id == id && it.commonOptions.enable }
+
+    private fun connection(id: Uuid): McpConnection<Client> = connections.getOrPut(id) {
+        McpConnection(
+            scope = appScope,
+            config = { enabled(id) },
+            keepAlive = { id in keepAliveServers },
+            connected = { it.transport != null && syncingStatus.value[id] == McpStatus.Connected },
+            open = ::open,
+            close = ::close,
+            emitStatus = { status ->
+                syncingStatus.update { if (status == McpStatus.Idle) it - id else it + (id to status) }
+                activity.statusChanged(id, status) { connectionToken(id) }
+            },
+            event = ::recordMcpReconnect,
+        )
+    }
+
+    internal fun connectionToken(id: Uuid): Any = connection(id).connectionToken
+
+    fun setKeepAliveServers(serverIds: Set<Uuid>) {
+        val changed = (serverIds - keepAliveServers) + (keepAliveServers - serverIds)
+        keepAliveServers = serverIds.toSet()
+        changed.forEach { id -> appScope.launch { connection(id).reconcile() } }
+    }
 
     init {
         appScope.launch {
             settingsStore.settingsFlow
-                .map { settings -> settings.mcpServers }
+                .map { it.mcpServers }
                 .distinctUntilChanged()
-                .collect { mcpServerConfigs ->
-                    runCatching { toolSearchIndex.rebuild { settingsStore.settingsFlow.value.mcpServers } }
-                        .onFailure { Log.w(TAG, "tool index rebuild failed", it) }
-                    runCatching {
-                        val newConfigs = mcpServerConfigs.filter { it.commonOptions.enable }
-                        val currentConfigs = clients.keys.toList()
-                        val (toAdd, toRemove) = currentConfigs.checkDifferent(
-                            other = newConfigs,
-                            eq = { a, b -> a.id == b.id }
-                        )
-                        Log.i(TAG, "update configs: add=${toAdd.size} remove=${toRemove.size}")
-                        toAdd.forEach { cfg ->
-                            appScope.launch {
-                                runCatching { addClient(cfg) }
-                                    .onFailure { Log.w(TAG, "addClient failed serverId=${cfg.id} ${it.mcpConnectionDiagnostic()}") }
-                            }
-                        }
-                        toRemove.forEach { cfg ->
-                            appScope.launch { removeClient(cfg) }
-                        }
-                    }.onFailure {
-                        Log.w(TAG, "update configs failed ${it.mcpConnectionDiagnostic()}")
+                .collect { configs ->
+                    val enabledIds = configs.filter { it.commonOptions.enable }.map { it.id }
+                    (connections.keys.toSet() + enabledIds).forEach { id ->
+                        appScope.launch { connection(id).reconcile() }
                     }
+                    runCatching { toolSearchIndex.rebuild { settingsStore.settingsFlow.value.mcpServers } }
+                        .onFailure { Log.w(TAG, "tool index rebuild failed ${it.mcpConnectionDiagnostic()}") }
                 }
         }
     }
 
-    fun getClient(config: McpServerConfig): Client? {
-        return clients.entries.find { it.key.id == config.id }?.value
-    }
+    fun getClient(config: McpServerConfig): Client? = connections[config.id]?.client
 
     fun getAllAvailableTools(settings: Settings, assistant: Assistant): List<Pair<Uuid, McpTool>> =
         availableMcpTools(settings, assistant)
@@ -186,44 +520,33 @@ class McpManager(
         toolName: String,
         args: JsonObject,
         suppressContentLogs: Boolean = false,
-    ): List<UIMessagePart> {
-        val entry = clients.entries.find { it.key.id == serverId }
-        val client = entry?.value
-            ?: throw ToolExecutionException("connection", "mcp_client_unavailable")
-        val config = entry.key
-        if (!suppressContentLogs) Log.i(TAG, "callTool: $toolName (server: ${config.commonOptions.name})")
+    ): List<UIMessagePart> = callToolWithMeta(serverId, toolName, args, suppressContentLogs).parts
 
-        if (client.transport == null) client.connect(getTransport(config))
-        val result = client.callTool(
-            request = CallToolRequest(
-                params = CallToolRequestParams(
-                    name = toolName,
-                    arguments = args,
-                ),
-            ),
-            options = RequestOptions(timeout = 300.seconds),
-        )
-        if (result.isError == true) {
-            val contentTypes = result.content
-                .groupingBy { it::class.simpleName ?: "Unknown" }
-                .eachCount()
-                .toSortedMap()
-                .entries
-                .joinToString(",") { (type, count) -> "$type:$count" }
-            Log.w(
-                TAG,
-                "MCP tool reported failure serverId=$serverId tool=$toolName " +
-                    "contentBlockCount=${result.content.size} contentBlockTypes=$contentTypes",
-            )
-            throw ToolExecutionException("remote_tool", "mcp_tool_reported_failure")
-        }
-        return result.content.map {
-            when(it) {
-                is TextContent -> UIMessagePart.Text(it.text)
-                is ImageContent -> convertImageContentToFilePart(it)
-                else -> UIMessagePart.Text(JsonInstant.encodeToString(it))
+    suspend fun callToolWithMeta(
+        serverId: Uuid,
+        toolName: String,
+        args: JsonObject,
+        suppressContentLogs: Boolean = false,
+        temporaryImages: Boolean = false,
+        polling: Boolean = false,
+        backgroundAssistantId: Uuid? = null,
+        sessionActive: (Settings) -> Boolean = { true },
+    ): McpToolCallResult {
+        val result = connection(serverId).call(authorized = {
+            if (backgroundAssistantId == null) !polling else {
+                val latest = settingsStore.cleanupSnapshot()
+                sessionActive(latest) && latest.permitsBackgroundTool(backgroundAssistantId, serverId, toolName, polling)
+            }
+        }) { client ->
+            if (!suppressContentLogs) Log.i(TAG, "callTool: $toolName")
+            mcpRequest {
+                client.callTool(
+                    request = CallToolRequest(params = CallToolRequestParams(name = toolName, arguments = args)),
+                    options = RequestOptions(timeout = 300.seconds),
+                )
             }
         }
+        return activity.finishCall(serverId, result, temporaryImages, polling, ::convertImageContentToFilePart)
     }
 
     private suspend fun convertImageContentToFilePart(image: ImageContent): UIMessagePart.Image {
@@ -273,257 +596,59 @@ class McpManager(
             }
         }
 
-    suspend fun addClient(config: McpServerConfig) = withContext(Dispatchers.IO) {
-        removeClient(config) // Remove first
-        cancelReconnect(config.id)
-        reconnectAttempts[config.id] = 0
+    private suspend fun close(client: Client) = withContext(NonCancellable + Dispatchers.IO) {
+        runCatching { withTimeoutOrNull(3_000L) { client.close() } }
+            .onFailure { Log.w(TAG, "close client failed ${it.mcpConnectionDiagnostic()}") }
+        Unit
+    }
 
-        val transport = getTransport(config)
-        val client = Client(
-            clientInfo = Implementation(
-                name = config.commonOptions.name,
-                version = "1.0",
-            )
-        )
-
-        // 注册 transport 回调以支持自动重连
-        transport.onClose {
-            Log.i(TAG, "Transport closed for ${config.commonOptions.name}")
-            val currentStatus = syncingStatus.value[config.id]
-            // 只有在已连接状态下才触发重连，避免正常关闭时重连
-            if (currentStatus == McpStatus.Connected) {
-                scheduleReconnect(config)
+    private suspend fun open(config: McpServerConfig, lost: (Client) -> Unit): Client {
+        val client = Client(clientInfo = Implementation(name = config.commonOptions.name, version = "1.0"))
+        try {
+            withContext(Dispatchers.IO) {
+                val transport = getTransport(config)
+                transport.onClose { lost(client) }
+                transport.onError { lost(client) }
+                mcpRequest { client.connect(transport) }
+                sync(config, client)
             }
-        }
-
-        transport.onError { error ->
-            Log.e(TAG, "Transport error for ${config.id}: ${error.javaClass.simpleName}")
-            val currentStatus = syncingStatus.value[config.id]
-            // 只有在已连接状态下才触发重连
-            if (currentStatus == McpStatus.Connected) {
-                scheduleReconnect(config)
-            }
-        }
-
-        clients[config] = client
-        runCatching {
-            setStatus(config = config, status = McpStatus.Connecting)
-            client.connect(transport)
-            sync(config)
-            setStatus(config = config, status = McpStatus.Connected)
-            reconnectAttempts[config.id] = 0 // 重置重连计数
-            Log.i(TAG, "addClient: connected ${config.commonOptions.name}")
-        }.onFailure {
-            Log.w(TAG, "addClient failed serverId=${config.id} ${it.mcpConnectionDiagnostic()}")
-            setStatus(config = config, status = McpStatus.Error(it.mcpConnectionMessage()))
+            return client
+        } catch (e: Exception) {
+            close(client)
+            throw e
         }
     }
 
-    private suspend fun sync(config: McpServerConfig) {
-        val client = clients[config] ?: return
-
-        setStatus(config = config, status = McpStatus.Connecting)
-
-        // Update tools
-        if (client.transport == null) {
-            client.connect(getTransport(config))
-        }
-        val serverTools = client.listTools()?.tools ?: emptyList()
-        Log.i(TAG, "sync: ${serverTools.size} tools")
+    private suspend fun sync(config: McpServerConfig, client: Client) {
+        val serverTools = mcpRequest { client.listTools()?.tools.orEmpty() }
         settingsStore.update { old ->
             old.copy(
-                mcpServers = old.mcpServers.map { serverConfig ->
-                    if (serverConfig.id != config.id) return@map serverConfig
-                    val common = serverConfig.commonOptions
-                    val tools = common.tools.toMutableList()
-
-                    // 基于server对比
-                    serverTools.forEach { serverTool ->
-                        val tool = tools.find { it.name == serverTool.name }
-                        if (tool == null) {
-                            val (inputSchema, validationSchema) = serverTool.inputSchema.toSchemas()
-                            tools.add(
-                                McpTool(
-                                    name = serverTool.name,
-                                    description = serverTool.description,
-                                    enable = true,
-                                    inputSchema = inputSchema,
-                                    validationSchema = validationSchema,
-                                )
-                            )
-                        } else {
-                            val index = tools.indexOf(tool)
-                            val (inputSchema, validationSchema) = serverTool.inputSchema.toSchemas()
-                            tools[index] = tool.copy(
-                                description = serverTool.description,
-                                inputSchema = inputSchema,
-                                validationSchema = validationSchema,
-                            )
-                        }
-                    }
-
-                    // 删除不在server内的
-                    tools.removeIf { tool -> serverTools.none { it.name == tool.name } }
-
-                    // 更新clients
-                    clients.remove(config)
-                    clients.put(
-                        config.clone(
-                            commonOptions = common.copy(
-                                tools = tools
-                            )
-                        ), client
-                    )
-
-                    // 返回新的serverConfig，更新到settings store
-                    serverConfig.clone(
-                        commonOptions = common.copy(
-                            tools = tools
+                mcpServers = old.mcpServers.map { server ->
+                    if (!server.sameEndpoint(config)) return@map server
+                    val previous = server.commonOptions.tools.associateBy { it.name }
+                    val tools = serverTools.distinctBy { it.name }.map { tool ->
+                        val (schema, validation) = tool.inputSchema.toSchemas()
+                        (previous[tool.name] ?: McpTool(name = tool.name)).copy(
+                            description = tool.description,
+                            inputSchema = schema,
+                            validationSchema = validation,
+                            pollTool = isMcpPollTool(tool.name, tool.meta),
                         )
-                    )
+                    }
+                    server.clone(commonOptions = server.commonOptions.copy(tools = tools))
                 }
             )
         }
-
-        toolSearchIndex.rebuild { settingsStore.settingsFlow.value.mcpServers }
-        setStatus(config = config, status = McpStatus.Connected)
     }
 
     suspend fun syncAll() = withContext(Dispatchers.IO) {
-        clients.keys.toList().forEach { config ->
-            runCatching {
-                sync(config)
-            }.onFailure {
-                Log.w(TAG, "sync failed serverId=${config.id} ${it.mcpConnectionDiagnostic()}")
-                setStatus(config, McpStatus.Error(it.mcpConnectionMessage()))
-            }
-        }
+        settingsStore.settingsFlow.value.mcpServers.filter { it.commonOptions.enable }
+            .forEach { connection(it.id).refresh(::sync) }
     }
 
-    suspend fun removeClient(config: McpServerConfig) = withContext(Dispatchers.IO) {
-        cancelReconnect(config.id)
-        val toRemove = clients.entries.filter { it.key.id == config.id }
-        toRemove.forEach { entry ->
-            runCatching {
-                entry.value.close()
-            }.onFailure {
-                Log.w(TAG, "close client failed serverId=${entry.key.id} ${it.mcpConnectionDiagnostic()}")
-            }
-            clients.remove(entry.key)
-            syncingStatus.emit(syncingStatus.value.toMutableMap().apply { remove(entry.key.id) })
-            Log.i(TAG, "removeClient: ${entry.key.id}")
-        }
-        reconnectAttempts.remove(config.id)
-    }
+    suspend fun addClient(config: McpServerConfig) = connection(config.id).reconcile(force = true)
 
-    private fun scheduleReconnect(config: McpServerConfig) {
-        val configId = config.id
-        val currentAttempt = (reconnectAttempts[configId] ?: 0) + 1
-
-        if (currentAttempt > MAX_RECONNECT_ATTEMPTS) {
-            Log.w(TAG, "Max reconnect attempts reached for ${config.commonOptions.name}")
-            appScope.launch {
-                setStatus(config, McpStatus.Error("连接断开，已达最大重连次数"))
-            }
-            return
-        }
-
-        reconnectAttempts[configId] = currentAttempt
-
-        // 取消之前的重连任务
-        reconnectJobs[configId]?.cancel()
-
-        // 计算指数退避延迟
-        val delayMs = calculateBackoffDelay(currentAttempt)
-        Log.i(TAG, "Scheduling reconnect for ${config.commonOptions.name}, attempt $currentAttempt/$MAX_RECONNECT_ATTEMPTS, delay ${delayMs}ms")
-
-        reconnectJobs[configId] = appScope.launch {
-            try {
-                setStatus(config, McpStatus.Reconnecting(currentAttempt, MAX_RECONNECT_ATTEMPTS))
-                delay(delayMs)
-
-                // 检查配置是否仍然启用
-                val currentConfig = settingsStore.settingsFlow.value.mcpServers
-                    .find { it.id == configId && it.commonOptions.enable }
-
-                if (currentConfig == null) {
-                    Log.i(TAG, "Config disabled or removed, cancelling reconnect for ${config.commonOptions.name}")
-                    return@launch
-                }
-
-                Log.i(TAG, "Attempting reconnect for ${config.commonOptions.name}")
-                reconnectClient(currentConfig)
-            } catch (e: CancellationException) {
-                Log.i(TAG, "Reconnect cancelled for ${config.commonOptions.name}")
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Reconnect failed for ${config.commonOptions.name}", e)
-                // 继续尝试重连
-                scheduleReconnect(config)
-            }
-        }
-    }
-
-    private fun cancelReconnect(configId: Uuid) {
-        reconnectJobs[configId]?.cancel()
-        reconnectJobs.remove(configId)
-    }
-
-    private fun calculateBackoffDelay(attempt: Int): Long {
-        // 指数退避: baseDelay * 2^(attempt-1)，最大不超过 maxDelay
-        val exponentialDelay = BASE_RECONNECT_DELAY_MS * (1L shl (attempt - 1).coerceAtMost(10))
-        return exponentialDelay.coerceAtMost(MAX_RECONNECT_DELAY_MS)
-    }
-
-    private suspend fun reconnectClient(config: McpServerConfig) = withContext(Dispatchers.IO) {
-        // 先关闭旧客户端
-        val oldEntry = clients.entries.find { it.key.id == config.id }
-        if (oldEntry != null) {
-            runCatching { oldEntry.value.close() }.onFailure {
-                Log.w(TAG, "close client before reconnect failed serverId=${oldEntry.key.id} ${it.mcpConnectionDiagnostic()}")
-            }
-            clients.remove(oldEntry.key)
-        }
-
-        val transport = getTransport(config)
-        val client = Client(
-            clientInfo = Implementation(
-                name = config.commonOptions.name,
-                version = "1.0",
-            )
-        )
-
-        // 注册回调
-        transport.onClose {
-            Log.i(TAG, "Transport closed for ${config.commonOptions.name}")
-            val currentStatus = syncingStatus.value[config.id]
-            if (currentStatus == McpStatus.Connected) {
-                scheduleReconnect(config)
-            }
-        }
-
-        transport.onError { error ->
-            Log.e(TAG, "Transport error for ${config.id}: ${error.javaClass.simpleName}")
-            val currentStatus = syncingStatus.value[config.id]
-            if (currentStatus == McpStatus.Connected) {
-                scheduleReconnect(config)
-            }
-        }
-
-        clients[config] = client
-        setStatus(config, McpStatus.Connecting)
-        client.connect(transport)
-        sync(config)
-        setStatus(config, McpStatus.Connected)
-        reconnectAttempts[config.id] = 0 // 重置重连计数
-        Log.i(TAG, "Reconnected successfully: ${config.commonOptions.name}")
-    }
-
-    private suspend fun setStatus(config: McpServerConfig, status: McpStatus) {
-        syncingStatus.emit(syncingStatus.value.toMutableMap().apply {
-            put(config.id, status)
-        })
-    }
+    suspend fun removeClient(config: McpServerConfig) = connection(config.id).disconnect()
 
     fun getStatus(config: McpServerConfig): Flow<McpStatus> {
         return syncingStatus.map { it[config.id] ?: McpStatus.Idle }

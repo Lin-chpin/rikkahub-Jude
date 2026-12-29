@@ -19,7 +19,14 @@ fun UIMessage.withEditedChatVoiceReplySegments(segments: List<ChatVoiceReplySegm
         // Changed spoken words cannot retain an audio file saying the old words.
         val text = segment.text.withoutLeakedVoicePace()
         if (text.isBlank()) return@mapNotNull null
-        segment.copy(type = ChatVoiceReplySegmentType.TEXT, text = text, audioSegments = emptyList(), translation = null, pace = null)
+        segment.copy(
+            type = ChatVoiceReplySegmentType.TEXT,
+            text = text,
+            audioSegments = emptyList(),
+            translation = null,
+            pace = null,
+            hasInlineTranslation = false,
+        )
     }
     require(updated.isNotEmpty()) { "Use delete reply to remove every segment" }
     val arguments = buildJsonObject {

@@ -32,7 +32,7 @@ object HeartbeatNotifications {
         )
     }
 
-    fun serviceNotification(context: Context, generating: Boolean): Notification {
+    fun serviceNotification(context: Context, generating: Boolean, silent: Boolean = false): Notification {
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.small_icon)
             .setContentTitle(
@@ -47,6 +47,7 @@ object HeartbeatNotifications {
                     else R.string.heartbeat_service_waiting,
                 ),
             )
+            .setSilent(silent)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

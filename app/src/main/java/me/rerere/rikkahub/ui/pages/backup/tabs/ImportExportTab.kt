@@ -240,7 +240,7 @@ fun ImportExportTab(
                             if (isExporting) {
                                 stringResource(R.string.backup_page_exporting)
                             } else {
-                                stringResource(R.string.backup_page_export_desc)
+                                stringResource(R.string.status_export_access)
                             }
                         )
                     },
@@ -266,7 +266,7 @@ fun ImportExportTab(
                             if (isRestoring) {
                                 stringResource(R.string.backup_page_importing)
                             } else {
-                                stringResource(R.string.backup_page_import_desc)
+                                stringResource(R.string.status_import_access)
                             }
                         )
                     },

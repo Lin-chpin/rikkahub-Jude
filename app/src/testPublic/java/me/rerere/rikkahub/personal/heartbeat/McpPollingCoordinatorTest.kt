@@ -1,0 +1,435 @@
+package me.rerere.rikkahub.personal.heartbeat
+
+import kotlinx.serialization.json.*
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.mcp.*
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Assistant
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.uuid.Uuid
+
+class McpPollingCoordinatorTest {
+    private val queue = McpPollingCoordinator(0)
+    private val text = UIMessagePart.Text("字幕")
+    private val yes = buildJsonObject { put("open-watch-cinema/bridgeHasMaterial", true) }
+
+    @Test
+    fun noMaterialDoesNotScheduleInference() {
+        assertFalse(queue.accept(null, listOf(text)))
+        assertFalse(queue.accept(buildJsonObject { put("open-watch-cinema/bridgeHasMaterial", false) }, listOf(text)))
+        assertNull(queue.take(0, true))
+        assertEquals(10L, queue.pollSeconds)
+        assertEquals(30L, queue.inferenceSeconds)
+    }
+
+    @Test
+    fun emptyTicksClearFailuresButDoNotEstablishPlayback() {
+        queue.failed()
+        assertFalse(queue.accept(yes, emptyList()))
+        assertFalse(queue.accept(yes, listOf(UIMessagePart.Text(" "))))
+        assertEquals(0, queue.failures)
+        assertEquals(0, queue.successfulTicks)
+        repeat(20) { queue.failed() }
+        val reason = requireNotNull(queue.stopReason(1))
+        assertTrue(queue.silentPause(reason))
+        assertFalse(queue.silentPause("expired_3h"))
+    }
+
+    @Test
+    fun mergesInOrderAcrossBusyTicksAndRestoresFailedBatch() {
+        queue.accept(yes, listOf(text))
+        assertNull(queue.take(0, false))
+        val first = requireNotNull(queue.take(0, true))
+        val images = (1..6).map { UIMessagePart.Image("data:image/png;base64," + it) }
+        queue.accept(yes, images + UIMessagePart.Text("后来"))
+        queue.restore(first)
+        assertTrue(queue.ready(1))
+        queue.accept(null, emptyList())
+        assertEquals(listOf(text) + images.takeLast(2) + UIMessagePart.Text("后来"), queue.take(30000, true))
+        assertNull(queue.take(60000, true))
+    }
+
+    @Test
+    fun cooldownBeginsWhenSuccessfulInferenceFinishesOnly() {
+        for (outcome in PollResult.entries) {
+            val q = McpPollingCoordinator(0)
+            val meta = buildJsonObject { put("hasMaterial", true); put("minInferenceIntervalSec", 10) }
+            q.accept(meta, listOf(text), 0)
+            val first = requireNotNull(q.take(0, true))
+            q.accept(meta, listOf(text), 24_000)
+            q.finishInference(outcome, first, 25_000)
+            assertEquals(0L, q.lastInference)
+            if (outcome == PollResult.PASS || outcome == PollResult.REPLIED) {
+                assertNull(q.take(34_999, true))
+                assertNotNull(q.take(35_000, true))
+            } else {
+                assertNotNull(q.take(25_000, true))
+            }
+        }
+    }
+
+    @Test
+    fun failedBatchRetainsOriginalAgeAndAllStaleKeepsOne() {
+        val frames = (1..4).map { UIMessagePart.Image("frame$it") }
+        queue.accept(yes, frames.take(2), 0)
+        val failed = requireNotNull(queue.take(1, true))
+        queue.accept(yes, listOf(frames[2]), 1)
+        queue.finishInference(PollResult.FAILED, failed, 20_001)
+        assertEquals(2, queue.images)
+        assertEquals(listOf(frames[2]), queue.take(20_001, true))
+        assertEquals(1, queue.staleImagesDropped)
+        queue.accept(yes, frames, 30_000)
+        assertEquals(listOf(frames.last()), queue.take(50_001, true))
+        assertEquals(1, queue.staleImagesDropped)
+        queue.accept(yes, frames, 60_000)
+        assertEquals(frames.takeLast(2), queue.take(80_000, true))
+        assertEquals(0, queue.staleImagesDropped)
+    }
+
+    @Test
+    fun textsRespectCountAgeAndCharacterLimitsWithoutEmptyInference() {
+        val notes = (1..18).map { UIMessagePart.Text("note$it") }
+        queue.accept(yes, notes, 0)
+        assertEquals(notes.takeLast(16), queue.take(60_000, true))
+        queue.accept(yes, listOf(text), 61_000)
+        assertNull(queue.take(121_001, true))
+        assertEquals(60_000L, queue.lastInference)
+        queue.accept(yes, listOf(text, UIMessagePart.Text("x" + "y".repeat(8000))), 122_000)
+        assertEquals(listOf(UIMessagePart.Text("y".repeat(8000))), queue.take(122_000, true))
+    }
+
+    @Test
+    fun explicitEndWinsOverMaterialAndClearsOldSessionImmediately() {
+        for (prefix in listOf("", "open-watch-cinema/")) {
+            for (key in listOf("sessionEnded", "roomActive", "sessionActive")) {
+                queue.accept(yes, listOf(text), 1)
+                assertNotNull(queue.session)
+                val end = buildJsonObject {
+                    put(prefix + key, key == "sessionEnded")
+                    put("hasMaterial", true)
+                }
+                assertFalse(queue.accept(end, listOf(text), 2))
+                assertNull(queue.session)
+                assertNull(queue.activeWatchStartedAt)
+                assertEquals(0, queue.texts)
+                assertFalse(queue.accept(end, listOf(text), 3))
+                assertNull(queue.session)
+            }
+        }
+    }
+
+    @Test
+    fun metadataOverridesAndClampsBothIntervals() {
+        fun intervals(seconds: Int) = buildJsonObject {
+            put("open-watch-cinema/pollIntervalSec", seconds)
+            put("open-watch-cinema/minInferenceIntervalSec", seconds)
+        }
+        queue.accept(intervals(67), emptyList())
+        assertEquals(67L, queue.pollSeconds)
+        assertEquals(67L, queue.inferenceSeconds)
+        queue.accept(intervals(-2), emptyList())
+        assertEquals(2L, queue.pollSeconds)
+        assertEquals(10L, queue.inferenceSeconds)
+    }
+
+    @Test
+    fun genericFieldsTakePriorityAndFastTicksOnlyRunInAnActiveSession() {
+        val now = System.currentTimeMillis()
+        val meta = buildJsonObject {
+            put("pollTool", true)
+            put("hasMaterial", true)
+            put("open-watch-cinema/bridgeHasMaterial", false)
+            put("pollIntervalSec", 2)
+            put("open-watch-cinema/pollIntervalSec", 90)
+            put("minInferenceIntervalSec", 1)
+            put("sessionId", "work")
+            put("sessionTitle", "自动任务")
+            put("open-watch-cinema/movieTitle", "旧标题")
+        }
+        assertTrue(isMcpPollTool("inspect", meta))
+        assertTrue(isMcpPollTool("open_watch_cinema_tick", null))
+        assertTrue(isMcpPollTool("other", buildJsonObject { put("open-watch-cinema/pollTool", true) }))
+        assertFalse(isMcpPollTool("other", buildJsonObject {
+            put("pollTool", false)
+            put("open-watch-cinema/pollTool", true)
+        }))
+        assertTrue(queue.accept(meta, listOf(text), now))
+        assertEquals("generic", queue.protocolFormat)
+        assertEquals(2L, queue.backoffPollSec)
+        assertEquals(10L, queue.inferenceSeconds)
+        assertEquals("自动任务", queue.session?.title)
+        val batch = requireNotNull(queue.take(now, true))
+        queue.finishInference(PollResult.PASS, batch, now)
+        queue.accept(meta, listOf(text), now + 2000)
+        assertNull(queue.take(now + 9999, true))
+        assertNotNull(queue.take(now + 10000, true))
+        queue.accept(no, emptyList(), now + 11000)
+        assertFalse(queue.resetIfIdle(now + 11000 + WATCH_IDLE_MS - 1))
+        assertTrue(queue.resetIfIdle(now + 11000 + WATCH_IDLE_MS))
+        assertNull(queue.taskId)
+        assertEquals(30L, queue.backoffPollSec)
+    }
+
+    @Test
+    fun switchingIdsDiscardsPreviousMaterialAndResetsInferenceGate() {
+        val legacy = buildJsonObject {
+            put("open-watch-cinema/bridgeHasMaterial", true)
+            put("open-watch-cinema/sessionId", "one")
+            put("open-watch-cinema/movieTitle", "第一场")
+        }
+        queue.accept(legacy, listOf(text), 0)
+        val first = requireNotNull(queue.taskId)
+        assertEquals("legacy_cinema", queue.protocolFormat)
+        assertEquals("第一场", queue.session?.title)
+        assertNotNull(queue.take(0, true))
+        queue.accept(yes, listOf(text), 100)
+        assertEquals(first, queue.taskId)
+        val next = UIMessagePart.Text("next")
+        queue.accept(buildJsonObject {
+            put("hasMaterial", true)
+            put("sessionId", "two")
+        }, listOf(next), 200)
+        assertNotEquals(first, requireNotNull(queue.taskId))
+        assertNull(queue.session?.title)
+        assertEquals(listOf(next), queue.take(200, true))
+        queue.accept(buildJsonObject {
+            put("hasMaterial", false)
+            put("sessionId", "three")
+        }, emptyList(), 300)
+        assertNull(queue.taskId)
+        assertNull(queue.activeWatchStartedAt)
+    }
+
+    @Test
+    fun onlyANewSessionCanResumeExpiredPollingWithoutAnIdleBreak() {
+        fun tick(id: String) = buildJsonObject {
+            put("sessionId", id)
+            put("hasMaterial", true)
+            put("pollIntervalSec", 2)
+        }
+        queue.accept(tick("first"), listOf(text), 0)
+        val id = queue.taskId
+        assertTrue(queue.expired(MAX_POLLING_DURATION_MS))
+        queue.discardExpiredBatch()
+        assertEquals(0, queue.texts)
+        assertFalse(queue.accept(tick("first"), listOf(text), MAX_POLLING_DURATION_MS + 1))
+        assertNull(queue.taskId)
+        assertEquals(30L, queue.backoffPollSec)
+        val now = System.currentTimeMillis()
+        assertTrue(queue.accept(tick("second"), listOf(text), now))
+        assertNotEquals(id, queue.taskId)
+        assertEquals(2L, queue.backoffPollSec)
+        assertEquals(listOf(text), queue.take(now, true))
+    }
+
+    @Test
+    fun expirationAndConsecutiveFailuresBlockFurtherInference() {
+        repeat(19) { queue.failed() }
+        assertNull(queue.stopReason(1))
+        queue.accept(yes, listOf(text), 0)
+        assertEquals(0, queue.failures)
+        assertNull(queue.stopReason(10799999))
+        assertEquals("expired_3h", queue.stopReason(10800000))
+        assertNull(queue.take(10800000, true))
+        repeat(20) { queue.failed() }
+        assertEquals("consecutive_failures", queue.stopReason(1))
+        assertEquals(1, queue.successfulTicks)
+        val reason = requireNotNull(queue.stopReason(1))
+        assertFalse(queue.silentPause(reason))
+        assertNull(queue.take(1, true))
+    }
+
+    private val no = buildJsonObject { put("open-watch-cinema/bridgeHasMaterial", false) }
+
+    @Test
+    fun standbyAndShortIntermissionsSpendNoWatchTime() {
+        val start = MAX_POLLING_DURATION_MS * 2
+        queue.accept(no, emptyList(), 0)
+        queue.accept(no, emptyList(), start)
+        assertNull(queue.activeWatchStartedAt)
+        assertNull(queue.stopReason(start))
+        assertEquals(30L, queue.backoffPollSec)
+        queue.accept(yes, listOf(text), start)
+        assertEquals(start, queue.activeWatchStartedAt)
+        queue.accept(no, emptyList(), start + 100)
+        assertEquals(listOf(text), queue.take(start + 200, true))
+        assertNull(queue.take(start + 201, true))
+        queue.accept(yes, listOf(text), start + 300)
+        val end = start + MAX_POLLING_DURATION_MS + 200
+        assertNull(queue.stopReason(end - 1))
+        assertEquals("expired_3h", queue.stopReason(end))
+        assertFalse(queue.accept(yes, listOf(text), end + WATCH_IDLE_MS))
+    }
+
+    @Test
+    fun continuousIdleResetsExpiredWatchAndDiscardsOldFrames() {
+        queue.accept(yes, listOf(text), 0)
+        val end = MAX_POLLING_DURATION_MS
+        queue.accept(no, emptyList(), end)
+        queue.failed("remote_tool", end + 10)
+        val next = end + WATCH_IDLE_MS
+        assertFalse(queue.resetIfIdle(next - 1))
+        assertTrue(queue.resetIfIdle(next))
+        assertFalse(queue.resetIfIdle(next + 1))
+        assertNull(queue.activeWatchStartedAt)
+        assertEquals(0, queue.texts)
+        assertTrue(queue.accept(yes, listOf(text), next))
+        assertEquals(next, queue.activeWatchStartedAt)
+        assertNull(queue.stopReason(next + end - 1))
+        assertEquals("expired_3h", queue.stopReason(next + end))
+    }
+
+    @Test
+    fun requiresOneEligibleAssistantAndAnUnrestrictedTool() {
+        val tick = McpTool(name = "open_watch_cinema_tick")
+        val server = McpServerConfig.SseTransportServer(commonOptions = McpCommonOptions(tools = listOf(tick)))
+        val first = Assistant(mcpServers = setOf(server.id))
+        val second = first.copy(id = Uuid.random())
+        val settings = Settings(assistantId = second.id, assistants = listOf(first, second), mcpServers = listOf(server))
+        val selected = pollTargets(settings)
+        assertEquals(listOf(PollTarget(server.id, tick.name)), selected)
+        assertEquals(selected, pollTargets(settings.copy(assistantId = first.id)))
+        assertEquals(selected, pollTargets(settings.copy(assistants = listOf(first))))
+        assertTrue(pollTargets(settings.copy(assistants = listOf(first.copy(mcpServers = emptySet())))).isEmpty())
+        for (blocked in listOf(tick.copy(enable = false), tick.copy(needsApproval = true))) {
+            val disabled = server.copy(commonOptions = McpCommonOptions(tools = listOf(blocked)))
+            assertTrue(pollTargets(settings.copy(mcpServers = listOf(disabled))).isEmpty())
+        }
+        assertTrue(pollTargets(settings.copy(mcpServers = emptyList())).isEmpty())
+    }
+
+    @Test
+    fun remoteNotReadyBacksOffWithoutSpendingNetworkFailures() {
+        repeat(19) { queue.failed() }
+        repeat(25) { index ->
+            queue.failed(pollingErrorCategory(me.rerere.rikkahub.data.ai.ToolExecutionException("remote_tool", "not ready")))
+            assertEquals(30L, queue.backoffPollSec)
+            assertEquals(0, queue.failures)
+            assertNull(queue.stopReason(index.toLong()))
+        }
+        assertFalse(queue.accept(null, emptyList()))
+        assertEquals(30L, queue.backoffPollSec)
+        assertTrue(queue.accept(yes, listOf(text)))
+        assertEquals(10L, queue.backoffPollSec)
+        repeat(20) { queue.failed("timeout") }
+        assertEquals("consecutive_failures", queue.stopReason(1000))
+    }
+
+    @Test
+    fun busyDropsOldFrameAndOnlyFailureRestores() {
+        val stale = UIMessagePart.Image("old")
+        val fresh = UIMessagePart.Image("new")
+        queue.accept(yes, listOf(stale))
+        val old = requireNotNull(queue.take(0, true))
+        queue.accept(yes, listOf(fresh))
+        assertEquals("inference_skipped_busy", queue.finishInference(PollResult.BUSY, old))
+        val next = requireNotNull(queue.take(30000, true))
+        assertEquals(listOf(fresh), next)
+        assertEquals("inference_failed", queue.finishInference(PollResult.FAILED, next, 30_001))
+        assertNull(queue.take(60_000, true))
+        queue.failed("timeout")
+        assertNull(queue.take(60_001, true))
+        queue.accept(yes, emptyList(), 60_002)
+        assertEquals(next, queue.take(60_002, true))
+    }
+
+    @Test
+    fun failedBatchUsesNewTicksImmediatelyAndNeverFollowsASessionSwitch() {
+        queue.accept(yes, listOf(text), 0)
+        val first = requireNotNull(queue.take(0, true))
+        val next = UIMessagePart.Text("new")
+        queue.accept(yes, listOf(next), 1)
+        queue.finishInference(PollResult.FAILED, first, 2)
+        val merged = requireNotNull(queue.take(2, true))
+        assertEquals(listOf(text, next), merged)
+        queue.finishInference(PollResult.FAILED, merged, 3)
+        assertFalse(queue.ready(4))
+        queue.accept(buildJsonObject { put("sessionId", "new"); put("hasMaterial", true) }, listOf(next), 5)
+        assertEquals(listOf(next), queue.take(5, true))
+    }
+
+    @Test
+    fun emptyTicksDoNotStrandPendingDanmakuOrOrdinaryMaterial() {
+        val danmaku = UIMessagePart.Text("用户弹幕：这段好燃")
+        val meta = buildJsonObject {
+            put("hasMaterial", true)
+            put("minInferenceIntervalSec", 30)
+        }
+        queue.accept(meta, listOf(text), 0)
+        val first = requireNotNull(queue.take(0, true))
+        queue.finishInference(PollResult.PASS, first, 1_000)
+
+        // During cooldown receive a user danmaku, then repeated empty polls.
+        assertTrue(queue.accept(meta, listOf(danmaku), 2_000))
+        assertEquals(1, queue.urgentCount)
+        assertFalse(queue.accept(no, emptyList(), 3_000))
+        assertFalse(queue.accept(no, emptyList(), 5_000))
+
+        // Urgent danmaku uses 3s debounce (not 30s) and is not blocked by empty ticks.
+        assertTrue(queue.ready(4_000))
+        val batch = requireNotNull(queue.takeBatch(4_000, true))
+        assertTrue(batch.hasUrgent)
+        assertEquals(listOf(danmaku), batch.urgentParts)
+        assertTrue(batch.normalParts.isEmpty())
+    }
+
+    @Test
+    fun urgentUserMessagesSurviveOver60sAndOrdinaryFloods() {
+        val danmaku = UIMessagePart.Text("用户弹幕：帮我记一下这个伏笔")
+        val flood = (1..25).map { UIMessagePart.Text("字幕$it") }
+        val frames = (1..4).map { UIMessagePart.Image("frame$it") }
+        queue.accept(yes, listOf(danmaku), 0)
+        queue.accept(yes, flood + frames, 10_000)
+        assertEquals(1, queue.urgentCount)
+        assertEquals(16, queue.texts)
+        assertEquals(2, queue.images)
+
+        // 90s later: ordinary texts (>60s) are evicted, urgent user danmaku stays intact.
+        val batch = requireNotNull(queue.takeBatch(90_000, true))
+        assertTrue(batch.hasUrgent)
+        assertEquals(listOf(danmaku), batch.urgentParts)
+        assertEquals(listOf(frames.last()), batch.normalParts)
+    }
+
+    @Test
+    fun urgentBusyBackoffRestoresUrgentOnlyAndAcceptsMetaVariants() {
+        val metaUser = buildJsonObject {
+            put("hasMaterial", false)
+            put("hasUserMessage", true)
+            put("userMessages", buildJsonArray { add("你觉得这集怎么样") })
+        }
+        assertTrue(queue.accept(metaUser, emptyList(), 0))
+        assertEquals(1, queue.urgentCount)
+
+        val legacyDanmaku = buildJsonObject {
+            put("open-watch-cinema/bridgeHasMaterial", false)
+            put("open-watch-cinema/hasUserDanmaku", true)
+        }
+        assertTrue(queue.accept(legacyDanmaku, listOf(UIMessagePart.Text("好帅"), UIMessagePart.Image("frame")), 100))
+        assertEquals(2, queue.urgentCount)
+        assertEquals(1, queue.images)
+
+        val batch = requireNotNull(queue.takeBatch(200, true))
+        assertTrue(batch.hasUrgent)
+        assertEquals("inference_skipped_busy", queue.finishInference(PollResult.BUSY, batch.parts, 200))
+        // Busy restores urgent parts with 5s backoff and drops stale ordinary image.
+        assertEquals(2, queue.urgentCount)
+        assertEquals(0, queue.images)
+        assertFalse(queue.ready(5_199))
+        assertTrue(queue.ready(5_200))
+        val retried = requireNotNull(queue.takeBatch(5_200, true))
+        assertEquals(batch.urgentParts, retried.urgentParts)
+        assertTrue(retried.normalParts.isEmpty())
+    }
+
+    @Test
+    fun backgroundGenerationGateExcludesAnotherJobUntilReleased() {
+        val id = Uuid.random()
+        assertTrue(BackgroundGenerationGate.tryEnter(id))
+        assertFalse(BackgroundGenerationGate.tryEnter(id))
+        BackgroundGenerationGate.leave(id)
+        assertTrue(BackgroundGenerationGate.tryEnter(id))
+        BackgroundGenerationGate.leave(id)
+    }
+}

@@ -12,18 +12,31 @@ import kotlinx.serialization.json.JsonPrimitive
  * whose typed model only retains `$defs`.
  */
 internal fun normalizeMcpJsonRpcPayload(payload: String): String {
-    if (!payload.contains("\"tools\"") || !payload.contains("\"definitions\"")) return payload
+    if (!payload.contains("\"tools\"")) return payload
+    val hasDefinitions = payload.contains("\"definitions\"")
+    val hasPolling = payload.contains("\"pollTool\"")
+    if (!hasDefinitions && !hasPolling) return payload
     val root = runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return payload
-    if (!payloadContainsKey(root, "tools") || !payloadContainsKey(root, "definitions")) return payload
-    val (normalized, changed) = normalizePayloadElement(root)
-    if (!changed) return payload
+    val prepared = if (hasPolling) root.promotePollingAnnotations() else root
+    val (normalized, changed) = if (hasDefinitions) normalizePayloadElement(prepared) else prepared to false
+    if (!changed && prepared === root) return payload
     return Json.encodeToString(JsonElement.serializer(), normalized)
 }
 
-private fun payloadContainsKey(element: JsonElement, key: String): Boolean = when (element) {
-    is JsonObject -> key in element || element.values.any { payloadContainsKey(it, key) }
-    is JsonArray -> element.any { payloadContainsKey(it, key) }
-    else -> false
+// ToolAnnotations drops extension keys during SDK decoding. Only lift this boolean on listTools results.
+private fun JsonObject.promotePollingAnnotations(): JsonObject {
+    val result = get("result") as? JsonObject ?: return this
+    val tools = result["tools"] as? JsonArray ?: return this
+    val promoted = tools.map { value ->
+        val tool = value as? JsonObject ?: return@map value
+        val annotations = tool["annotations"] as? JsonObject ?: return@map value
+        if (annotations["pollTool"] != JsonPrimitive(true)) return@map value
+        val meta = (tool["_meta"] as? JsonObject).orEmpty()
+        if ("pollTool" in meta) return@map value
+        JsonObject(tool + ("_meta" to JsonObject(meta + ("pollTool" to JsonPrimitive(true)))))
+    }
+    if (tools == promoted) return this
+    return JsonObject(this + ("result" to JsonObject(result + ("tools" to JsonArray(promoted)))))
 }
 
 private fun normalizePayloadElement(

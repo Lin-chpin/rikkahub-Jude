@@ -97,6 +97,7 @@ class SettingsStore(
         val THEME_ID = stringPreferencesKey("theme_id")
         val LIQUID_GLASS_OPACITY = intPreferencesKey("liquid_glass_opacity")
         val LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
+        val LIQUID_GLASS_TEXT_PROTECTION = booleanPreferencesKey("liquid_glass_text_protection")
         val LIQUID_GLASS_BLUR = intPreferencesKey("liquid_glass_blur")
         val LIQUID_GLASS_WORKSPACE_OPACITY = intPreferencesKey("liquid_glass_workspace_opacity")
         val LIQUID_GLASS_WORKSPACE_BLUR = intPreferencesKey("liquid_glass_workspace_blur")
@@ -249,6 +250,7 @@ class SettingsStore(
                 dynamicColor = preferences[DYNAMIC_COLOR] != false,
                 themeId = (preferences[THEME_ID] ?: PresetThemes[0].id).let { if (it == "liquid-glass") "ocean" else it },
                 liquidGlassEnabled = preferences[LIQUID_GLASS_ENABLED] ?: (preferences[THEME_ID] == "liquid-glass"),
+                liquidGlassTextProtection = preferences[LIQUID_GLASS_TEXT_PROTECTION] ?: false,
                 liquidGlassOpacity = (preferences[LIQUID_GLASS_OPACITY] ?: 20).coerceIn(0, 100),
                 liquidGlassBlur = (preferences[LIQUID_GLASS_BLUR] ?: 24).coerceIn(0, 60),
                 liquidGlassWorkspaceOpacity = (preferences[LIQUID_GLASS_WORKSPACE_OPACITY] ?: preferences[LIQUID_GLASS_OPACITY] ?: 20).coerceIn(0, 100),
@@ -637,6 +639,7 @@ private fun persistSettings(preferences: MutablePreferences, settings: Settings)
         preferences[SettingsStore.DYNAMIC_COLOR] = settings.dynamicColor
         preferences[SettingsStore.THEME_ID] = settings.themeId
         preferences[SettingsStore.LIQUID_GLASS_ENABLED] = settings.liquidGlassEnabled
+        preferences[SettingsStore.LIQUID_GLASS_TEXT_PROTECTION] = settings.liquidGlassTextProtection
         preferences[SettingsStore.LIQUID_GLASS_OPACITY] = settings.liquidGlassOpacity.coerceIn(0, 100)
         preferences[SettingsStore.LIQUID_GLASS_BLUR] = settings.liquidGlassBlur.coerceIn(0, 60)
         preferences[SettingsStore.LIQUID_GLASS_WORKSPACE_OPACITY] = settings.liquidGlassWorkspaceOpacity.coerceIn(0, 100)
@@ -729,6 +732,7 @@ data class Settings(
     val dynamicColor: Boolean = true,
     val themeId: String = PresetThemes[0].id,
     val liquidGlassEnabled: Boolean = false,
+    val liquidGlassTextProtection: Boolean = false,
     val liquidGlassOpacity: Int = 20,
     val liquidGlassBlur: Int = 24,
     val liquidGlassWorkspaceOpacity: Int = liquidGlassOpacity,

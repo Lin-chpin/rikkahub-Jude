@@ -5,6 +5,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
+import me.rerere.rikkahub.data.mcp.standaloneMcpTaskRecord
+import me.rerere.rikkahub.data.mcp.withMcpTaskRecord
 import me.rerere.rikkahub.data.db.entity.RecycleBinEntry
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
@@ -154,6 +157,7 @@ internal class ConversationPersistence(
                                 updated.compressedSummaryStateJson != previous.compressedSummaryStateJson ||
                                 updated.compressedMessageNodeIds != previous.compressedMessageNodeIds ||
                                 updated.compressionUndoSnapshot != previous.compressionUndoSnapshot ||
+                                updated.autoCompressConfig != previous.autoCompressConfig ||
                                 updated.compressionTimeMode != previous.compressionTimeMode ||
                                 updated.compressionTimeModeConfirmed != previous.compressionTimeModeConfirmed)
                         ) {
@@ -196,6 +200,24 @@ internal class ConversationPersistence(
                 val updated = session.updateState { update(it).normalizeCompressionState() }
                 persistConversationSnapshot(session, updated)
             }
+        }
+    }
+
+    suspend fun upsertMcpTaskRecord(
+        conversationId: Uuid,
+        assistant: Assistant,
+        taskId: String,
+        canUpdate: suspend () -> Boolean,
+        transform: (McpTaskRecord?) -> McpTaskRecord,
+    ): McpTaskRecord? {
+        val session = sessionFor(conversationId)
+        return session.withRefSuspend {
+            session.writeTaskRecord(
+                assistant.id, taskId, canUpdate, transform,
+                exists = { repository.existsConversationById(conversationId) },
+                load = { requireNotNull(loadPersistedConversation(session)) },
+                persist = { persistConversationSnapshot(session, it) },
+            )
         }
     }
 
@@ -387,4 +409,51 @@ internal class ConversationPersistence(
             }
         }
     }
+}
+
+internal suspend fun ConversationSession.writeTaskRecord(
+    assistantId: Uuid,
+    taskId: String,
+    canUpdate: suspend () -> Boolean,
+    transform: (McpTaskRecord?) -> McpTaskRecord,
+    exists: suspend () -> Boolean,
+    load: suspend () -> Conversation,
+    persist: suspend (Conversation) -> Unit,
+): McpTaskRecord? {
+    var result: McpTaskRecord? = null
+    do {
+        var waitFor: Job? = null
+        // Finish committing billed actions, but never shield the wait for an unrelated foreground job.
+        withContext(NonCancellable) {
+            withPersistence {
+                if (deleted || !exists()) return@withPersistence
+                initializeState { load() }
+                if (state.value.assistantId != assistantId || !canUpdate()) return@withPersistence
+                var previous = state.value
+                val updated = updateState { current ->
+                    previous = current
+                    val old = current.standaloneMcpTaskRecord(taskId)
+                    if (current.assistantId != assistantId || old?.active == false) return@updateState current
+                    // New nodes move the tail targeted by generation. Never join a writer under its own lock.
+                    if (old == null) {
+                        waitFor = getJob()?.takeUnless { it.isCompleted }
+                        if (waitFor != null) return@updateState current
+                    }
+                    val record = transform(old)
+                    require(record.taskId == taskId)
+                    result = record
+                    current.withMcpTaskRecord(record)
+                }
+                if (result == null) return@withPersistence
+                try {
+                    persist(updated)
+                } catch (error: Exception) {
+                    rollbackUncommittedState(updated, previous)
+                    throw error
+                }
+            }
+        }
+        waitFor?.join()
+    } while (waitFor != null)
+    return result
 }

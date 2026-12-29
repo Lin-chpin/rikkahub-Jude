@@ -20,17 +20,17 @@ import org.junit.Test
 
 class EmergentMemoryOnDemandTest {
     @Test
-    fun onDemandIndexOnlyDefersVoiceWhileEventAndPermanentMemoryRemainResident() {
+    fun onDemandKeepsVoiceAndBothMemoryToolsResident() {
         val fixture = fixture()
         val tools = fixture.session.toolsForStep(emptyList())
         assertSame(fixture.memoryTool, tools.single { it.name == EMERGENT_MEMORY_TOOL_NAME })
-        assertFalse(tools.any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
+        assertTrue(tools.any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
         assertTrue(tools.any { it.name == "memory_tool" })
         val index = fixture.session.dynamicPrompt(emptyList())
         assertFalse(EMERGENT_MEMORY_TOOL_NAME in index)
-        assertTrue(index.lines().single { CHAT_VOICE_REPLY_TOOL_NAME in it }.contains("spoken voice"))
+        assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in index)
         assertFalse("FULL_WRITE_INSTRUCTIONS" in index)
-        assertEquals(listOf(CHAT_VOICE_REPLY_TOOL_NAME), fixture.plan.deferredBuiltInTools.map { it.name })
+        assertTrue(fixture.plan.deferredBuiltInTools.isEmpty())
     }
 
     @Test
