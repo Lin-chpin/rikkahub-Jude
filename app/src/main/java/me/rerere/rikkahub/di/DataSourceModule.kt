@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.di
 
-import android.content.Context
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.http.HttpHeaders
@@ -20,10 +19,6 @@ import me.rerere.rikkahub.data.ai.openai.OpenAICodexAuthService
 import me.rerere.rikkahub.data.ai.transformers.AssistantTemplateLoader
 import me.rerere.rikkahub.data.ai.GenerationHandler
 import me.rerere.rikkahub.data.ai.tools.ToolCatalog
-import me.rerere.rikkahub.data.ai.tools.McpToolEmbeddingCache
-import me.rerere.rikkahub.data.ai.tools.McpToolSemanticSearch
-import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
-import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.api.RikkaHubAPI
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -105,17 +100,7 @@ val dataSourceModule = module {
     }
 
     single { ToolCatalog() }
-    single {
-        val providers = get<ProviderManager>()
-        McpToolSemanticSearch(
-            cache = McpToolEmbeddingCache(get<Context>().cacheDir),
-            providerFor = providers::getProviderByType,
-        )
-    }
-    single { ToolSearchIndex(get(), get()) }
-    single { ToolUsageStatsStore(get()) }
-
-    single { McpManager(settingsStore = get(), appScope = get(), filesManager = get(), toolSearchIndex = get()) }
+    single { McpManager(settingsStore = get(), appScope = get(), filesManager = get()) }
 
     single {
         BackupManager(
@@ -135,8 +120,6 @@ val dataSourceModule = module {
             conversationRepo = get(),
             aiLoggingManager = get(),
             toolCatalog = get(),
-            toolSearchIndex = get(),
-            toolUsageStatsStore = get(),
         )
     }
 

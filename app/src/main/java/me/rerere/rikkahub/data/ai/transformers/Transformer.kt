@@ -24,6 +24,7 @@ class TransformerContext(
     val atDepthContinuationTailCount: Int = 0,
     val recalledEntryIds: Set<Uuid> = emptySet(),
     val stickerProtocol: Boolean = false,
+    val useGptChatPrefix: Boolean = false,
 )
 
 interface MessageTransformer {
@@ -84,6 +85,7 @@ suspend fun List<UIMessage>.transforms(
     atDepthContinuationTailCount: Int = 0,
     recalledEntryIds: Set<Uuid> = emptySet(),
     stickerProtocol: Boolean = false,
+    useGptChatPrefix: Boolean = false,
 ): List<UIMessage> {
     val ctx = TransformerContext(
         context = context,
@@ -100,6 +102,7 @@ suspend fun List<UIMessage>.transforms(
         atDepthContinuationTailCount = atDepthContinuationTailCount,
         recalledEntryIds = recalledEntryIds,
         stickerProtocol = stickerProtocol,
+        useGptChatPrefix = useGptChatPrefix,
     )
     return transformers.fold(this) { acc, transformer ->
         transformer.transform(ctx, acc)

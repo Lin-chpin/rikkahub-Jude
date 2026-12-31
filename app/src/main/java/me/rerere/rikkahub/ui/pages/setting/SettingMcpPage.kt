@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import android.content.Context
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.AlertCircle
 import me.rerere.hugeicons.stroke.ArrowDown01
@@ -7,6 +8,7 @@ import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.hugeicons.stroke.MessageBlocked
 import me.rerere.hugeicons.stroke.Add01
+import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Console
 import me.rerere.hugeicons.stroke.Delete01
@@ -65,6 +67,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,10 +77,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dokar.sonner.ToastType
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -88,6 +93,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.hugeicons.stroke.McpServer
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.mcp.McpRefreshResult
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
@@ -97,6 +103,7 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
+import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.EditState
 import me.rerere.rikkahub.ui.hooks.EditStateContent
 import me.rerere.rikkahub.ui.hooks.useEditState
@@ -104,29 +111,53 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.extendColors
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
+import kotlin.uuid.Uuid
+
+internal fun mergeMcpServerEdit(
+    original: McpServerConfig,
+    draft: McpServerConfig,
+    latest: McpServerConfig,
+): McpServerConfig {
+    // A refresh can replace the catalog while the sheet is open. Only edited flags belong to the draft.
+    val before = original.commonOptions.tools.associateBy { it.name }
+    val edits = draft.commonOptions.tools.associateBy { it.name }
+    val tools = latest.commonOptions.tools.map { tool ->
+        val old = before[tool.name] ?: return@map tool
+        val edit = edits[tool.name] ?: return@map tool
+        tool.copy(
+            enable = if (old.enable != edit.enable) edit.enable else tool.enable,
+            needsApproval = if (old.needsApproval != edit.needsApproval) edit.needsApproval else tool.needsApproval,
+            pinned = if (old.pinned != edit.pinned) edit.pinned else tool.pinned,
+        )
+    }
+    return draft.clone(commonOptions = draft.commonOptions.copy(tools = tools))
+}
+
+private fun McpRefreshResult.Success.summary(context: Context, server: String): String {
+    val message = context.getString(
+        if (reconnected) R.string.setting_mcp_refreshed_after_reconnect else R.string.setting_mcp_refreshed,
+        server,
+        totalTools,
+    )
+    if (addedCount == 0 && removedCount == 0) return message
+    return message + context.getString(R.string.setting_mcp_refresh_changes, addedCount, removedCount)
+}
 
 @Composable
 fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val mcpConfigs = settings.mcpServers
-    val creationState = useEditState<McpServerConfig> {
-        vm.updateSettings(
-            settings.copy(
-                mcpServers = mcpConfigs + it
-            )
-        )
+    val creationState = useEditState<McpServerConfig> { config ->
+        vm.updateSettings { latest -> latest.copy(mcpServers = latest.mcpServers + config) }
     }
+    var editBaseline by remember { mutableStateOf<McpServerConfig?>(null) }
     val editState = useEditState<McpServerConfig> { newConfig ->
-        vm.updateSettings(
-            settings.copy(
-                mcpServers = mcpConfigs.map {
-                    if (it.id == newConfig.id) {
-                        newConfig
-                    } else {
-                        it
-                    }
-                }
-            ))
+        val original = editBaseline ?: return@useEditState
+        vm.updateSettings { latest ->
+            latest.copy(mcpServers = latest.mcpServers.map { server ->
+                if (server.id == newConfig.id) mergeMcpServerEdit(original, newConfig, server) else server
+            })
+        }
     }
     var showImportDialog by remember { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -165,6 +196,10 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
         val mcpManager = koinInject<McpManager>()
         val status by mcpManager.syncingStatus.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
+        val toaster = LocalToaster.current
+        val context = LocalContext.current
+        // Keep each refresh alive when its card scrolls out of the lazy list.
+        val refreshing = remember { mutableStateMapOf<Uuid, Unit>() }
         val state = rememberPullToRefreshState()
         val loading = status.values.any { it == McpStatus.Connecting || it is McpStatus.Reconnecting }
         PullToRefreshBox(
@@ -187,22 +222,40 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                     McpToolLoadingPolicySelector(
                         policy = settings.mcpToolLoadingPolicy,
                         onChange = { policy ->
-                            vm.updateSettings(settings.copy(mcpToolLoadingPolicy = policy))
+                            vm.updateSettings { it.copy(mcpToolLoadingPolicy = policy) }
                         },
                     )
                 }
                 items(mcpConfigs, key = { it.id }) { mcpConfig ->
                     McpServerItem(
                         item = mcpConfig,
+                        refreshing = mcpConfig.id in refreshing,
+                        onRefresh = {
+                            if (refreshing.put(mcpConfig.id, Unit) == null) scope.launch {
+                                try {
+                                    when (val result = mcpManager.refreshServer(mcpConfig.id)) {
+                                        is McpRefreshResult.Success -> toaster.show(
+                                            result.summary(context, mcpConfig.commonOptions.name),
+                                            type = ToastType.Success,
+                                        )
+                                        is McpRefreshResult.Failure -> toaster.show(
+                                            context.getString(R.string.setting_mcp_refresh_failed, result.message),
+                                            type = ToastType.Error,
+                                        )
+                                    }
+                                } finally {
+                                    refreshing.remove(mcpConfig.id)
+                                }
+                            }
+                        },
                         onEdit = {
+                            editBaseline = mcpConfig
                             editState.open(mcpConfig)
                         },
                         onDelete = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    mcpServers = mcpConfigs.filter { it.id != mcpConfig.id }
-                                )
-                            )
+                            vm.updateSettings { latest ->
+                                latest.copy(mcpServers = latest.mcpServers.filter { it.id != mcpConfig.id })
+                            }
                         },
                         modifier = Modifier.animateItem()
                     )
@@ -230,9 +283,11 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
         McpImportModal(
             onDismiss = { showImportDialog = false },
             onImport = { newConfigs ->
-                val existingIds = mcpConfigs.map { it.commonOptions.name }.toSet()
-                val toAdd = newConfigs.filter { it.commonOptions.name !in existingIds }
-                vm.updateSettings(settings.copy(mcpServers = mcpConfigs + toAdd))
+                vm.updateSettings { latest ->
+                    val existingNames = latest.mcpServers.map { it.commonOptions.name }.toSet()
+                    val toAdd = newConfigs.filter { it.commonOptions.name !in existingNames }
+                    latest.copy(mcpServers = latest.mcpServers + toAdd)
+                }
                 showImportDialog = false
             }
         )
@@ -282,13 +337,6 @@ private fun McpToolLoadingPolicySelector(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (policy != McpToolLoadingPolicy.ALWAYS_FULL) {
-                Text(
-                    text = stringResource(R.string.setting_mcp_tool_semantic_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
     }
 }
@@ -296,6 +344,8 @@ private fun McpToolLoadingPolicySelector(
 @Composable
 private fun McpServerItem(
     item: McpServerConfig,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     onDelete: () -> Unit,
     onEdit: (McpServerConfig) -> Unit,
@@ -369,6 +419,9 @@ private fun McpServerItem(
                     ) {
                         Text(
                             text = item.commonOptions.name,
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleLarge,
                         )
                         val dotColor =
@@ -409,12 +462,20 @@ private fun McpServerItem(
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        onEdit(item)
+                Row {
+                    IconButton(
+                        enabled = item.commonOptions.enable && !refreshing,
+                        onClick = onRefresh,
+                    ) {
+                        if (refreshing) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(HugeIcons.Refresh01, stringResource(R.string.setting_mcp_refresh_tools))
+                        }
                     }
-                ) {
-                    Icon(HugeIcons.Settings03, null)
+                    IconButton(onClick = { onEdit(item) }) {
+                        Icon(HugeIcons.Settings03, null)
+                    }
                 }
             }
         }

@@ -984,6 +984,8 @@ data class McpTaskStepRecord(
     val outputText: String? = null,
     val succeeded: Boolean = true,
     val trimNote: String? = null,
+    val deliveredToChat: Boolean = false,
+    val chatMessageId: String? = null,
 )
 
 @Serializable
@@ -1017,6 +1019,15 @@ sealed class UIMessageAnnotation {
     ) : UIMessageAnnotation()
 
     @Serializable
+    @SerialName("mcp_task_reply")
+    data class McpTaskReplySource(
+        val taskId: String,
+        val serverName: String,
+        val sessionTitle: String? = null,
+        val toolCallCount: Int = 0,
+    ) : UIMessageAnnotation()
+
+    @Serializable
     @SerialName("mcp_task_record")
     data class McpTaskRecord(
         val taskId: String,
@@ -1041,9 +1052,11 @@ sealed class UIMessageAnnotation {
         val progressAfterSummary: List<String> = emptyList(),
         val pollingProcessId: String? = null,
         val summaryFailed: Boolean = false,
-        // Only compact facts evicted from the live card survive until final summarization.
+        // Keep compact facts evicted from the live card for later summary rebuilds.
         val archivedNotes: List<String> = emptyList(),
         val archivedActions: List<String> = emptyList(),
+        // Parallel to rollingNotes. Legacy notes predate timestamp tracking.
+        val rollingNoteTimesMs: List<Long> = emptyList(),
     ) : UIMessageAnnotation()
 
     @Serializable

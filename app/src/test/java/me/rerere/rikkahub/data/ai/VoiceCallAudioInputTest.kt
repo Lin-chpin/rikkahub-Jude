@@ -3,9 +3,16 @@ package me.rerere.rikkahub.data.ai
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.Modality
+import me.rerere.ai.provider.OpenAIAuthType
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.supportsAudioInput
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.HttpException
+import me.rerere.ai.util.parseErrorDetail
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -41,28 +48,100 @@ class VoiceCallAudioInputTest {
     }
 
     @Test
-    fun historyOnlyAudioRejectionDisablesAudioWithoutStartingAnInlineTranscript() = runBlocking {
+    fun historyOnlyChatRejectionDisablesAudioWithoutStartingInlineTranscript() = runBlocking {
         val input = listOf(
-            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Audio("file:///old.wav"))),
+            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Audio("data:audio/wav;base64,AA=="))),
             UIMessage.user("next"),
         )
-        val fallback = AudioInputFallback("Normal") { error("no automatic retry") }
-        val rejected = HttpException("unsupported audio", 422)
         var disabled = false
-        val failure = runCatching {
-            fallback.generate({
-                val messages = projectAudioParts(input, true, false) { _, _ -> error("unexpected ASR") }
-                notifyDirectAudioRequest(messages, null) { url ->
+        val fallback = AudioInputFallback("Normal") { disabled = true; true }
+        val error = runCatching {
+            fallback.generate { asText ->
+                assertFalse(asText)
+                notifyDirectAudioRequest(input, null) { url ->
                     assertNull(url)
                     fallback.beginDirectRequest()
                 }
-                throw rejected
-            }) { disabled = true }
+                throw rejected(422)
+            }
         }.exceptionOrNull()
-        assertSame(rejected, failure?.cause)
         assertTrue(disabled)
-        val text = projectAudioParts(input, false, false) { _, _ -> "old" }
-        notifyDirectAudioRequest(text, null) { error("text-only request") }
+        assertTrue(error is VoiceCallAudioInputException)
+    }
+
+    @Test
+    fun confirmedAudioAttemptsOriginalOnlyOnceAndDisablesOnlyRejectedModel() = runBlocking {
+        val model = Model(
+            modelId = "deepseek-chat",
+            inputModalities = listOf(Modality.TEXT, Modality.AUDIO),
+            audioFromApi = true,
+        )
+        val other = Model(modelId = "gpt-6.3-astra")
+        val provider = ProviderSetting.OpenAI(models = listOf(model, other))
+        val second = ProviderSetting.OpenAI(models = listOf(Model(modelId = model.modelId, audioFromApi = true)))
+        var providers: List<ProviderSetting> = listOf(provider, second)
+        val voice = UIMessagePart.Audio("data:audio/wav;base64,AQ==")
+        val input = listOf(UIMessage(role = MessageRole.USER, parts = listOf(voice)))
+        val events = mutableListOf<String>()
+        val fallback = AudioInputFallback("Normal") {
+            events += "disable"
+            providers = checkNotNull(providers.disableRejectedAudio(model, provider))
+            true
+        }
+        val failure = runCatching {
+            fallback.generate { asText ->
+                assertFalse(asText)
+                val messages = projectAudioParts(input, model.canSendAudioTo(provider)) { _, _ -> error("unexpected ASR") }
+                assertSame(voice, messages.single().parts.single())
+                notifyDirectAudioRequest(messages, voice.url) { fallback.beginDirectRequest() }
+                events += "audio"
+                throw Json.parseToJsonElement(
+                    """{"error":{"message":"messages[1].content: unknown variant `input_audio`, expected `text`"}}"""
+                ).parseErrorDetail(422)
+            }
+        }.exceptionOrNull()
+        assertEquals(listOf("audio", "disable"), events)
+        assertTrue(failure is VoiceCallAudioInputException && failure.cause is HttpException)
+        assertTrue(failure!!.chatErrorExplanation().contains("已关闭"))
+        val disabled = providers.first().models.first()
+        assertFalse(disabled.supportsAudioInput())
+        assertEquals(false, disabled.audioFromApi)
+        assertEquals(listOf(Modality.TEXT), disabled.inputModalities)
+        assertSame(other, providers.first().models.last())
+        assertSame(second, providers.last())
+        assertSame(voice, input.single().parts.single())
+    }
+
+    @Test
+    fun staleOrFailedWritesDoNotClaimAudioWasDisabled() = runBlocking {
+        val sent = Model(modelId = "deepseek-chat", audioFromApi = true)
+        val route = ProviderSetting.OpenAI(models = listOf(sent))
+        for (changed in listOf(
+            route.copy(baseUrl = "https://other.invalid"),
+            route.copy(useResponseApi = true),
+            route.copy(models = listOf(sent.copy(modelId = "gpt-6.3-astra"))),
+            route.copy(models = listOf(sent.copy(audioFromApi = false))),
+        )) {
+            assertNull(listOf(changed).disableRejectedAudio(sent, route))
+        }
+        for (saveThrows in listOf(true, false)) {
+            val fallback = AudioInputFallback("Normal") { if (saveThrows) error("secret") else false }
+            val failure = runCatching {
+                fallback.generate { fallback.beginDirectRequest(); throw rejected(null) }
+            }.exceptionOrNull()!!
+            val hint = failure.chatErrorExplanation()
+            assertTrue(if (saveThrows) "未能保存" in hint else "未修改" in hint)
+            assertFalse("已关闭" in hint || "secret" in hint)
+        }
+    }
+
+    @Test
+    fun successfulChatAndUnrelatedFailuresDoNotWriteSettings() = runBlocking {
+        val fallback = AudioInputFallback("Normal") { error("must not modify settings") }
+        assertFalse(fallback.generate { fallback.beginDirectRequest(); fallback.responseStarted(); false })
+        val failure = HttpException("Bad Request", 400)
+        val result = runCatching { fallback.generate { fallback.beginDirectRequest(); throw failure } }
+        assertSame(failure, result.exceptionOrNull())
     }
 
     @Test
@@ -124,18 +203,37 @@ class VoiceCallAudioInputTest {
     }
 
     @Test
-    fun rejectedCallRetriesOnceWithTranscribedAudioAndKeepsToolContinuationTextOnly() = runBlocking {
-        for (status in listOf(400, 415, 422)) {
+    fun subscribedAstraUsesTheSameDirectAudioGateAsOtherMultimodalModels() {
+        val astra = Model(modelId = "gpt-6.3-astra")
+        val subscription = ProviderSetting.OpenAI(subscriptionModels = listOf(astra))
+            .switchAuthType(OpenAIAuthType.CHATGPT_SUBSCRIPTION)
+        assertTrue(subscription.useResponseApi)
+        assertTrue(astra.canSendAudioTo(subscription))
+        assertTrue(Model(modelId = "gemini-2.5-pro").canSendAudioTo(ProviderSetting.Google()))
+        assertTrue(Model(modelId = "qwen-omni").canSendAudioTo(ProviderSetting.OpenAI()))
+        assertFalse(astra.canSendAudioTo(null))
+        assertFalse(astra.canSendAudioTo(ProviderSetting.Claude()))
+        assertFalse(astra.copy(audioFromApi = false).canSendAudioTo(subscription))
+        val rejected = listOf(subscription).disableRejectedAudio(astra, subscription)!!.single()
+        assertFalse(rejected.models.single().canSendAudioTo(rejected))
+    }
+
+    @Test
+    fun rejectedCallRetriesOnceAndKeepsToolContinuationsTextOnly() = runBlocking {
+        for (status in listOf(400, 415, 422, null)) {
             val events = mutableListOf<String>()
-            val fallback = AudioInputFallback("VoiceCall") {
-                assertTrue(it is VoiceCallAudioInputException)
-                assertTrue("HTTP $status" in it.message.orEmpty())
+            val fallback = AudioInputFallback("VoiceCall", { warning ->
+                assertTrue(warning is VoiceCallAudioInputException)
+                assertTrue("已关闭" in warning.message.orEmpty() && "补发一次" in warning.message.orEmpty())
                 events += "warn"
+            }) {
+                events += "disable"
+                true
             }
-            val audio = UIMessagePart.Audio("file:///sample.wav")
+            val audio = UIMessagePart.Audio("data:audio/wav;base64,AQ==")
             val input = listOf(UIMessage(role = MessageRole.USER, parts = listOf(audio)))
-            val stopped = fallback.generate({ asText ->
-                val messages = projectAudioParts(input, !asText, asText) { url, needsTranscript ->
+            val stopped = fallback.generate { asText ->
+                val messages = projectAudioParts(input, !asText) { url, needsTranscript ->
                     assertEquals(audio.url, url)
                     assertTrue(needsTranscript)
                     events += "asr"
@@ -145,16 +243,17 @@ class VoiceCallAudioInputTest {
                 if (part is UIMessagePart.Audio) {
                     events += "audio"
                     fallback.beginDirectRequest()
-                    throw IllegalStateException("request", HttpException("unsupported input_audio", status))
+                    throw IllegalStateException("request", rejected(status))
                 }
                 assertEquals("[语音消息] 你好", (part as UIMessagePart.Text).text)
                 events += "text"
                 false
-            }) { events += "disable" }
+            }
             assertFalse(stopped)
             assertEquals(listOf("audio", "disable", "warn", "asr", "text"), events)
             assertSame(audio, input.single().parts.single())
-            fallback.generate({ assertTrue(it); false }) { error("disabled twice") }
+            fallback.generate { assertTrue(it); false }
+            AudioInputFallback("VoiceCall") { error("unexpected settings write") }.generate { assertFalse(it); false }
         }
     }
 
@@ -163,19 +262,23 @@ class VoiceCallAudioInputTest {
         val input = listOf(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Audio("file:///a.wav"))))
         for (transcript in listOf(null, " ", "你好")) {
             var attempts = 0
-            val fallback = AudioInputFallback("VoiceCall") {}
+            var disabled = 0
+            var notices = 0
+            val fallback = AudioInputFallback("VoiceCall", { notices++ }) { disabled++; true }
             val failure = runCatching {
-                fallback.generate({ asText ->
+                fallback.generate { asText ->
                     if (!asText) {
                         fallback.beginDirectRequest()
                         attempts++
-                        throw HttpException("HTTP 422", 422)
+                        throw rejected(422)
                     }
-                    projectAudioParts(input, false, true) { _, _ -> transcript }
+                    projectAudioParts(input, false) { _, _ -> transcript }
                     attempts++
                     throw HttpException("text failed", 422)
-                }) {}
+                }
             }.exceptionOrNull()
+            assertEquals(1, disabled)
+            assertEquals(1, notices)
             if (transcript.isNullOrBlank()) {
                 assertTrue(failure is VoiceCallAudioInputException)
                 assertEquals(1, attempts)
@@ -187,25 +290,58 @@ class VoiceCallAudioInputTest {
     }
 
     @Test
+    fun cancelledCallDoesNotRetryAndFailedWriteDoesNotClaimSuccess() = runBlocking {
+        var attempts = 0
+        val cancelled = CancellationException("stop")
+        val interrupted = AudioInputFallback("VoiceCall", { error("unexpected warning") }) { throw cancelled }
+        val failure = runCatching {
+            interrupted.generate { attempts++; interrupted.beginDirectRequest(); throw rejected(400) }
+        }.exceptionOrNull()
+        assertSame(cancelled, failure)
+        assertEquals(1, attempts)
+
+        var warning = ""
+        val failedSave = AudioInputFallback("VoiceCall", { warning = it.message.orEmpty() }) { error("private") }
+        failedSave.generate { textOnly ->
+            if (!textOnly) {
+                failedSave.beginDirectRequest()
+                throw rejected(400)
+            }
+            false
+        }
+        assertTrue("未能保存" in warning && "已关闭" !in warning && "private" !in warning)
+    }
+
+    @Test
     fun cancelledUnrelatedAndAlreadyStreamingRequestsNeverDowngrade() = runBlocking {
-        val fallback = AudioInputFallback("VoiceCall") { error("unexpected warning") }
-        val rejected = HttpException("unsupported audio", 422)
-        for (error in listOf(CancellationException(), HttpException("unsupported audio", 401),
-            HttpException("invalid tool schema", 422),
-            HttpException("Provider reported an error", 400, providerCode = "context_length_exceeded"), rejected)) {
+        val fallback = AudioInputFallback("Normal") { error("unexpected settings write") }
+        val streaming = rejected(422)
+        for (error in listOf(
+            CancellationException(), rejected(401), rejected(429), rejected(500),
+            HttpException("invalid tool schema", 422), HttpException("HTTP 400", 400),
+            HttpException("Provider reported an error", 400, providerCode = "context_length_exceeded"),
+            Json.parseToJsonElement("""{"error":{"code":"audio_too_large"}}""").parseErrorDetail(400),
+            Json.parseToJsonElement("""{"error":{"message":"Unsupported audio format"}}""").parseErrorDetail(415),
+            Json.parseToJsonElement("""{"error":{"message":"Audio input not supported: invalid WAV file"}}""").parseErrorDetail(400),
+            Json.parseToJsonElement("""{"error":{"message":"Audio input not supported. Only MP3 is accepted."}}""").parseErrorDetail(422),
+            IllegalStateException("wrapped", CancellationException()), streaming,
+        )) {
             val result = runCatching {
-                fallback.generate({
+                fallback.generate { asText ->
+                    assertFalse(asText)
                     fallback.beginDirectRequest()
-                    if (error === rejected) fallback.responseStarted()
+                    if (error === streaming) fallback.responseStarted()
                     throw error
-                }) { error("must not disable audio") }
+                }
             }
             assertSame(error, result.exceptionOrNull())
         }
-        val chat = AudioInputFallback("Normal") { error("no automatic chat retry") }
-        val failure = runCatching {
-            chat.generate({ chat.beginDirectRequest(); throw rejected }) {}
-        }.exceptionOrNull()
-        assertSame(rejected, failure?.cause)
+        val textOnly = rejected(400)
+        val failure = runCatching { fallback.generate { throw textOnly } }
+        assertSame(textOnly, failure.exceptionOrNull())
     }
+
+    private fun rejected(status: Int?) = Json.parseToJsonElement(
+        """{"error":{"message":"Audio input is not supported by this model. Only text and images are supported."}}"""
+    ).parseErrorDetail(status)
 }

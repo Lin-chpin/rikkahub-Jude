@@ -41,7 +41,8 @@ internal fun Model.withCatalogDefaults(): Model {
     if (type != ModelType.CHAT) return this
     return copy(
         inputModalities = (inputModalities + ModelRegistry.MODEL_INPUT_MODALITIES.getData(modelId))
-            .distinct().withCapability(Modality.IMAGE, visionFromApi),
+            .distinct().withCapability(Modality.IMAGE, visionFromApi)
+            .withCapability(Modality.AUDIO, audioFromApi ?: audioFromCatalog),
         outputModalities = (outputModalities + ModelRegistry.MODEL_OUTPUT_MODALITIES.getData(modelId)).distinct(),
         abilities = (abilities + ModelRegistry.MODEL_ABILITIES.getData(modelId))
             .distinct().withCapability(ModelAbility.REASONING, reasoningFromApi),
@@ -56,13 +57,16 @@ internal fun mergeSyncedProviderModels(provider: ProviderSetting, fetched: List<
         val updated = saved.withFetchedContextLength(remote)
         val vision = remote.visionFromApi ?: saved.visionFromApi
         val reasoning = remote.reasoningFromApi ?: saved.reasoningFromApi
+        val audio = remote.audioFromCatalog ?: saved.audioFromCatalog
         updated.copy(
             inputModalities = (saved.inputModalities + remote.inputModalities).distinct()
-                .withCapability(Modality.IMAGE, vision),
+                .withCapability(Modality.IMAGE, vision)
+                .withCapability(Modality.AUDIO, saved.audioFromApi ?: audio),
             abilities = (saved.abilities + remote.abilities).distinct()
                 .withCapability(ModelAbility.REASONING, reasoning),
             visionFromApi = vision,
             reasoningFromApi = reasoning,
+            audioFromCatalog = audio,
         )
     }
     return if (models == provider.models) provider else provider.copyProvider(models = models)

@@ -25,6 +25,7 @@ data class McpTool(
     val needsApproval: Boolean = false,
     val pinned: Boolean = false,
     val pollTool: Boolean = name == "open_watch_cinema_tick",
+    val reusableRead: Boolean = false,
 )
 
 @Serializable

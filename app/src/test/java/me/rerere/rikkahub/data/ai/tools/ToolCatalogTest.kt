@@ -12,19 +12,18 @@ class ToolCatalogTest {
         val tools = listOf(ttsTool(null))
         val plan = ToolCatalog().createPlan(
             Settings(mcpToolLoadingPolicy = McpToolLoadingPolicy.ALWAYS_ON_DEMAND),
-            Assistant(), tools, tools.size, emptyMap(),
+            Assistant(), tools, tools.size,
         )
         assertEquals(ToolCatalogTier.FULL_SCHEMA, plan.tier)
         assertEquals(tools, plan.baseTools)
-        assertEquals(0, plan.deferredBuiltInTools.size)
     }
 
     @Test
     fun automaticTierBoundariesUseTheSelectedThresholds() {
         assertEquals(ToolCatalogTier.FULL_SCHEMA, ToolCatalog.tierFor(12, 11, McpToolLoadingPolicy.AUTO))
-        assertEquals(ToolCatalogTier.COMPACT_INDEX, ToolCatalog.tierFor(13, 11, McpToolLoadingPolicy.AUTO))
-        assertEquals(ToolCatalogTier.COMPACT_INDEX, ToolCatalog.tierFor(40, 11, McpToolLoadingPolicy.AUTO))
-        assertEquals(ToolCatalogTier.SERVER_SEARCH, ToolCatalog.tierFor(41, 11, McpToolLoadingPolicy.AUTO))
+        assertEquals(ToolCatalogTier.COMPACT_PROXY, ToolCatalog.tierFor(13, 11, McpToolLoadingPolicy.AUTO))
+        assertEquals(ToolCatalogTier.COMPACT_PROXY, ToolCatalog.tierFor(40, 11, McpToolLoadingPolicy.AUTO))
+        assertEquals(ToolCatalogTier.COMPACT_PROXY, ToolCatalog.tierFor(41, 11, McpToolLoadingPolicy.AUTO))
     }
 
     @Test
@@ -35,6 +34,10 @@ class ToolCatalogTest {
     @Test
     fun explicitPoliciesOverrideAutomaticTiering() {
         assertEquals(ToolCatalogTier.FULL_SCHEMA, ToolCatalog.tierFor(100, 80, McpToolLoadingPolicy.ALWAYS_FULL))
-        assertEquals(ToolCatalogTier.COMPACT_INDEX, ToolCatalog.tierFor(12, 11, McpToolLoadingPolicy.ALWAYS_ON_DEMAND))
+        for (count in listOf(1, 11, 100)) {
+            assertEquals(ToolCatalogTier.COMPACT_PROXY, ToolCatalog.tierFor(
+                count + 1, count, McpToolLoadingPolicy.ALWAYS_ON_DEMAND,
+            ))
+        }
     }
 }

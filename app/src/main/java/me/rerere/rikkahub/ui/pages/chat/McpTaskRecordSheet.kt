@@ -19,7 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import me.rerere.rikkahub.R
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -37,6 +40,8 @@ import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.rikkahub.data.mcp.cacheHitPercent
 import me.rerere.rikkahub.data.mcp.compactProgress
+import me.rerere.rikkahub.service.estimateCompressionTokens
+import me.rerere.rikkahub.data.mcp.toolActionPreview
 import me.rerere.rikkahub.ui.components.message.mcpTaskTitle
 import me.rerere.rikkahub.ui.components.message.formatCompactTokenCount
 import java.time.Instant
@@ -49,15 +54,36 @@ internal fun McpTaskRecordSheet(
     record: McpTaskRecord,
     compressing: Boolean,
     onFinish: () -> Unit,
-    onRetry: () -> Unit,
+    onOrganize: (McpTaskRecord) -> Unit,
     onSave: (String, (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var draft by rememberSaveable(record.taskId) { mutableStateOf<String?>(null) }
     var saving by remember(record.taskId) { mutableStateOf(false) }
     var error by remember(record.taskId) { mutableStateOf<String?>(null) }
-    var filter by rememberSaveable(record.taskId) { mutableStateOf<McpTaskStepKind?>(null) }
+    val hasLegacyReplies = record.steps.any { it.kind == McpTaskStepKind.AI }
+    var filter by rememberSaveable(record.taskId, hasLegacyReplies) { mutableStateOf<McpTaskStepKind?>(null) }
     val steps = remember(record.steps, filter) { record.steps.filter { filter == null || it.kind == filter } }
+    val progress = remember(record) { record.compactProgress() }
+    var confirm by remember(record) { mutableStateOf(false) }
+    val retry = record.needsSummaryRetry()
+    val organize = {
+        if (record.summaryEdited) confirm = true else onOrganize(record)
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("重新整理过程记忆？") },
+            text = { Text("你手动编辑过这段记忆。重新整理成功后会替换当前内容，失败时会保留原文。") },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+            confirmButton = {
+                TextButton(enabled = !compressing, onClick = {
+                    confirm = false
+                    onOrganize(record)
+                }) { Text("重新整理") }
+            },
+        )
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -74,7 +100,7 @@ internal fun McpTaskRecordSheet(
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                     if (record.active) {
-                        TextButton(onClick = onFinish) { Text("结束任务") }
+                        TextButton(enabled = draft == null, onClick = onFinish) { Text("结束任务") }
                     }
                     IconButton(onClick = onDismiss) { Icon(HugeIcons.Cancel01, "关闭") }
                 }
@@ -83,33 +109,38 @@ internal fun McpTaskRecordSheet(
             item { TaskBilling(record) }
             item {
                 TaskPanel {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("精简过程记忆", style = MaterialTheme.typography.titleSmall)
-                            Caption("事件格式 · 独立注入")
-                        }
-                        if (draft == null) {
-                            TextButton(onClick = {
-                                error = null
-                                draft = record.compactProgress()
-                            }) { Text("编辑") }
-                        }
-                    }
                     val editing = draft
+                    var expanded by rememberSaveable(record.taskId, progress) { mutableStateOf(false) }
+                    var overflows by remember(progress) { mutableStateOf(false) }
+                    TaskMemoryHeader(
+                        text = editing ?: progress,
+                        editing = editing != null,
+                        expanded = expanded,
+                        onToggle = if (editing == null && (expanded || overflows)) {
+                            { expanded = !expanded }
+                        } else null,
+                        compressing = compressing,
+                        showOrganize = !record.active && !retry && progress.isNotBlank(),
+                        onOrganize = organize,
+                        onEdit = {
+                            error = null
+                            draft = progress
+                        },
+                    )
                     if (editing == null) {
-                        TaskMemory(record.compactProgress())
+                        TaskMemory(progress, expanded) { overflows = it }
                     } else {
                         OutlinedTextField(
                             value = editing, onValueChange = { draft = it },
                             label = { Text("编辑过程记忆") }, placeholder = { Text("- 事件名：内容") },
                             minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth(),
-                            enabled = !saving, isError = editing.length > 2000,
-                            supportingText = { Text("${editing.length} / 2000") },
+                            enabled = !saving,
+                            supportingText = { Text("共 ${editing.length} 字") },
                         )
                         Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(enabled = !saving, onClick = { error = null; draft = null }) { Text("取消") }
                             Button(
-                                enabled = !saving && editing.isNotBlank() && editing.length <= 2000,
+                                enabled = !saving && editing.isNotBlank(),
                                 onClick = {
                                     saving = true
                                     error = null
@@ -126,15 +157,17 @@ internal fun McpTaskRecordSheet(
                             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                             Caption("正在整理过程记忆…")
                         }
-                    } else if (record.needsSummaryRetry()) {
+                    } else if (retry && editing == null) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
-                            Caption("自动整理未完成")
-                            TextButton(enabled = draft == null, onClick = onRetry) { Text("重试") }
+                            Box(Modifier.weight(1f)) {
+                                Caption(if (record.summary.isNullOrBlank()) "自动整理未完成" else "整理未完成，已保留原文。")
+                            }
+                            TextButton(onClick = organize) { Text("重试") }
                         }
                     }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    Caption("过程记忆就是下一轮真正注入给 AI 的文本。")
+                    Caption("仅估算这段记忆的长度，实际发送量取决于聊天上下文。")
                 }
             }
             item {
@@ -142,6 +175,7 @@ internal fun McpTaskRecordSheet(
                 Caption("点击工具卡片展开详情，最多保留最近 120 步")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(null to "全部", McpTaskStepKind.TOOL to "工具动作", McpTaskStepKind.AI to "AI 发言")
+                        .filter { (kind, _) -> kind != McpTaskStepKind.AI || hasLegacyReplies }
                         .forEach { (kind, title) ->
                             FilterChip(
                                 selected = filter == kind, onClick = { filter = kind },
@@ -157,7 +191,78 @@ internal fun McpTaskRecordSheet(
 }
 
 internal fun McpTaskRecord.needsSummaryRetry(): Boolean =
-    !active && summary.isNullOrBlank() && (summaryFailed || steps.isNotEmpty() || rollingNotes.isNotEmpty())
+    !active && (summaryFailed || (summary.isNullOrBlank() &&
+        (steps.isNotEmpty() || rollingNotes.isNotEmpty() || archivedNotes.isNotEmpty() || archivedActions.isNotEmpty())))
+
+internal fun taskMemoryTokens(text: String): Int =
+    text.trim().takeIf { it.isNotEmpty() }?.let(::estimateCompressionTokens) ?: 0
+
+@Composable
+private fun TaskMemoryHeader(
+    text: String,
+    editing: Boolean,
+    expanded: Boolean,
+    onToggle: (() -> Unit)?,
+    compressing: Boolean,
+    showOrganize: Boolean,
+    onOrganize: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    val count = remember(text) { taskMemoryTokens(text) }
+    val title: @Composable () -> Unit = {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.align(Alignment.CenterVertically)) {
+                Text("精简过程记忆", style = MaterialTheme.typography.titleSmall)
+                if (onToggle != null) {
+                    IconButton(onClick = onToggle, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            if (expanded) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01,
+                            if (expanded) "收起过程记忆" else "展开过程记忆",
+                            Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            Surface(
+                modifier = Modifier.align(Alignment.CenterVertically),
+                shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Text(
+                    if (editing) "草稿 · 约 $count tokens" else "约 $count tokens",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+    }
+    val actions: @Composable () -> Unit = {
+        Row {
+            val padding = PaddingValues(horizontal = 7.dp)
+            if (showOrganize && !compressing) {
+                TextButton(onClick = onOrganize, contentPadding = padding) { Text("重新整理") }
+            }
+            TextButton(onClick = onEdit, enabled = !compressing, contentPadding = padding) { Text("编辑") }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val rowWidth = (if (showOrganize) 324.dp else 260.dp) * LocalDensity.current.fontScale +
+            if (onToggle != null) 32.dp else 0.dp
+        if (editing) {
+            title()
+        } else if (maxWidth < rowWidth) {
+            Column(Modifier.fillMaxWidth()) {
+                title()
+                Box(Modifier.align(Alignment.End)) { actions() }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                title()
+                actions()
+            }
+        }
+    }
+}
 
 @Composable
 private fun Caption(text: String) {
@@ -207,24 +312,38 @@ private fun TaskBilling(record: McpTaskRecord) {
 }
 
 @Composable
-private fun TaskMemory(progress: String) {
+private fun TaskMemory(progress: String, expanded: Boolean, onOverflow: (Boolean) -> Unit) {
     if (progress.isBlank()) {
         Caption("还没有重要进展")
         return
     }
     val accent = MaterialTheme.colorScheme.primary
+    val memory = remember(progress, accent) {
+        buildAnnotatedString {
+            progress.lineSequence().filter(String::isNotBlank).forEachIndexed { index, line ->
+                if (index != 0) append("\n")
+                val content = line.trim().removePrefix("-").trimStart()
+                val colon = content.indexOf('：')
+                append("- ")
+                if (colon > 0) {
+                    withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Medium)) {
+                        append(content.take(colon + 1))
+                    }
+                    append(content.drop(colon + 1))
+                } else {
+                    append(content)
+                }
+            }
+        }
+    }
     SelectionContainer {
         Text(
-            buildAnnotatedString {
-                progress.lines().filter(String::isNotBlank).forEachIndexed { index, line ->
-                    if (index != 0) append("\n")
-                    val content = line.trim().removePrefix("-").trimStart()
-                    val colon = content.indexOf('：')
-                    append("- ")
-                    withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Medium)) {
-                        append(if (colon > 0) content.take(colon + 1) else "进展：")
-                    }
-                    append(if (colon > 0) content.drop(colon + 1) else content)
+            memory,
+            maxLines = if (expanded) Int.MAX_VALUE else 4,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { layout ->
+                if (!expanded) {
+                    onOverflow(layout.hasVisualOverflow || (layout.lineCount > 0 && layout.isLineEllipsized(layout.lineCount - 1)))
                 }
             },
             style = MaterialTheme.typography.bodyMedium,
@@ -241,8 +360,12 @@ private fun TaskStep(step: McpTaskStepRecord) {
     }
     if (step.kind == McpTaskStepKind.AI) {
         TaskPanel {
-            Caption("$time · AI 发言")
-            SelectionContainer { Text(step.summaryText, style = MaterialTheme.typography.bodyMedium) }
+            Caption("$time · " + stringResource(
+                if (step.deliveredToChat) R.string.mcp_task_ai_delivered else R.string.mcp_task_ai_reply,
+            ))
+            SelectionContainer {
+                Text(step.summaryText, modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium)
+            }
         }
         return
     }
@@ -279,8 +402,8 @@ private fun TaskStep(step: McpTaskStepRecord) {
                     Icon(if (expanded) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01, null, Modifier.size(16.dp))
                 }
                 if (!expanded) Text(
-                    step.argumentsJson?.takeIf { it.isNotBlank() && it != "{}" } ?: step.summaryText,
-                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    step.toolActionPreview(),
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
             if (expanded) StepDetails(step)

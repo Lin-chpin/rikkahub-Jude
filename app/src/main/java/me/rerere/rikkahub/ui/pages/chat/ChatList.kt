@@ -156,6 +156,9 @@ private data class ActiveMessageSearch(
     val markdownTarget: MarkdownSearchTarget,
 )
 
+internal fun List<MessageNode>.chatTaskRows(selecting: Boolean = false, targetId: Uuid? = null): List<MessageNode> =
+    if (selecting) this else filterNot { it.id != targetId && it.currentMessage.mcpTaskRecord()?.active == true }
+
 @Composable
 fun ChatList(
     innerPadding: PaddingValues,
@@ -437,10 +440,10 @@ private fun ChatListNormal(
             .flatMap { it.models }
             .associateBy { it.id }
     }
-    val displayedMessageNodes = if (showCompressedMessages) {
-        conversation.messageNodes
-    } else {
-        conversation.visibleMessageNodes
+    val history = if (showCompressedMessages) conversation.messageNodes else conversation.visibleMessageNodes
+    val targetId = pendingJumpNodeId ?: routeJumpNodeId ?: highlightedNodeId
+    val displayedMessageNodes = remember(history, selecting, targetId) {
+        history.chatTaskRows(selecting, targetId)
     }
     val displayItems = remember(displayedMessageNodes) {
         displayedMessageNodes.groupAssistantToolContinuations()
@@ -948,7 +951,8 @@ private fun ChatListPreview(
         conversation.compressedMessageNodeIds,
         showCompressedMessages
     ) {
-        if (showCompressedMessages) conversation.messageNodes else conversation.visibleMessageNodes
+        val history = if (showCompressedMessages) conversation.messageNodes else conversation.visibleMessageNodes
+        history.chatTaskRows()
     }
 
     // Keep search results tied to message identity; the normal list resolves its current index after switching back.

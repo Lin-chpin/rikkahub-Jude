@@ -39,36 +39,37 @@ internal fun pollTargets(settings: Settings): List<PollTarget> =
         PollTarget(server.id, tool.name)
     }
 
-// Always drain the old writer before closing cards, including when the parent scope is cancelled.
+// Always drain the old writer before closing the card, including when the parent scope is cancelled.
 internal suspend fun closePollingSession(
     session: PollingSession?,
     running: Job?,
     finish: suspend (Uuid, String) -> Unit,
 ) = withContext(NonCancellable) {
     running?.cancelAndJoin()
-    if (session != null) {
-        for (window in session.windows) {
-            // One deleted or unavailable window must not strand the other cards.
-            runCatching { finish(window, session.taskId) }
-        }
+    if (session != null && session.cardSaved) {
+        session.boundConversationId?.let { window -> runCatching { finish(window, session.taskId) } }
     }
 }
 
-// Cancel only the current polling loop. Its supervisor keeps probing for a different session.
+
 internal suspend fun runUntilManualEnd(
     queue: McpPollingCoordinator,
     onEnd: suspend (PollingSession) -> Unit,
+    onStopping: () -> Unit = {},
     poll: suspend () -> Unit,
 ): Boolean {
     var stopped: PollingSession? = null
     try {
         coroutineScope {
             val loop = coroutineContext.job
-            val unsubscribe = McpTaskControl.listen { taskId ->
+            val unsubscribe = McpTaskControl.listen { window, taskId ->
                 val current = queue.session
-                if (current != null && current.taskId == taskId && loop.isActive) {
+                if (current != null && current.boundConversationId == window &&
+                    current.taskId == taskId && loop.isActive
+                ) {
                     current.manuallyEnded = true
                     stopped = current
+                    onStopping()
                     loop.cancel()
                 }
             }
@@ -83,10 +84,57 @@ internal suspend fun runUntilManualEnd(
         currentCoroutineContext().ensureActive()
         val previous = stopped ?: throw error
         if (queue.session === previous) {
-            queue.endManually()
+            queue.stopUntilNextSession()
             withContext(NonCancellable) { onEnd(previous) }
         }
         return true
+    }
+}
+
+internal class PollBinding(val initial: ActivatedPollTarget, private val clear: (Uuid, Long) -> Unit) {
+    private var sequence = initial.activationSequence
+    @Volatile var endReason: McpSessionEndReason? = null
+        private set
+    @Volatile var stopReason: String? = null
+        private set
+
+    @Synchronized fun renew(next: ActivatedPollTarget): Boolean {
+        if (stopReason != null || next.conversationId != initial.conversationId || next.target != initial.target) return false
+        sequence = next.activationSequence
+        return true
+    }
+
+    // Freeze the sequence before draining writers. A new call during cleanup owns a new loop.
+    @Synchronized fun stop(reason: String = "window_unbound", end: McpSessionEndReason? = null) {
+        if (stopReason != null) return
+        endReason = end
+        stopReason = reason
+        clear(initial.target.server, sequence)
+    }
+}
+
+internal class PollingJobs(private val clear: (Uuid, Long) -> Unit) {
+    private data class Running(val binding: PollBinding, val job: Job)
+    private val sessions = mutableMapOf<PollTarget, Running>()
+
+    suspend fun reconcile(
+        selected: List<ActivatedPollTarget>,
+        current: (ActivatedPollTarget) -> Boolean,
+        launch: (PollBinding) -> Job,
+    ) {
+        val desired = selected.associateBy { it.target }
+        for ((target, running) in sessions.toMap()) {
+            val next = desired[target]
+            if (next != null && running.job.isActive && running.binding.renew(next)) continue
+            running.binding.stop(if (next == null) "bound_window_invalid" else "window_unbound")
+            running.job.cancelAndJoin()
+            sessions.remove(target)
+        }
+        // A call or a revocation can arrive while the previous window is closing.
+        for (next in selected) if (next.target !in sessions && current(next)) {
+            val binding = PollBinding(next, clear)
+            sessions[next.target] = Running(binding, launch(binding))
+        }
     }
 }
 
@@ -94,9 +142,7 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
     private val manager by lazy { GlobalContext.get().get<McpManager>() }
     private val settings by lazy { GlobalContext.get().get<SettingsStore>() }
     private val pauses by lazy { McpPollingPause(app.getSharedPreferences("mcp_poll_sessions", Context.MODE_PRIVATE)) }
-    private val sessions = mutableMapOf<PollTarget, Job>()
-    private val refresh = MutableStateFlow(0L)
-    private val retiring = mutableSetOf<PollTarget>()
+    private val jobs by lazy { PollingJobs(manager::clearManualActivation) }
     private val watching = mutableSetOf<PollTarget>()
 
     fun observe(scope: CoroutineScope) {
@@ -108,27 +154,31 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
                         retryKeepAlive()
                     }
                 }
-                combine(settings.settingsFlow, manager.connectionTokens, manager.manualToolActivity, refresh) { state, _, _, _ -> state }
-                    .collect { state ->
-                        if (!state.init) reconcile(this, state)
-                    }
+                try {
+                    combine(settings.settingsFlow, manager.connectionTokens, manager.manualToolActivity) { _, _, _ -> Unit }
+                        .collect { if (!settings.settingsFlow.value.init) reconcile(this) }
+                } finally {
+                    manager.setKeepAliveServers(emptySet())
+                }
             }
         }
     }
 
-    private suspend fun reconcile(scope: CoroutineScope, state: Settings) {
-        val selected = pauses.select(state, sessions.keys.toList(),
-            manager.connectionTokens.value, manager.manualToolActivity.value)
-        for (target in sessions.keys.toList()) {
-            val job = sessions.getValue(target)
-            if (retiring.remove(target) || target !in selected || job.isCompleted) {
-                sessions.remove(target)
-                job.cancelAndJoin()
-            }
+    private suspend fun reconcile(scope: CoroutineScope) {
+        val state = settings.settingsFlow.value
+        val activity = manager.manualToolActivity.value
+        val selected = pauses.select(state, manager.connectionTokens.value, activity)
+        // Do not save calls to a disabled or non-polling server for a future settings change.
+        val eligible = pollTargets(state).mapTo(mutableSetOf()) { it.server }
+        activity.forEach { (server, activation) ->
+            if (server !in eligible) manager.clearManualActivation(server, activation.sequence)
         }
-        manager.setKeepAliveServers(selected.mapTo(mutableSetOf()) { it.server })
-        for (target in selected) if (target !in sessions) {
-            sessions[target] = scope.launch(Dispatchers.IO) { runTarget(target) }
+        manager.setKeepAliveServers(selected.mapTo(mutableSetOf()) { it.target.server })
+        jobs.reconcile(selected, current = { next ->
+            manager.manualToolActivity.value[next.target.server]?.sequence == next.activationSequence &&
+                next.target in pollTargets(settings.settingsFlow.value)
+        }) { binding ->
+            scope.launch(Dispatchers.IO) { runTarget(binding) }
         }
     }
 
@@ -142,76 +192,77 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
         }
     }
 
-    private suspend fun runTarget(target: PollTarget) {
+    private suspend fun runTarget(binding: PollBinding) {
+        val (target, id) = binding.initial
         val queue = McpPollingCoordinator(System.currentTimeMillis())
         val stats = PollStats(target, queue, DiagnosticConversationTags(app)::tag)
-        val inference = McpPollingInference(app)
-        stats.event("started")
+        val inference = McpPollingInference()
+        stats.event("started", conversationId = id)
         try {
-            while (currentCoroutineContext().isActive) {
-                val restart = runUntilManualEnd(queue, onEnd = { previous ->
-                    setWatching(target, false)
-                    stats.event("watch_session_reset", endReason = McpSessionEndReason.MANUAL_END)
-                    closePollingSession(previous, null, inference::finish)
-                }) {
-                    while (true) {
-                        try {
-                            loop(target, queue, stats, inference)
-                            break
-                        } catch (error: Exception) {
-                            currentCoroutineContext().ensureActive()
-                            stats.event("tick_failed", error = error)
-                            delay(30000)
-                        }
-                    }
-                }
-                if (!restart) break
+            runUntilManualEnd(queue, onEnd = { previous ->
+                closePollingSession(previous, null, inference::finish)
+            }, onStopping = {
+                binding.stop(end = McpSessionEndReason.MANUAL_END)
+            }) {
+                loop(binding, queue, stats, inference)
             }
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (binding.stopReason == null) stats.event("tick_failed", error = error)
         } finally {
+            binding.stop()
             withContext(NonCancellable) {
-                closePollingSession(queue.session, null, inference::finish)
                 setWatching(target, false)
-                stats.event("stopped", if (queue.failures >= 20) "consecutive_failures" else "mcp_disabled")
+                closePollingSession(queue.session, null, inference::finish)
+                // Event snapshots traverse the queue. Wait for the loop and its writers to exit.
+                binding.endReason?.let { end ->
+                    val stage = if (end == McpSessionEndReason.EXPIRED_3H) "watch_expired" else "watch_session_reset"
+                    stats.event(stage, endReason = end)
+                }
+                stats.event("stopped", binding.stopReason)
             }
         }
     }
 
     private suspend fun loop(
-        target: PollTarget,
+        binding: PollBinding,
         queue: McpPollingCoordinator,
         stats: PollStats,
         inference: McpPollingInference,
-    ) = coroutineScope {
+    ): Unit = coroutineScope {
+        val (target, id) = binding.initial
         val job = currentCoroutineContext().job
-        fun sessionActive() = job.isActive && !queue.expired(System.currentTimeMillis())
+        fun sessionActive() = job.isActive && binding.stopReason == null &&
+            manager.manualToolActivity.value[target.server]?.conversationId == id &&
+            System.currentTimeMillis() < queue.deadline
+        fun stop(reason: String, end: McpSessionEndReason? = null): Nothing {
+            binding.stop(reason, end)
+            job.cancel()
+            throw CancellationException(reason)
+        }
+        fun checkDeadline() {
+            val now = System.currentTimeMillis()
+            if (now >= queue.deadline) {
+                if (queue.expired(now)) stop("expired_3h", McpSessionEndReason.EXPIRED_3H)
+                stop("window_unbound", McpSessionEndReason.IDLE_15M)
+            }
+        }
+        launch {
+            inference.awaitInvalidation(target, id)
+            stop("bound_window_invalid")
+        }
         var nextTick = 0L
         var running: Deferred<Pair<PollResult, Long>>? = null
         var batch = emptyList<UIMessagePart>()
-        suspend fun close(previous: PollingSession, event: String, endReason: McpSessionEndReason) = withContext(NonCancellable) {
-            closePollingSession(previous, running, inference::finish)
-            running = null
-            batch = emptyList()
-            setWatching(target, false)
-            stats.event(event, endReason = endReason)
-        }
-
-        suspend fun advance(now: Long) {
-            val previous = queue.session
-            if (queue.resetIfIdle(now)) {
-                if (previous != null) close(previous, "watch_session_reset", McpSessionEndReason.IDLE_15M)
-            } else if (previous != null && queue.expired(now)) {
-                queue.discardExpiredBatch()
-                close(previous, "watch_expired", McpSessionEndReason.EXPIRED_3H)
-            }
-        }
 
         while (true) {
             ensureActive()
-            advance(System.currentTimeMillis())
+            checkDeadline()
             val completed = running
             if (completed?.isCompleted == true) {
                 val (outcome, finishedAt) = completed.await()
                 stats.event(queue.finishInference(outcome, batch, finishedAt))
+                if (outcome == PollResult.BUSY) setWatching(target, queue.hasMaterial || queue.hasPendingWork)
                 running = null
                 batch = emptyList()
             }
@@ -219,24 +270,22 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
                 val token = manager.connectionToken(target.server)
                 val activity = manager.manualToolActivity.value[target.server]
                 try {
-                    val assistant = inference.pollingAssistant(target.server)
-                    if (assistant == null) {
-                        delay(1000)
-                        continue
-                    }
-                    val result = withTimeoutOrNull(45000) {
+                    val assistant = inference.pollingAssistant(target, id) ?: stop("bound_window_invalid")
+                    val result = withTimeoutOrNull((queue.deadline - System.currentTimeMillis()).coerceAtMost(45000L)) {
                         manager.callToolWithMeta(target.server, target.tool, JsonObject(emptyMap()),
                             suppressContentLogs = true, temporaryImages = true, polling = true,
-                            backgroundAssistantId = assistant, sessionActive = { job.isActive })
+                            backgroundAssistantId = assistant, sessionActive = { sessionActive() })
                     } ?: throw java.net.SocketTimeoutException()
-                    val now = System.currentTimeMillis()
-                    advance(now)
+                    checkDeadline()
+                    if (McpPollingMeta(result.meta).sessionEnded) stop("window_unbound", McpSessionEndReason.MCP_SESSION_ENDED)
                     val previous = queue.session
-                    val has = queue.accept(result.meta, result.parts, now)
+                    val has = queue.accept(result.meta, result.parts, System.currentTimeMillis())
+                    queue.session?.bind(id)
                     if (previous != null && previous !== queue.session) {
-                        val reason = if (McpPollingMeta(result.meta).sessionEnded) McpSessionEndReason.MCP_SESSION_ENDED
-                            else McpSessionEndReason.SESSION_SWITCHED
-                        close(previous, "watch_session_reset", reason)
+                        closePollingSession(previous, running, inference::finish)
+                        running = null
+                        batch = emptyList()
+                        stats.event("watch_session_reset", endReason = McpSessionEndReason.SESSION_SWITCHED)
                     }
                     stats.event(if (has) "tick_buffered" else "tick_skipped", has = has, meta = result.meta != null)
                 } catch (error: Exception) {
@@ -244,48 +293,35 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
                     queue.failed(pollingErrorCategory(error))
                     stats.event("tick_failed", error = error)
                     if (queue.failures >= 20) {
-                        running?.cancelAndJoin()
-                        running = null
-                        batch = emptyList()
-                        val paused = withContext(Dispatchers.Main.immediate) {
-                            val current = manager.connectionTokens.value[target.server]
-                            if ((current != null && current !== token) || manager.manualToolActivity.value[target.server] != activity) {
-                                false
+                        withContext(Dispatchers.Main.immediate) {
+                            if (activity != null && manager.manualToolActivity.value[target.server] == activity &&
+                                activity.conversationId == id) {
+                                pauses.pause(target.server, token, activity.sequence)
+                                binding.stop("consecutive_failures")
                             } else {
-                                pauses.pause(target.server, token, activity)
-                                retiring.add(target)
-                                refresh.value++
-                                true
+                                // A successful manual call superseded this failing request.
+                                queue.clearFailures()
                             }
                         }
-                        if (paused) return@coroutineScope
-                        queue.clearFailures()
+                        if (binding.stopReason != null) stop("consecutive_failures")
                     }
                 }
-                advance(System.currentTimeMillis())
+                checkDeadline()
                 setWatching(target, queue.hasMaterial || queue.hasPendingWork)
                 nextTick = SystemClock.elapsedRealtime() + queue.backoffPollSec * 1000
             }
             if (running == null && queue.ready(System.currentTimeMillis())) {
-                val id = try {
-                    inference.resolveActiveConversation(target.server)
-                } catch (error: Exception) {
-                    ensureActive()
-                    stats.event("inference_failed", error = error)
-                    null
-                }
-                if (id != null && inference.idle(id) && sessionActive()) {
-                    val session = queue.session ?: continue
+                val session = queue.session ?: continue
+                if (inference.validateBoundConversation(target, id) == null) stop("bound_window_invalid")
+                if (inference.idle(id) && sessionActive()) {
                     val taken = queue.takeBatch(System.currentTimeMillis(), true) ?: continue
                     batch = taken.parts
                     stats.event("inference_triggered", conversationId = id, urgent = taken.hasUrgent)
                     running = async {
                         val outcome = try {
-                            withTimeoutOrNull(180000) {
-                                inference.run(target, id, taken, session, stats) {
-                                    queue.session === session && sessionActive()
-                                }
-                            } ?: PollResult.FAILED
+                            inference.run(target, id, taken, session, stats) {
+                                queue.session === session && sessionActive()
+                            }
                         } catch (error: Exception) {
                             ensureActive()
                             PollResult.FAILED
@@ -294,7 +330,7 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
                     }
                 }
             }
-            delay((nextTick - SystemClock.elapsedRealtime()).coerceIn(100L, 1000L))
+            delay(minOf(queue.deadline - System.currentTimeMillis(), (nextTick - SystemClock.elapsedRealtime()).coerceIn(100L, 1000L)))
         }
     }
 }

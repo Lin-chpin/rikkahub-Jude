@@ -17,6 +17,7 @@ import me.rerere.rikkahub.data.voice.ChatVoiceReplyAudioGenerator
 import me.rerere.rikkahub.data.voice.ChatVoiceReplyMaterializer
 import me.rerere.rikkahub.service.StorageCleanupService
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.UnreadConversationTracker
 import me.rerere.rikkahub.service.MomentsNotifications
 import me.rerere.rikkahub.service.MomentsReplyProcessor
 import me.rerere.rikkahub.service.ModelCatalogAutoSync
@@ -117,8 +118,10 @@ val appModule = module {
         AILoggingManager()
     }
 
+    single { UnreadConversationTracker.create(get(), get(), get(), get()) }
     single {
         ChatService(
+            unreadTracker = get(),
             context = get(),
             appScope = get(),
             settingsStore = get(),

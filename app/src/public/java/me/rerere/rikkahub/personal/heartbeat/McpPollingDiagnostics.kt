@@ -8,6 +8,7 @@ import me.rerere.common.android.DiagnosticEventKind
 import me.rerere.common.android.McpSessionEndReason
 import me.rerere.common.android.DiagnosticField.*
 import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.sanitizedMcpStopReason
 import me.rerere.common.android.DiagnosticValue.*
 import me.rerere.rikkahub.data.ai.ToolExecutionException
 import me.rerere.rikkahub.data.ai.mcp.putMcpFailure
@@ -157,10 +158,12 @@ internal class PollStats(
     private var errorCategory: String? = null
     @Volatile private var conversationTag: String? = null
 
-    fun cardUpdated(record: McpTaskRecord, conversationId: Uuid) {
+    fun cardUpdated(record: McpTaskRecord, conversationId: Uuid, delivered: Boolean, notificationAction: String) {
         McpPollingDiagnostics.cardUpdated(snapshotKey, conversationId, record)
         DiagnosticLogStore.record(DiagnosticEventKind.MCP_POLLING, buildMap {
             put(STAGE, EnumValue("task_card_updated"))
+            put(REPLY_DELIVERED_TO_CHAT, BooleanValue(delivered))
+            put(REPLY_NOTIFICATION_ACTION, EnumValue(notificationAction))
             conversationTag?.let { put(CONVERSATION_TAG, ConversationTagValue(it)) }
             put(CACHE_PREFIX_SHARED, BooleanValue(true))
             protocol?.let { put(POLL_PROTOCOL_FORMAT, EnumValue(it)) }
@@ -185,11 +188,16 @@ internal class PollStats(
         endReason: McpSessionEndReason? = null,
         urgent: Boolean? = null,
     ) {
+        if (stage == "started" || stage == "inference_triggered") {
+            // The snapshot bypasses event sanitization. Never reuse a previous target if tagging fails.
+            conversationTag = conversationId?.let { id ->
+                runCatching { tagConversation(id) }.getOrNull()?.takeIf { it.matches(Regex("[0-9a-f]{24}")) }
+            }
+        }
         when (stage) {
             "watch_session_reset", "watch_expired" -> {
                 if (endReason != null) lastSessionEndReason = endReason
                 memoriesLoaded = 0
-                conversationTag = null
             }
             "tick_buffered", "tick_skipped", "tick_failed" -> {
                 errorCategory = error?.let(::pollingErrorCategory)
@@ -200,10 +208,6 @@ internal class PollStats(
                 memoriesLoaded = 0
                 inferences++
                 if (urgent == true) urgentInferences++
-                // The snapshot bypasses event sanitization. Never reuse a previous target if tagging fails.
-                conversationTag = conversationId?.let { id ->
-                    runCatching { tagConversation(id) }.getOrNull()?.takeIf { it.matches(Regex("[0-9a-f]{24}")) }
-                }
             }
             "inference_pass" -> passes++
             "inference_replied" -> replies++
@@ -262,7 +266,7 @@ internal class PollStats(
             put("consecutiveErrors", queue.failures)
             put("lastTickAtMs", lastTick)
             put("lastInferenceAtMs", queue.lastInference ?: 0L)
-            put("lastStopReason", reason ?: "")
+            put("lastStopReason", sanitizedMcpStopReason(reason).orEmpty())
             put("last_session_end_reason", lastSessionEndReason?.code.orEmpty())
             put("buffered_urgent_count", queue.urgentCount)
             put("urgent_inference_count", urgentInferences)
@@ -274,5 +278,9 @@ internal fun scheduleSnapshot(plans: List<HeartbeatSchedulePlan>) = buildJsonObj
     val enabled = plans.filter { it.enabled }
     put("totalCount", plans.size)
     put("enabledCount", enabled.size)
+    val current = plans.count { it.targetScope == HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT }
+    put("currentChatCount", current)
+    put("latestChatCount", plans.size - current)
+    put("boundConversationCount", plans.count { it.boundConversationId() != null })
     put("nextWakeAtMs", enabled.flatMap { it.wakeAtMillis }.minOrNull() ?: 0L)
 }

@@ -1,14 +1,14 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.ai.tools.runtime.ToolRuntimeOptions
+import me.rerere.rikkahub.data.ai.tools.runtime.ToolRuntimeSession
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
-import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
@@ -41,64 +41,27 @@ class VoiceToolOnDemandTest {
     fun voiceSchemaAndDirectorGuidanceAreResidentWithOrWithoutMcpTools() {
         for (mcpCount in listOf(0, 1, 41)) {
             val fixture = fixture(mcpCount = mcpCount)
-            val initial = fixture.session.toolsForStep(emptyList())
+            val initial = fixture.session.exposedTools()
             val voice = initial.single { it.name == CHAT_VOICE_REPLY_TOOL_NAME }
             assertSame(fixture.voiceTool, voice)
             assertTrue(DIRECTOR_GUIDANCE in voice.description)
             assertTrue(DIRECTOR_GUIDANCE in voice.parameters().toString())
-            assertEquals(mcpCount > 0, initial.any { it.name == "load_tools" })
-            val index = fixture.session.dynamicPrompt(emptyList())
+            assertEquals(mcpCount > 0, initial.any { it.name == "mcp_call" })
+            assertFalse(initial.any { it.name == "load_tools" || it.name.startsWith("mcp__") })
+            val index = fixture.session.systemPrompt()
             assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in index)
             assertFalse(DIRECTOR_GUIDANCE in index)
-            assertTrue(fixture.session.activatedTools.isEmpty())
         }
     }
 
     @Test
-    fun completedVoiceHistoryKeepsDynamicCatalogStable() {
-        val fixture = fixture(mcpCount = 13)
-        val history = listOf(
-            userMessage(),
-            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
-                UIMessagePart.Tool("voice-1", CHAT_VOICE_REPLY_TOOL_NAME, "{}", listOf(UIMessagePart.Text("accepted"))),
-            )),
-            userMessage(),
-        )
-        assertEquals(fixture.session.toolsForStep(emptyList()), fixture.session.toolsForStep(history))
-        assertEquals(fixture.session.dynamicPrompt(emptyList()), fixture.session.dynamicPrompt(history))
-        assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in fixture.session.dynamicPrompt(history))
-        assertFalse(DIRECTOR_GUIDANCE in fixture.session.dynamicPrompt(history))
-    }
-
-    @Test
-    fun pendingVoiceCallsAndNewTurnsKeepTheSchema() {
-        val fixture = fixture()
-        val currentTurn = listOf(
-            userMessage(),
-            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
-                UIMessagePart.Tool("voice-1", CHAT_VOICE_REPLY_TOOL_NAME, "{}"),
-            )),
-        )
-        assertTrue(fixture.session.toolsForStep(currentTurn).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
-        assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in fixture.session.dynamicPrompt(currentTurn))
-        assertTrue(fixture.session.toolsForStep(currentTurn + userMessage()).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
-    }
-
-    @Suppress("DEPRECATION")
-    @Test
-    fun completedLegacyVoiceCallsKeepTheSchema() {
-        val fixture = fixture()
-        val history = listOf(
-            userMessage(),
-            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
-                UIMessagePart.ToolCall("voice-1", CHAT_VOICE_REPLY_TOOL_NAME, "{}"),
-            )),
-            UIMessage(role = MessageRole.TOOL, parts = listOf(
-                UIMessagePart.ToolResult("voice-1", CHAT_VOICE_REPLY_TOOL_NAME, JsonPrimitive("accepted"), buildJsonObject {}),
-            )),
-        )
-        assertTrue(fixture.session.toolsForStep(history.take(2)).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
-        assertTrue(fixture.session.toolsForStep(history).any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
+    fun residentToolReturnsAfterToolsAreTemporarilyDisabled() {
+        val session = fixture(mcpCount = 41).session
+        val initial = session.exposedTools()
+        session.prepare(false)
+        assertTrue(session.exposedTools().isEmpty())
+        session.prepare(true)
+        assertEquals(initial, session.exposedTools())
     }
 
     @Test
@@ -106,8 +69,7 @@ class VoiceToolOnDemandTest {
         for (policy in listOf(McpToolLoadingPolicy.ALWAYS_FULL, McpToolLoadingPolicy.AUTO)) {
             for (mcpCount in listOf(0, 13, 41)) {
                 val fixture = fixture(policy, mcpCount)
-                assertSame(fixture.voiceTool, fixture.session.toolsForStep(emptyList()).single { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
-                assertTrue(fixture.plan.deferredBuiltInTools.isEmpty())
+                assertSame(fixture.voiceTool, fixture.session.exposedTools().single { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
             }
         }
     }
@@ -115,12 +77,10 @@ class VoiceToolOnDemandTest {
     @Test
     fun disabledVoiceToolDoesNotCreateADynamicCatalogWithoutMcpTools() {
         val catalog = ToolCatalog()
-        val plan = catalog.createPlan(Settings(mcpToolLoadingPolicy = McpToolLoadingPolicy.ALWAYS_ON_DEMAND), Assistant(), emptyList(), 0, emptyMap())
-        assertFalse(plan.isDynamic)
-        assertTrue(plan.deferredBuiltInTools.isEmpty())
+        val plan = catalog.createPlan(Settings(mcpToolLoadingPolicy = McpToolLoadingPolicy.ALWAYS_ON_DEMAND), Assistant(), emptyList(), 0)
+        assertEquals(ToolCatalogTier.FULL_SCHEMA, plan.tier)
     }
 
-    private fun userMessage() = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("hello")))
 
     private fun fixture(policy: McpToolLoadingPolicy = McpToolLoadingPolicy.ALWAYS_ON_DEMAND, mcpCount: Int = 0): Fixture {
         val server = McpServerConfig.StreamableHTTPServer(commonOptions = McpCommonOptions(
@@ -141,12 +101,11 @@ class VoiceToolOnDemandTest {
             assistant = Assistant(mcpServers = setOf(server.id)),
             allTools = allTools,
             totalToolCount = allTools.size,
-            usageScores = emptyMap(),
         )
-        return Fixture(voiceTool, plan, DynamicToolSession(catalog, plan) { _, _, _ -> emptyList() })
+        return Fixture(voiceTool, plan, ToolRuntimeSession(plan, ToolRuntimeOptions()))
     }
 
-    private data class Fixture(val voiceTool: Tool, val plan: ToolCatalogPlan, val session: DynamicToolSession)
+    private data class Fixture(val voiceTool: Tool, val plan: ToolCatalogPlan, val session: ToolRuntimeSession)
 
     private companion object {
         const val DIRECTOR_GUIDANCE = "Private ElevenLabs voice worldbook performance rules"

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -52,8 +56,19 @@ import me.rerere.rikkahub.ui.hooks.rememberAssistantState
 import kotlin.uuid.Uuid
 
 @Composable
+internal fun UnreadConversationDot(modifier: Modifier = Modifier) {
+    Spacer(
+        modifier
+            .size(8.dp)
+            .background(Color(0xFFE53935), CircleShape)
+            .semantics { contentDescription = "Unread" }
+    )
+}
+
+@Composable
 fun AssistantPicker(
     settings: Settings,
+    unreadAssistantIds: Set<Uuid>,
     onUpdateSettings: (Settings) -> Unit,
     modifier: Modifier = Modifier,
     onClickSetting: () -> Unit,
@@ -72,11 +87,14 @@ fun AssistantPicker(
             ) {
                 Text(
                     text = state.currentAssistant.name.ifEmpty { defaultAssistantName },
+                    modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(Modifier.weight(1f))
+                if (unreadAssistantIds.any { it != state.currentAssistant.id }) {
+                    UnreadConversationDot(Modifier.padding(horizontal = 6.dp))
+                }
 
                 UIAvatar(
                     name = state.currentAssistant.name.ifEmpty { defaultAssistantName },
@@ -96,6 +114,7 @@ fun AssistantPicker(
         AssistantPickerSheet(
             settings = settings,
             currentAssistant = state.currentAssistant,
+            unreadAssistantIds = unreadAssistantIds,
             onAssistantSelected = { assistant ->
                 showPicker = false
                 state.setSelectAssistant(assistant)
@@ -111,6 +130,7 @@ fun AssistantPicker(
 private fun AssistantPickerSheet(
     settings: Settings,
     currentAssistant: Assistant,
+    unreadAssistantIds: Set<Uuid>,
     onAssistantSelected: (Assistant) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -192,6 +212,7 @@ private fun AssistantPickerSheet(
                     ) {
                         AssistantItem(
                             assistant = assistant,
+                            hasUnread = assistant.id in unreadAssistantIds,
                             defaultAssistantName = defaultAssistantName,
                             onEdit = {
                                 scope.launch {
@@ -211,6 +232,7 @@ private fun AssistantPickerSheet(
 @Composable
 private fun AssistantItem(
     assistant: Assistant,
+    hasUnread: Boolean,
     defaultAssistantName: String,
     onEdit: () -> Unit
 ) {
@@ -230,15 +252,14 @@ private fun AssistantItem(
             )
         },
         trailingContent = {
-            IconButton(
-                onClick = {
-                    onEdit()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (hasUnread) UnreadConversationDot()
+                IconButton(onClick = onEdit) {
+                    Icon(
+                        imageVector = HugeIcons.Edit03,
+                        contentDescription = null
+                    )
                 }
-            ) {
-                Icon(
-                    imageVector = HugeIcons.Edit03,
-                    contentDescription = null
-                )
             }
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),

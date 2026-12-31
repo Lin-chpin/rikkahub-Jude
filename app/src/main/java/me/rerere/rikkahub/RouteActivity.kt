@@ -150,6 +150,7 @@ import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import androidx.compose.ui.graphics.Color
 import me.rerere.rikkahub.utils.CrashHandler
+import me.rerere.rikkahub.utils.NotificationUtil
 import me.rerere.usagetracker.UsageTrackerPage
 import okhttp3.OkHttpClient
 import org.koin.android.ext.android.inject
@@ -166,6 +167,16 @@ const val EXTRA_MOMENTS_SCOPE_ID = "momentsScopeId"
 private const val STATE_MOMENTS_CONVERSATION_ID = "momentsRouteConversationId"
 private const val STATE_HEARTBEAT_CALL_ID = "heartbeatCallId"
 
+private const val STATE_MCP_REPLY = "mcpReplyConversationId"
+
+private fun Intent.mcpReplyConversationId(): Uuid? {
+    val uri = data ?: return null
+    if (uri.scheme != "rikkahub" || uri.host != "mcp-task-reply") return null
+    val segments = uri.pathSegments
+    if (segments.size != 2 || segments.first() != "open") return null
+    return Uuid.parseOrNull(segments.last())
+}
+
 private fun Intent.momentsNotificationRoute(): MomentsNotificationRoute? {
     if (!getBooleanExtra(EXTRA_OPEN_MOMENTS, false)) return null
     return MomentsNotificationRoute.parse(
@@ -180,6 +191,7 @@ class RouteActivity : ComponentActivity() {
     private val settingsStore by inject<SettingsStore>()
     private val chatService by inject<ChatService>()
     private var navStack: MutableList<NavKey>? = null
+    private var pendingMcpReply by mutableStateOf<Uuid?>(null)
     private var pendingMomentsRoute by mutableStateOf<MomentsNotificationRoute?>(null)
     private var heartbeatAnswerId by mutableStateOf<String?>(null)
     private val promptDrafts by viewModels<PromptDrafts>()
@@ -211,6 +223,11 @@ class RouteActivity : ComponentActivity() {
             startActivity(Intent(this, SafeModeActivity::class.java))
             finish()
             return
+        }
+        pendingMcpReply = if (savedInstanceState == null) {
+            intent?.mcpReplyConversationId()
+        } else {
+            savedInstanceState.getString(STATE_MCP_REPLY)?.let(Uuid::parseOrNull)
         }
         pendingMomentsRoute = if (savedInstanceState == null) {
             intent?.momentsNotificationRoute()
@@ -276,6 +293,7 @@ class RouteActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_HEARTBEAT_CALL_ID, heartbeatAnswerId)
+        outState.putString(STATE_MCP_REPLY, pendingMcpReply?.toString())
         pendingMomentsRoute?.let {
             outState.putString(STATE_MOMENTS_CONVERSATION_ID, it.conversationId.toString())
             outState.putString(EXTRA_MOMENTS_SCOPE_ID, it.scopeId?.toString())
@@ -325,8 +343,14 @@ class RouteActivity : ComponentActivity() {
             navStack?.add(Screen.SettingModels)
             intent.removeExtra(EXTRA_OPEN_MODEL_SETTINGS)
         }
+        intent.mcpReplyConversationId()?.let {
+            pendingMomentsRoute = null
+            pendingMcpReply = it
+            return
+        }
         val momentsRoute = intent.momentsNotificationRoute()
         if (momentsRoute != null) {
+            pendingMcpReply = null
             pendingMomentsRoute = momentsRoute
         } else {
             intent.getStringExtra("conversationId")?.let(Uuid::parseOrNull)?.let {
@@ -358,7 +382,7 @@ class RouteActivity : ComponentActivity() {
         val startupNotice by AppStartupNoticeRegistry.notice.collectAsStateWithLifecycle()
 
         val startScreen = remember {
-            val notificationConversationId = intent?.data?.takeIf {
+            val notificationConversationId = pendingMcpReply ?: intent?.data?.takeIf {
                 it.scheme == "rikkahub" && it.host in setOf("heartbeat-call", "heartbeat-message") &&
                     it.pathSegments.firstOrNull() == "open"
             }?.let { intent?.getStringExtra("conversationId") }?.let(Uuid::parseOrNull)
@@ -388,6 +412,19 @@ class RouteActivity : ComponentActivity() {
             } else {
                 repeat(backStack.lastIndex - existingChat) { backStack.removeLastOrNull() }
             }
+        }
+
+        val mcpReply = pendingMcpReply
+        LaunchedEffect(backStack, mcpReply) {
+            val id = mcpReply ?: return@LaunchedEffect
+            val existing = backStack.indexOfLast { (it as? Screen.Chat)?.id == id.toString() }
+            if (existing < 0) {
+                backStack.add(Screen.Chat(id.toString()))
+            } else {
+                repeat(backStack.lastIndex - existing) { backStack.removeLastOrNull() }
+            }
+            pendingMcpReply = null
+            NotificationUtil.cancelMcpTaskReply(this@RouteActivity, id)
         }
 
         val momentsRoute = pendingMomentsRoute

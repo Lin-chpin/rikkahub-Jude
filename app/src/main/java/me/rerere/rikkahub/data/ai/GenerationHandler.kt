@@ -34,6 +34,7 @@ import me.rerere.ai.provider.ProviderRequestDiagnosticContext
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.GoogleAuthType
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.usesGptChatPrefix
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.SYSTEM_PROMPT_DYNAMIC_SECTION
 import me.rerere.ai.ui.SYSTEM_PROMPT_SECTION_METADATA_KEY
@@ -47,6 +48,8 @@ import me.rerere.ai.util.GenerationRequestCorrelation
 import me.rerere.ai.util.GenerationResponseDiagnostics
 import me.rerere.ai.util.GenerationTimingTrace
 import me.rerere.ai.util.HttpException
+import me.rerere.common.http.AudioInputError
+import me.rerere.common.http.PrivateHttpFailure
 import me.rerere.ai.util.textCharacterCount
 import me.rerere.common.android.DiagnosticEventKind
 import me.rerere.common.android.DiagnosticField
@@ -56,19 +59,20 @@ import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.MessageQuoteStream
 import me.rerere.rikkahub.data.ai.transformers.MessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
+import me.rerere.rikkahub.data.ai.transformers.STICKER_PROTOCOL
 import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
-import me.rerere.rikkahub.data.ai.tools.DynamicToolSession
+import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.runtime.*
 import me.rerere.rikkahub.data.ai.tools.ToolCatalog
-import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
-import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
 import me.rerere.rikkahub.data.ai.gemini.HistoricalImageOcr
 import me.rerere.rikkahub.data.ai.gemini.historicalImageSupplementUrl
 import me.rerere.rikkahub.data.ai.gemini.withGeminiSubscriptionCompressedSummary
 import me.rerere.rikkahub.data.ai.gemini.projectHistoricalImages
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.canSuggestStickers
@@ -86,7 +90,6 @@ import me.rerere.rikkahub.data.voice.supportsVoiceCallImages
 import me.rerere.rikkahub.data.voice.supportsImageInput
 import me.rerere.common.android.recordToolImages
 import me.rerere.ai.provider.supportsAudioInput
-import me.rerere.rikkahub.data.datastore.SettingsStore
 import okhttp3.OkHttpClient
 import org.koin.core.context.GlobalContext
 import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
@@ -199,8 +202,6 @@ class GenerationHandler(
     private val conversationRepo: ConversationRepository,
     private val aiLoggingManager: AILoggingManager,
     private val toolCatalog: ToolCatalog,
-    private val toolSearchIndex: ToolSearchIndex,
-    private val toolUsageStatsStore: ToolUsageStatsStore,
 ) {
     private val diagnosticConversationTags = DiagnosticConversationTags(context)
     private val requestContextDiagnostics = RequestContextDiagnostics()
@@ -231,7 +232,7 @@ class GenerationHandler(
         runtimeUserContextPrompt: String? = null,
         requestMessageParts: List<UIMessagePart> = emptyList(),
         requestMessagePartsEnabled: suspend () -> Boolean = { true },
-        disabledToolNames: Set<String> = emptySet(),
+        runtimeOptions: ToolRuntimeOptions = ToolRuntimeOptions(),
         maxTokensOverride: Int? = null,
         providerOverride: ProviderSetting? = null,
         conversationId: Uuid? = null,
@@ -246,13 +247,17 @@ class GenerationHandler(
         quoteConversation: Conversation? = null,
         onPendingQuote: (List<UIMessage>?) -> Unit = {},
         voiceCallSummaryPrompt: String? = null,
+        mcpTaskSummaryPrompt: String? = null,
         onStepUsage: ((TokenUsage) -> Unit)? = null,
         onAfterToolsStep: (suspend (Int, List<UIMessage>, List<UIMessagePart.Tool>) -> MidTurnCompressionRefresh?)? = null,
         onBeforeToolsStep: ((List<UIMessage>) -> Unit)? = null,
+        runtimeProtocolPrompt: String? = null,
     ): Flow<GenerationChunk> = maintenance.track(flow<GenerationChunk> {
         val provider = providerOverride ?: model.findProvider(settings.providers)
             ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
+        val useGptChatPrefix = requestSource == "Normal" && provider is ProviderSetting.OpenAI &&
+            usesGptChatPrefix(model.modelId, assistant.customBodies + model.customBodies, provider.useResponseApi)
         val projectGeminiRelayToolHistory = shouldProjectGeminiRelayToolHistory(model, provider)
         val stepLimit = GenerationStepLimit(maxSteps, finalResponseAfterMaxSteps)
         val initialMessages = messages
@@ -261,6 +266,7 @@ class GenerationHandler(
         val initialPrefix = initialMessages.take(continuationBoundary)
         var stablePrefix = initialPrefix
         var activeCallSummary = voiceCallSummaryPrompt
+        var activeTaskSummary = mcpTaskSummaryPrompt
         var activeContextSummary = conversationContextSummary
         var activeUsageContextVersion = conversationUsageContextVersion
         val initialContextMessages = generationStepContextMessages(stablePrefix, continuationBoundary, initialMessages)
@@ -270,16 +276,19 @@ class GenerationHandler(
             conversationId != null && model.supportsVoiceCallImages() &&
             provider is ProviderSetting.Google && provider.authType == GoogleAuthType.GEMINI_SUBSCRIPTION
         ) {
-            HistoricalImageOcr.prepare(context, initialContextMessages, protectReferencedImages)
+            HistoricalImageOcr.prepare(context, conversationId, initialContextMessages, protectReferencedImages)
         } else {
             null
         }
         val pendingHistoricalImages = historicalImageOcr?.pending?.toMutableList() ?: mutableListOf()
+        if (pendingHistoricalImages.isNotEmpty()) HistoricalImageOcr.warm(context, pendingHistoricalImages)
+        val imageLocks = historicalImageOcr?.lockedOutcomes.orEmpty().toMutableMap()
+        val imageThumbnails = historicalImageOcr?.lockedThumbnails.orEmpty().toMutableMap()
+        val imagePreviews = historicalImageOcr?.previews.orEmpty().toMutableMap()
 
         var messages: List<UIMessage> = initialMessages
         var startNewAssistantMessagePending = startNewAssistantMessage
         val repetitionGuard = if (assistant.streamOutput) StreamRepetitionGuard() else null
-        val allToolDefinitions = tools.filterNot { it.name == "memory_tool" || it.name == "emergent_memory" }
         val activeMemories = if (assistant.enableMemory && includeMemoriesInPrompt) {
             memories ?: memoryRepo.getMemories(me.rerere.rikkahub.data.model.MemoryScope.assistant(assistant.id))
         } else emptyList()
@@ -288,35 +297,32 @@ class GenerationHandler(
             recall.select(settings, model, assistant, initialMessages, conversationId, conversationLorebookIds,
                 assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank())
         } else emptySet()
-        val dynamicSession = if ((requestSource.equals("Normal", ignoreCase = true) ||
-                requestSource.equals("Heartbeat", ignoreCase = true)) && voiceCallTiming == null) {
-            val plan = toolCatalog.createPlan(
-                settings = settings,
-                assistant = assistant,
-                allTools = allToolDefinitions,
-                totalToolCount = allToolDefinitions.size + model.tools.size,
-                usageScores = toolUsageStatsStore.decayedScores(),
-            )
-            DynamicToolSession(
-                catalog = toolCatalog,
-                plan = plan,
-                searchTools = { query, allowedIds, limit ->
-                    toolSearchIndex.search(query, allowedIds, limit, settings)
-                },
-            )
-        } else {
-            null
-        }
+        val session = ChatToolFactory.runtime(
+            settings, assistant, tools, runtimeOptions, toolCatalog, model.tools.size,
+        )
 
         val conversationTag = conversationId?.let { runCatching { diagnosticConversationTags.tag(it) }.getOrNull() }
         val turn = diagnosticTurn ?: messages.count { it.role == MessageRole.USER }
-        val audioFallback = AudioInputFallback(requestSource, onInputWarning)
+        val audioFallback = AudioInputFallback(requestSource, onInputWarning) {
+            var disabled = false
+            GlobalContext.get().get<SettingsStore>().update { latest ->
+                val providers = latest.providers.disableRejectedAudio(model, provider) ?: return@update latest
+                disabled = true
+                latest.copy(providers = providers)
+            }
+            disabled
+        }
         for (stepIndex in 0 until stepLimit.requestCount) {
             val correlation = GenerationRequestCorrelation(conversationTag, turn, stepIndex)
             val diagnostics = if (requestSource == "Normal") {
                 GenerationResponseDiagnostics(correlation, model.id.toString())
             } else null
+            val toolLog = ToolDiagnostics(session.mode, requestSource, model.id.toString(), correlation, diagnostics)
             val timing = GenerationTimingTrace(
+                recordSummary = { fields ->
+                    val last = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
+                    toolLog.summary(fields, last?.getTools().orEmpty().filterNot { it.isExecuted })
+                },
                 scope = "generation:$conversationId:$stepIndex",
                 request = correlation,
                 response = diagnostics,
@@ -324,50 +330,66 @@ class GenerationHandler(
             timing.mark("step_started")
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
-            if (!suppressContentLogs) Log.i(TAG, "generateInternal: build tools($assistant)")
             val contextMessages = generationStepContextMessages(stablePrefix, continuationBoundary, messages)
-            val continuedImageOcr = if (stepIndex > 0 && historicalImageOcr != null) {
-                val continuationMessages = contextMessages.drop(stablePrefix.size)
-                if (continuationMessages.isNotEmpty()) {
-                    HistoricalImageOcr.prepare(context, continuationMessages, protectReferencedImages)
+            val projectedHistory = if (historicalImageOcr != null && conversationId != null) {
+                val continued = if (stepIndex > 0) {
+                    val tail = contextMessages.drop(stablePrefix.size)
+                    if (tail.isEmpty()) null else HistoricalImageOcr.prepare(
+                        context, conversationId, tail, protectReferencedImages,
+                    )
                 } else null
-            } else null
-            continuedImageOcr?.pending?.let(pendingHistoricalImages::addAll)
-            val projectedHistory = historicalImageOcr?.let {
-                contextMessages.projectHistoricalImages(
-                    previews = it.previews + continuedImageOcr?.previews.orEmpty(),
+                if (continued != null) {
+                    imageLocks.putAll(continued.lockedOutcomes)
+                    imageThumbnails.putAll(continued.lockedThumbnails)
+                    imagePreviews.putAll(continued.previews)
+                    pendingHistoricalImages.addAll(continued.pending)
+                    if (continued.pending.isNotEmpty()) HistoricalImageOcr.warm(context, continued.pending)
+                }
+                fun project() = contextMessages.projectHistoricalImages(
+                    previews = imagePreviews,
                     protectReferencedImages = protectReferencedImages,
                     supplementImageUrl = historicalImageSupplementUrl,
+                    lockedOutcomes = imageLocks,
+                    lockedThumbnails = imageThumbnails,
                 )
-            }
-            projectedHistory?.takeIf { it.replacedImages > 0 || it.thumbnailBytes > 0 || it.omittedImages > 0 }?.let {
-                Log.i(
-                    "HistoricalImageOcr",
-                    "replaced_images=${it.replacedImages} thumbnail_bytes=${it.thumbnailBytes} omitted_images=${it.omittedImages}",
-                )
-            }
-            val selectedTools = if (stepLimit.allowsTools(stepIndex)) {
-                if (stepIndex == 0 && !resumesPendingTools && requestSource.equals("Normal", ignoreCase = true)) {
-                    dynamicSession?.preloadForFirstRequest(contextMessages, toolSearchIndex::searchForPreload)
+                var projection = project()
+                if (projection.newlyLocked.isNotEmpty()) {
+                    val winners = HistoricalImageOcr.lockProjections(context, conversationId, projection.newlyLocked)
+                    imageLocks.putAll(projection.newlyLocked)
+                    if (winners != null) {
+                        imageLocks.putAll(winners.lockedOutcomes)
+                        imageThumbnails.putAll(winners.lockedThumbnails)
+                        projection = project()
+                    }
                 }
-                dynamicSession?.toolsForStep(contextMessages) ?: allToolDefinitions
-            } else {
-                emptyList()
-            }
-            val toolsInternal = selectedTools.map { tool ->
-                if (tool.name in disabledToolNames) tool.copy(
-                    needsApproval = false,
-                    execute = { error("Tool unavailable in the current voice-call state") },
-                ) else tool
-            }
+                if (projection.newlyLocked.isNotEmpty() || projection.lockedProjectionHits > 0) {
+                    val timedOut = if (stepIndex == 0) historicalImageOcr.warmWaitTimedOut else continued?.warmWaitTimedOut == true
+                    DiagnosticLogStore.record(DiagnosticEventKind.GENERATION_STAGE, mapOf(
+                        DiagnosticField.LOCKED_PROJECTION_HITS to DiagnosticValue.NumberValue(projection.lockedProjectionHits.toLong()),
+                        DiagnosticField.NEWLY_LOCKED_PROJECTIONS to DiagnosticValue.NumberValue(projection.newlyLocked.size.toLong()),
+                        DiagnosticField.BUDGET_OMITTED_COUNT to DiagnosticValue.NumberValue(projection.budgetOmittedCount.toLong()),
+                        DiagnosticField.WARM_WAIT_TIMED_OUT to DiagnosticValue.BooleanValue(timedOut),
+                    ))
+                    Log.i(
+                        "HistoricalImageOcr",
+                        "replaced_images=${projection.replacedImages} thumbnail_bytes=${projection.thumbnailBytes} " +
+                            "omitted_images=${projection.omittedImages}",
+                    )
+                }
+                projection
+            } else null
+            session.prepare(stepLimit.allowsTools(stepIndex))
+            val toolsInternal = session.exposedTools()
             // Sentinel filtering can shorten the prefix, but preserves this turn's tool results.
             val atDepthContinuationTailCount = contextMessages.drop(stablePrefix.size)
                 .count { it.role != MessageRole.SYSTEM }
             val requestContextMessages = (projectedHistory?.messages ?: contextMessages)
                 .map { original ->
                     val message = original.withoutLeakedVoicePace(history = true)
-                    if (message.annotations.none { it is UIMessageAnnotation.Sticker }) message
-                    else message.copy(annotations = message.annotations.filterNot { it is UIMessageAnnotation.Sticker })
+                    if (message.annotations.isEmpty()) message
+                    else message.copy(annotations = message.annotations.filterNot {
+                        it is UIMessageAnnotation.Sticker || it is UIMessageAnnotation.McpTaskReplySource
+                    })
                 }
                 .withoutUnavailableHeartbeatSentinelHistory(
                     availableToolNames = toolsInternal.mapTo(mutableSetOf()) { it.name },
@@ -435,7 +457,9 @@ class GenerationHandler(
                         providerImpl = providerImpl,
                         provider = provider,
                         tools = toolsInternal,
-                        builtInToolsEnabled = stepLimit.allowsTools(stepIndex),
+                        // Provider-hosted actions do not go through ToolRuntime's polling guard.
+                        builtInToolsEnabled = runtimeOptions.scope != ExecutionScope.MCP_POLLING &&
+                            stepLimit.allowsTools(stepIndex),
                         memories = activeMemories,
                         includeMemoriesInPrompt = assistant.enableMemory && includeMemoriesInPrompt,
                         recalledEntryIds = recalled,
@@ -448,14 +472,23 @@ class GenerationHandler(
                         conversationModeInjectionIds = conversationModeInjectionIds,
                         conversationLorebookIds = conversationLorebookIds,
                         extraSystemPrompt = extraSystemPrompt,
+                        toolSession = session,
+                        stableToolMenu = session.stableMenu(),
                         dynamicToolPrompt = if (stepLimit.allowsDynamicToolPrompt(stepIndex)) {
-                            dynamicSession?.dynamicPrompt(requestContextMessages)
+                            session.dynamicPrompt()
                         } else {
                             null
                         },
-                        runtimeStateSystemPrompt = listOfNotNull(activeCallSummary, runtimeStateSystemPrompt)
+                        useGptChatPrefix = useGptChatPrefix,
+                        runtimeStateSystemPrompt = listOfNotNull(
+                            activeCallSummary, runtimeStateSystemPrompt, runtimeProtocolPrompt.takeIf { useGptChatPrefix },
+                        )
                             .joinToString("\n\n").takeIf { it.isNotBlank() },
-                        runtimeUserContextPrompt = runtimeUserContextPrompt,
+                        // Timeline, anonymous questions and tool summaries must retain user authority.
+                        runtimeUserContextPrompt = listOfNotNull(
+                            runtimeProtocolPrompt.takeUnless { useGptChatPrefix }, runtimeUserContextPrompt, activeTaskSummary,
+                        )
+                            .joinToString("\n\n").ifBlank { null },
                         requestMessageParts = requestMessageParts.onlyWhile(requestMessagePartsEnabled),
                         maxTokensOverride = maxTokensOverride,
                         conversationId = conversationId,
@@ -500,25 +533,13 @@ class GenerationHandler(
                 }
 
                 val stopped = try {
-                    audioFallback.generate(::invokeGenerateInternal) {
-                        val settingsStore = GlobalContext.get().get<SettingsStore>()
-                        settingsStore.update { latest ->
-                            latest.copy(
-                                providers = latest.providers.map { p ->
-                                    if (p.id != provider.id) return@map p
-                                    val updatedModels = p.models.map { m ->
-                                        if (m.id == model.id) {
-                                            m.copy(
-                                                inputModalities = m.inputModalities - Modality.AUDIO,
-                                                audioFromApi = false,
-                                            )
-                                        } else m
-                                    }
-                                    if (updatedModels == p.models) p else p.copyProvider(models = updatedModels)
-                                }
-                            )
-                        }
+                    if (requestSource == "Normal" && model.audioFromApi == true && !model.canSendAudioTo(provider) &&
+                        requestContextMessages.lastOrNull { it.role == MessageRole.USER }
+                            ?.parts?.any { it is UIMessagePart.Audio } == true
+                    ) {
+                        audioFallback.rejectChatAudio()
                     }
+                    audioFallback.generate(::invokeGenerateInternal)
                 } catch (failure: Throwable) {
                     if (diagnostics != null && failure !is CancellationException && diagnostics.failureStage == null) {
                         diagnostics.failureStage = if (failure is EmptyAssistantResponseException) "empty_output" else "request"
@@ -580,12 +601,12 @@ class GenerationHandler(
                 // Check for tools that need approval
                 var hasPendingApproval = false
                 val updatedTools = tools.map { tool ->
-                    val toolDef = toolsInternal.find { it.name == tool.toolName }
+                    val requiresApproval = session.requiresApproval(tool.toolName, tool.input)
                     when {
                         // Tool needs approval and state is Auto -> set to Pending
-                        toolDef?.needsApproval == true && tool.approvalState is ToolApprovalState.Auto -> {
+                        requiresApproval && tool.approvalState is ToolApprovalState.Auto -> {
                             hasPendingApproval = true
-                            tool.copy(approvalState = ToolApprovalState.Pending)
+                            session.pendingApproval(tool)
                         }
                         // State is Pending -> keep waiting
                         tool.approvalState is ToolApprovalState.Pending -> {
@@ -613,7 +634,7 @@ class GenerationHandler(
 
                 // If there are pending approvals, break and wait for user
                 if (hasPendingApproval) {
-                    updatedTools.forEach { diagnostics?.tool(it.toolName, "waiting") }
+                    updatedTools.forEach { toolLog.record(it.toolName, "waiting") }
                     Log.i(TAG, "generateText: waiting for tool approval")
                     break
                 }
@@ -634,7 +655,7 @@ class GenerationHandler(
                 }
                 when (tool.approvalState) {
                     is ToolApprovalState.Denied -> {
-                        diagnostics?.tool(tool.toolName, "denied")
+                        toolLog.record(tool.toolName, "denied")
                         // Tool was denied by user
                         val reason = (tool.approvalState as ToolApprovalState.Denied).reason
                         executedTools += tool.copy(
@@ -654,7 +675,7 @@ class GenerationHandler(
                     }
 
                     is ToolApprovalState.Answered -> {
-                        diagnostics?.tool(tool.toolName, "completed")
+                        toolLog.record(tool.toolName, "completed")
                         // Tool was answered by user (e.g., ask_user tool)
                         val answer = (tool.approvalState as ToolApprovalState.Answered).answer
                         executedTools += tool.copy(
@@ -669,65 +690,21 @@ class GenerationHandler(
                     }
 
                     else -> {
-                        // Auto or Approved - execute the tool
-                        var failureStage = "resolution"
-                        runCatching {
-                            val toolDef = toolsInternal.find { toolDef -> toolDef.name == tool.toolName }
-                                ?: error("Tool ${tool.toolName} not found")
-                            failureStage = "argument_parsing"
-                            val args = runCatching {
-                                json.parseToJsonElement(tool.input.ifBlank { "{}" })
-                            }.getOrElse {
-                                error("Invalid tool arguments JSON for ${tool.toolName}: ${it.message}")
-                            }
-                            failureStage = "execution"
-                            if (toolDef.name == CHAT_VOICE_REPLY_TOOL_NAME) {
-                                Log.i(TAG, "generateText: executing voice tool")
-                            } else {
-                                Log.i(TAG, if (suppressContentLogs) "generateText: executing tool ${toolDef.name}" else "generateText: executing tool ${toolDef.name} with args: $args")
-                            }
-                            if (dynamicSession?.isMcpTool(toolDef.name) == true) {
-                                toolUsageStatsStore.recordCall(toolDef.name)
-                            }
-                            val result = toolDef.execute(args)
-                            executedTools += tool.copy(output = result)
-                        }.onSuccess {
-                            if (diagnostics == null) return@onSuccess
-                            val completed = executedTools.last()
-                            val voiceError = completed.chatVoiceReplyError()
-                            diagnostics.tool(
-                                tool.toolName,
-                                if (voiceError != null) "failure" else "completed",
-                                voiceError = voiceError?.code?.name,
-                                count = completed.output.size,
-                            )
-                        }.onFailure {
-                            diagnostics?.tool(
-                                tool.toolName,
-                                if (it is CancellationException) "cancelled" else "failure",
-                                if (tool.toolName == CHAT_VOICE_REPLY_TOOL_NAME &&
-                                    failureStage == "execution" && it is IllegalArgumentException
-                                ) "argument_validation" else failureStage,
-                                it,
-                            )
-                            if (it is CancellationException) throw it
-                            val causeTypes = generateSequence(it as Throwable?) { cause -> cause.cause }
-                                .take(4)
-                                .joinToString(">") { cause -> cause::class.simpleName ?: "Throwable" }
-                            Log.e(TAG, "Tool failed name=${tool.toolName} stage=$failureStage causes=$causeTypes")
-                            val sentinelUnavailableMessage = if (failureStage == "resolution") {
-                                unavailableHeartbeatSentinelMessage(requestSource, tool.toolName)
-                            } else {
-                                null
-                            }
-                            executedTools += tool.copy(
-                                output = listOf(
-                                    UIMessagePart.Text(
-                                        sentinelUnavailableMessage ?: toolExecutionFailure(failureStage, it),
-                                    ),
-                                ),
-                            )
+                        var event: ToolEvent? = null
+                        val result = session.execute(tool, resuming = pendingTools.isNotEmpty()) {
+                            event = it
+                            if (it.cancelled) toolLog.record(tool.toolName, "cancelled", it)
                         }
+                        val sentinelHint = if (event?.stage == "resolution") {
+                            unavailableHeartbeatSentinelMessage(requestSource, tool.toolName)
+                        } else null
+                        val completed = tool.copy(output = sentinelHint?.let { listOf(UIMessagePart.Text(it)) } ?: result)
+                        executedTools += completed
+                        val voiceError = completed.chatVoiceReplyError()
+                        toolLog.record(
+                            tool.toolName, if (event?.stage != null || voiceError != null) "failure" else "completed",
+                            event, completed.output.size, voiceError?.code?.name,
+                        )
                     }
                 }
             }
@@ -766,6 +743,7 @@ class GenerationHandler(
                 onAfterToolsStep?.invoke(stepIndex, messages, executedTools)?.let { refreshed ->
                     stablePrefix = refreshed.stablePrefix
                     activeCallSummary = refreshed.voiceCallSummaryPrompt
+                    activeTaskSummary = refreshed.mcpTaskSummaryPrompt
                     activeContextSummary = refreshed.conversationContextSummary
                     activeUsageContextVersion = refreshed.conversationUsageContextVersion
                 }
@@ -800,6 +778,9 @@ class GenerationHandler(
         conversationModeInjectionIds: Set<Uuid> = emptySet(),
         conversationLorebookIds: Set<Uuid> = emptySet(),
         extraSystemPrompt: String? = null,
+        toolSession: ToolRuntimeSession,
+        stableToolMenu: String,
+        useGptChatPrefix: Boolean,
         dynamicToolPrompt: String? = null,
         runtimeStateSystemPrompt: String? = null,
         runtimeUserContextPrompt: String? = null,
@@ -837,7 +818,11 @@ class GenerationHandler(
                         "{{assistant_system_prompt}}" in it.content
                 }
         }
-        val effectiveSystemPrompt = if (systemPromptIsPresetSlot) "" else configuredSystemPrompt
+        val stickers = supportsStickerProtocol(requestSource) && assistant.canSuggestStickers(settings.stickers)
+        val effectiveSystemPrompt = listOfNotNull(
+            if (systemPromptIsPresetSlot) "" else configuredSystemPrompt, stableToolMenu,
+            STICKER_PROTOCOL.takeIf { useGptChatPrefix && stickers },
+        ).filter { it.isNotEmpty() }.joinToString("\n\n")
         val moveCompressedSummaryToTail = provider is ProviderSetting.Google &&
             provider.authType == GoogleAuthType.GEMINI_SUBSCRIPTION
         val systemMessages = buildList {
@@ -879,7 +864,7 @@ class GenerationHandler(
             }
             val system = effectiveSystemPrompt + dynamicSystemPrompt
             if (system.isNotBlank()) {
-                val parts = if (provider is ProviderSetting.OpenAI && provider.useResponseApi) {
+                val parts = if (useGptChatPrefix || (provider is ProviderSetting.OpenAI && provider.useResponseApi)) {
                     buildList {
                         if (effectiveSystemPrompt.isNotBlank()) {
                             add(effectiveSystemPrompt.toSystemPromptPart(SYSTEM_PROMPT_STABLE_SECTION))
@@ -894,37 +879,20 @@ class GenerationHandler(
                 add(UIMessage(role = MessageRole.SYSTEM, parts = parts))
             }
         }
-        val providerSupportsAudio = provider is ProviderSetting.Google ||
-            (provider is ProviderSetting.OpenAI && !provider.useResponseApi)
-        val canSendDirectAudio = !forceAudioAsText && model.supportsAudioInput() && providerSupportsAudio
+        val canSendDirectAudio = !forceAudioAsText && model.canSendAudioTo(provider)
         val latestUserIndexForAudio = contextMessages.indexOfLast { it.role == MessageRole.USER }
-        val hasCurrentTurnAudio = latestUserIndexForAudio >= 0 &&
-            contextMessages[latestUserIndexForAudio].parts.any { it is UIMessagePart.Audio }
-        if (!forceAudioAsText && !canSendDirectAudio && hasCurrentTurnAudio) {
-            val warning = if (!model.supportsAudioInput()) {
-                "当前模型未开启“音频”输入，已自动改发转写文字；如该模型支持听语音，可在模型设置中勾选“音频”。"
-            } else {
-                "当前接口暂不支持直接发送原声语音，已自动改发转写文字。"
-            }
-            onInputWarning(if (requestSource == "VoiceCall") VoiceCallAudioInputException(warning) else IllegalStateException(warning))
-        }
         val audioProjectedMessages = projectHistoricalAndUnsupportedAudio(
             context = context,
             providerManager = providerManager,
             contextMessages = contextMessages,
             canSendDirectAudio = canSendDirectAudio,
-            requireCallTranscript = requestSource == "VoiceCall",
+            asrOnly = forceAudioAsText || requestSource == "VoiceCall",
             settings = settings,
             assistant = assistant,
         )
         val directAudio = audioProjectedMessages.getOrNull(latestUserIndexForAudio)?.parts
             ?.firstOrNull { it is UIMessagePart.Audio } as? UIMessagePart.Audio
         val audioRuntimePrompt = audioInputPrompt(requestSource, directAudio != null)
-        val effectiveRuntimeUserContextPrompt = listOfNotNull(
-            runtimeUserContextPrompt?.takeIf { it.isNotBlank() },
-            audioRuntimePrompt,
-            INLINE_TRANSLATION_PROMPT.takeIf { requestSource == "Normal" },
-        ).joinToString("\n\n").takeIf { it.isNotBlank() }
         // Response accumulation uses `messages`, keeping request-only state out of storage/UI.
         val internalMessages = (systemMessages + audioProjectedMessages).transforms(
             transformers = transformers,
@@ -939,16 +907,23 @@ class GenerationHandler(
             hasActiveConversationSystemPrompt = hasActiveConversationSystemPrompt,
             atDepthContinuationTailCount = atDepthContinuationTailCount,
             recalledEntryIds = recalledEntryIds,
-            stickerProtocol = supportsStickerProtocol(requestSource) && assistant.canSuggestStickers(settings.stickers),
+            stickerProtocol = stickers && !useGptChatPrefix,
+            useGptChatPrefix = useGptChatPrefix,
             processingStatus = processingStatus,
             onWarning = onInputWarning,
         ).withRequestMessageParts(requestMessageParts)
-            .withRuntimeUserContext(effectiveRuntimeUserContextPrompt)
-            .withRuntimeContextInstruction(runtimeStateSystemPrompt)
+            .withChatRequestContext(
+                userContext = runtimeUserContextPrompt,
+                systemContext = runtimeStateSystemPrompt,
+                audioPrompt = audioRuntimePrompt,
+                translationPrompt = INLINE_TRANSLATION_PROMPT.takeIf { requestSource == "Normal" },
+                useGptChatPrefix = useGptChatPrefix,
+            )
             .withGeminiSubscriptionCompressedSummary(provider, conversationContextSummary)
             .projectToolImages(model.supportsImageInput(), projectGeminiRelayToolHistory)
             .withHistoricalVideosAsText()
 
+        toolSession.retainVisibleResults(internalMessages)
         var responseMessages = beginAssistantResponse(
             messages = messages,
             modelId = model.id,
@@ -991,7 +966,7 @@ class GenerationHandler(
             outputModalities = model.outputModalities.filterNot { it == Modality.IMAGE },
         )
         val totalToolCount = tools.size + requestModel.tools.size
-        val mcpToolCount = tools.count { it.name.startsWith("mcp__") }
+        val mcpToolCount = tools.count { it.name.startsWith("mcp__") || it.name == "mcp_call" || it.name == "mcp_inspect" }
         val diagnosticContext = ProviderRequestDiagnosticContext(
             source = requestSource,
             toolCount = totalToolCount,
@@ -1021,6 +996,7 @@ class GenerationHandler(
             sessionId = effectiveSessionId,
             diagnosticContext = diagnosticContext,
             responseDiagnostics = timing.response,
+            useGptChatPrefix = useGptChatPrefix,
         )
         if (suppressContentLogs) {
             DiagnosticLogStore.record(
@@ -1365,7 +1341,34 @@ internal fun stripAudioTranscript(
     return updated.dropLast(1) + last.copy(parts = parts)
 }
 
-internal class VoiceCallAudioInputException(message: String) : IllegalStateException(message)
+internal fun Model.canSendAudioTo(provider: ProviderSetting?): Boolean =
+    supportsAudioInput() && (provider is ProviderSetting.Google || provider is ProviderSetting.OpenAI)
+
+internal class VoiceCallAudioInputException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+
+// A late rejection belongs to the route that actually sent the recording, not a newly selected model.
+internal fun List<ProviderSetting>.disableRejectedAudio(
+    sent: Model,
+    route: ProviderSetting,
+): List<ProviderSetting>? {
+    val owner = sent.findProvider(this, checkOverwrite = false) ?: return null
+    val saved = owner.models.firstOrNull { it.id == sent.id && it.modelId == sent.modelId } ?: return null
+    if (saved.audioFromApi != sent.audioFromApi || !saved.supportsAudioInput()) return null
+    val active = saved.findProvider(this) ?: return null
+    if (active.id != route.id || !active.sameAudioRoute(route)) return null
+    val disabled = saved.copy(inputModalities = saved.inputModalities - Modality.AUDIO, audioFromApi = false)
+    return map { if (it === owner) owner.editModel(disabled) else it }
+}
+
+private fun ProviderSetting.sameAudioRoute(other: ProviderSetting): Boolean = when {
+    this is ProviderSetting.OpenAI && other is ProviderSetting.OpenAI ->
+        authType == other.authType && baseUrl == other.baseUrl && useResponseApi == other.useResponseApi &&
+            (if (useResponseApi) responsesPath == other.responsesPath else chatCompletionsPath == other.chatCompletionsPath)
+    this is ProviderSetting.Google && other is ProviderSetting.Google ->
+        authType == other.authType && baseUrl == other.baseUrl && vertexAI == other.vertexAI && location == other.location
+    this is ProviderSetting.Claude && other is ProviderSetting.Claude -> baseUrl == other.baseUrl
+    else -> false
+}
 
 // A text turn may still send older recordings. Only the current recording can receive an inline transcript.
 internal fun notifyDirectAudioRequest(
@@ -1378,39 +1381,46 @@ internal fun notifyDirectAudioRequest(
 
 internal class AudioInputFallback(
     private val requestSource: String,
-    private val onInputWarning: (Throwable) -> Unit,
+    private val onInputWarning: (Throwable) -> Unit = {},
+    private val disableAudio: suspend () -> Boolean,
 ) {
-    // Tool continuations reuse the original settings snapshot, even after AUDIO is disabled.
+    // A call can continue with ASR. A rejected chat recording must stop and tell the user.
     private var forceAudioAsText = false
     private var awaitingResponse = false
 
     fun beginDirectRequest() { awaitingResponse = true }
     fun responseStarted() { awaitingResponse = false }
 
-    suspend fun generate(request: suspend (Boolean) -> Boolean, disableAudio: suspend () -> Unit): Boolean {
+    private suspend fun closeRejectedInput(): String {
+        currentCoroutineContext().ensureActive()
+        val result = try {
+            if (disableAudio()) "已关闭该模型的音频输入。" else "当前配置已变化，未修改音频开关。"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            "未能保存音频开关，请在模型设置中手动关闭。"
+        }
+        currentCoroutineContext().ensureActive()
+        return "当前模型或接口不支持原声音频。$result"
+    }
+
+    suspend fun rejectChatAudio(cause: Throwable? = null): Nothing {
+        throw VoiceCallAudioInputException(
+            closeRejectedInput() + "本次未转写重发，请切换到支持音频的模型后重试。",
+            cause,
+        )
+    }
+
+    suspend fun generate(request: suspend (Boolean) -> Boolean): Boolean {
         awaitingResponse = false
         try {
             return request(forceAudioAsText)
-        } catch (failure: Throwable) {
-            if (!awaitingResponse || forceAudioAsText || failure is CancellationException) throw failure
-            currentCoroutineContext().ensureActive()
-            val status = isLikelyAudioRejectionStatus(failure) ?: throw failure
-            try {
-                disableAudio()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not persist audio input downgrade: ${error::class.simpleName}")
-            }
-            currentCoroutineContext().ensureActive()
-            val detail = if (status > 0) "（HTTP $status）" else ""
-            if (requestSource != "VoiceCall") {
-                throw IllegalStateException("该模型接口不支持全模态音频输入${detail}，请切换为全模态模型", failure)
-            }
+        } catch (failure: Exception) {
+            if (!awaitingResponse || forceAudioAsText || !failure.isUnsupportedAudioInput()) throw failure
+            if (requestSource != "VoiceCall") rejectChatAudio(failure)
+            val notice = closeRejectedInput()
             forceAudioAsText = true
-            onInputWarning(VoiceCallAudioInputException(
-                "当前模型不支持全模态音频输入${detail}，已自动切回 ASR 并改发转写文本"
-            ))
+            onInputWarning(VoiceCallAudioInputException(notice + "本次将尝试转写后补发一次。"))
             currentCoroutineContext().ensureActive()
             return request(true)
         }
@@ -1422,12 +1432,12 @@ private suspend fun projectHistoricalAndUnsupportedAudio(
     providerManager: ProviderManager,
     contextMessages: List<UIMessage>,
     canSendDirectAudio: Boolean,
-    requireCallTranscript: Boolean,
+    asrOnly: Boolean,
     settings: Settings,
     assistant: Assistant,
 ): List<UIMessage> {
     val httpClient by lazy { runCatching { GlobalContext.get().get<OkHttpClient>() }.getOrNull() }
-    return projectAudioParts(contextMessages, canSendDirectAudio, requireCallTranscript) { url, needsTranscript ->
+    return projectAudioParts(contextMessages, canSendDirectAudio) { url, needsTranscript ->
         AudioTranscriptCache.getTranscriptSync(context, url) ?: if (needsTranscript) {
             httpClient?.let { client ->
                 AudioTranscriptCache.transcribeWithTimeout(
@@ -1438,7 +1448,7 @@ private suspend fun projectHistoricalAndUnsupportedAudio(
                     providers = providerManager,
                     httpClient = client,
                     timeoutMs = 6_000L,
-                    asrOnly = requireCallTranscript,
+                    asrOnly = asrOnly,
                 )
             }
         } else null
@@ -1448,7 +1458,7 @@ private suspend fun projectHistoricalAndUnsupportedAudio(
 private const val MAX_DIRECT_AUDIO_BYTES = 15L * 1024 * 1024
 
 // Count raw bytes for the two URL formats supported by encodeAudioBase64, without loading recordings.
-private fun audioSizeBytes(url: String): Long {
+private fun audioSizeBytes(url: String): Long? {
     if (url.startsWith("data:audio/", ignoreCase = true)) {
         val start = url.indexOf(',') + 1
         val padding = when {
@@ -1458,45 +1468,59 @@ private fun audioSizeBytes(url: String): Long {
         }
         return ((url.length - start - padding).coerceAtLeast(0) * 3L) / 4
     }
-    if (!url.startsWith("file://")) return 0
-    val path = runCatching { URI(url).path }.getOrNull() ?: url.removePrefix("file://")
-    return File(path).length()
+    if (!url.startsWith("file:")) return 0
+    return runCatching {
+        val file = File(URI.create(url))
+        file.length().takeIf { it > 0 && file.isFile && file.canRead() }
+    }.getOrNull()
 }
 
 internal suspend fun projectAudioParts(
     contextMessages: List<UIMessage>,
     canSendDirectAudio: Boolean,
-    requireCallTranscript: Boolean,
     resolveTranscript: suspend (url: String, needsTranscript: Boolean) -> String?,
 ): List<UIMessage> {
     var toReplace = contextMessages.sumOf { message -> message.parts.count { it is UIMessagePart.Audio } }
     if (toReplace == 0) return contextMessages
-    // Keep the longest contiguous suffix that fits. New text turns alone never evict an audio part.
+    val latestUser = contextMessages.indexOfLast { it.role == MessageRole.USER }
+    val unavailable = mutableSetOf<String>()
+    // Keep the newest recordings that fit. Missing historical files must not block the next text turn.
     if (canSendDirectAudio) {
         var remaining = MAX_DIRECT_AUDIO_BYTES
-        outer@ for (message in contextMessages.asReversed()) {
-            for (part in message.parts.asReversed()) {
+        outer@ for (index in contextMessages.indices.reversed()) {
+            for (part in contextMessages[index].parts.asReversed()) {
                 if (part !is UIMessagePart.Audio) continue
                 val bytes = audioSizeBytes(part.url)
-                if (bytes > remaining) break@outer
-                remaining -= bytes
+                if (bytes == null) {
+                    if (index == latestUser) throw VoiceCallAudioInputException("本轮录音为空或无法读取，请重新选择文件。")
+                    unavailable += part.url
+                } else {
+                    if (bytes > remaining) break@outer
+                    remaining -= bytes
+                }
                 toReplace--
             }
         }
     }
-    if (toReplace == 0) return contextMessages
-    val latestUser = contextMessages.indexOfLast { it.role == MessageRole.USER }
+    if (toReplace == 0 && unavailable.isEmpty()) return contextMessages
     return contextMessages.mapIndexed { index, message ->
-        if (toReplace == 0 || message.parts.none { it is UIMessagePart.Audio }) return@mapIndexed message
+        if (message.parts.none { it is UIMessagePart.Audio && (toReplace > 0 || it.url in unavailable) }) {
+            return@mapIndexed message
+        }
         val newParts = message.parts.map { part ->
-            if (part !is UIMessagePart.Audio || toReplace == 0) return@map part
-            toReplace--
+            if (part !is UIMessagePart.Audio) return@map part
+            val missing = part.url in unavailable
+            if (toReplace > 0) toReplace-- else if (!missing) return@map part
             val needsTranscript = index == latestUser
+            if (needsTranscript && canSendDirectAudio) {
+                throw VoiceCallAudioInputException("本轮原声音频超过 15 MiB，请缩短录音或分开发送。")
+            }
             val cached = resolveTranscript(part.url, needsTranscript)
             val text = when {
                 !cached.isNullOrBlank() -> "[语音消息] $cached"
-                requireCallTranscript && needsTranscript ->
-                    throw VoiceCallAudioInputException("未配置可用的 ASR 或语音转写失败，请检查语音识别设置后再说一遍。")
+                needsTranscript ->
+                    throw VoiceCallAudioInputException("当前请求无法直传原声，语音转写也未成功。请检查语音识别设置后重试。")
+                missing -> "[语音消息（历史录音已不可用，暂无转写文本）]"
                 !canSendDirectAudio -> "[语音消息（当前模型不支持直接听音频，暂无转写文本）]"
                 else -> "[语音消息（音频超过大小上限，暂无转写文本）]"
             }
@@ -1506,30 +1530,23 @@ internal suspend fun projectAudioParts(
     }
 }
 
-/**
- * Returns the HTTP status code (> 0) or -1 when a direct-audio request was rejected before producing output.
- * Returns null for unrelated errors (auth, timeout, rate limit, etc.).
- */
-private fun isLikelyAudioRejectionStatus(error: Throwable): Int? {
-    val chain = generateSequence(error) { it.cause }.toList()
-    if (chain.any { it is CancellationException }) return null
-    val httpErrors = chain.filterIsInstance<HttpException>()
-    val status = httpErrors.firstNotNullOfOrNull { it.statusCode }
-    if (status != null && status !in setOf(400, 415, 422)) return null
-    // ErrorParser can replace the upstream message with a generic description.
-    val fields = httpErrors.flatMap {
-        listOfNotNull(it.providerCode, it.providerType, it.protocolPath, it.unknownSchemaKey, it.googleErrorReason)
+private fun Throwable.isUnsupportedAudioInput(): Boolean {
+    val seen = mutableSetOf<Throwable>()
+    var unsupported = false
+    var current: Throwable? = this
+    while (current != null && seen.add(current)) {
+        val (status, reason) = when (current) {
+            is CancellationException -> return false
+            is HttpException -> current.statusCode to current.audioInputError
+            is PrivateHttpFailure -> current.statusCode to current.audioInputError
+            else -> null to null
+        }
+        if (status != null && status !in setOf(400, 415, 422)) return false
+        if (reason != null && reason != AudioInputError.UNSUPPORTED) return false
+        if (reason == AudioInputError.UNSUPPORTED) unsupported = true
+        current = current.cause
     }
-    val message = (chain.mapNotNull { it.message } + fields).joinToString(" ").lowercase()
-    val mentionsAudio = "audio" in message || "音频" in message || "语音" in message
-    if (mentionsAudio && (status != null || "input_audio" in message || "unsupported audio" in message)) {
-        return status ?: -1
-    }
-    // A validation error for another field must not permanently change the model's modalities.
-    if (listOf("context", "token", "tool", "image", "video", "schema", "temperature", "quota", "api_key",
-            "上下文", "图片", "视频", "工具").any { it in message }) return null
-    if (httpErrors.any { it.unknownSchemaKey != null }) return null
-    return status
+    return unsupported
 }
 
 internal fun List<UIMessage>.withHistoricalVideosAsText(): List<UIMessage> {

@@ -1,13 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="mcp_task_reply_footer">Background task · %1$d tool calls · View log ›</string>
+    <string name="mcp_task_ai_reply">AI reply</string>
+    <string name="mcp_task_ai_delivered">AI reply · Sent to chat</string>
+    <string name="mcp_task_unavailable">This task log is no longer available.</string>
+    <string name="mcp_task_running">Running background tasks: %1$d</string>
+    <string name="mcp_task_count">Tasks %1$d</string>
+    <string name="setting_mcp_refresh_tools">Refresh tools</string>
+    <string name="setting_mcp_refreshed">Refreshed “%1$s”. Total tools: %2$d</string>
+    <string name="setting_mcp_refreshed_after_reconnect">Reconnected and refreshed “%1$s”. Total tools: %2$d</string>
+    <string name="setting_mcp_refresh_changes">" (%1$d added / %2$d removed)"</string>
+    <string name="setting_mcp_refresh_failed">Refresh failed: %1$s</string>
     <string name="setting_mcp_tool_loading_policy">MCP tool loading</string>
-    <string name="setting_mcp_tool_loading_auto_desc">Keeps full schemas when the overall or MCP catalog is small; switches to compact entries or server search as catalogs grow.</string>
+    <string name="setting_mcp_tool_loading_auto_desc">Loads all tools when there are few and switches to on-demand loading as the number grows.</string>
     <string name="setting_mcp_tool_loading_auto">Auto</string>
     <string name="setting_mcp_tool_loading_full_desc">Includes the full schema for every enabled MCP tool in each normal chat request.</string>
     <string name="setting_mcp_tool_loading_full">Full (default)</string>
-    <string name="setting_mcp_tool_loading_on_demand_desc">Loads full schemas when needed. With semantic search enabled, chat starts with a server summary instead of the full tool index.</string>
+    <string name="setting_mcp_tool_loading_on_demand_desc">Only the tool catalog stays in the prompt, with full parameters loaded as needed without invalidating the existing prompt cache.</string>
     <string name="setting_mcp_tool_loading_on_demand">On demand (recommended)</string>
-    <string name="setting_mcp_tool_semantic_hint">Choose an Embedding model for MCP semantic search under Default Models / Prompts.</string>
     <string name="setting_mcp_usage_guide">Usage guide</string>
     <string name="setting_mcp_usage_guide_desc">Added to the dynamic system prompt when a tool from this server is available.</string>
     <string name="setting_mcp_usage_guide_placeholder">Recommended call order, authentication notes, or parameter cautions</string>

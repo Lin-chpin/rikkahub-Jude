@@ -6,6 +6,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Modality
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.OpenAIAuthType
@@ -13,6 +14,7 @@ import me.rerere.ai.provider.OpenAICodexCredentials
 import me.rerere.ai.provider.OPENAI_CODEX_BASE_URL
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.providers.OpenAIProvider
+import me.rerere.ai.provider.supportsAudioInput
 import me.rerere.ai.ui.ImageAspectRatio
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -152,10 +154,46 @@ class OpenAIProviderModelsTest {
         assertTrue(ModelAbility.REASONING in models.first().abilities)
         assertEquals(listOf(true, true, false, null), models.map { it.visionFromApi })
         assertEquals(listOf(true, null, false, null), models.map { it.reasoningFromApi })
-        assertEquals(listOf(Modality.TEXT), models[2].inputModalities)
+        assertEquals(listOf(Modality.TEXT, Modality.AUDIO), models[2].inputModalities)
         assertEquals(listOf(ModelAbility.TOOL), models[2].abilities)
         assertTrue(Modality.IMAGE in models.last().inputModalities)
         assertTrue(ModelAbility.REASONING in models.last().abilities)
+    }
+
+    @Test
+    fun `Astra audio defaults survive partial catalogs and older saved models`() {
+        val models = parseOpenAIModels(
+            """{"models":[
+                {"slug":"gpt-6.3-astra","input_modalities":["text","image"]},
+                {"slug":"gpt-6.3-astra-2026-12-01"},
+                {"slug":"gpt-6.3-astra-custom"},
+                {"slug":"gpt-6.2-astra"},
+                {"slug":"gpt-6.3-sol"}
+            ]}""",
+            authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION,
+        )
+        assertTrue(models.take(2).all { it.supportsAudioInput() && Modality.AUDIO in it.inputModalities })
+        assertTrue(models.drop(2).none { it.supportsAudioInput() || Modality.AUDIO in it.inputModalities })
+
+        val legacy = Json.decodeFromString<Model>(
+            """{"modelId":"gpt-6.3-astra","inputModalities":["TEXT","IMAGE"]}"""
+        )
+        assertTrue(legacy.supportsAudioInput())
+        assertTrue(!legacy.copy(audioFromApi = false).supportsAudioInput())
+    }
+
+    @Test
+    fun `explicit audio flags take precedence over modality lists and registry defaults`() {
+        val models = parseOpenAIModels("""{"data":[
+            {"id":"gpt-6.3-astra","supports_audio":false,"input_modalities":["text","audio"]},
+            {"id":"custom","supports_audio":true,"input_modalities":["text"]},
+            {"id":"routed","architecture":{"input_modalities":["text","AUDIO"]}}
+        ]}""")
+        assertTrue(Modality.AUDIO !in models.first().inputModalities)
+        assertTrue(models.drop(1).all { it.supportsAudioInput() && Modality.AUDIO in it.inputModalities })
+        val saved = Json.decodeFromString<Model>(Json.encodeToString(Model.serializer(), models.first()))
+        assertTrue(!saved.supportsAudioInput())
+        assertTrue(saved.copy(audioFromApi = true).supportsAudioInput())
     }
 
     @Test

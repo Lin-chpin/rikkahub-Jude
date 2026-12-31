@@ -112,7 +112,7 @@ internal fun collectInjections(
     val injections = mutableListOf<PromptInjection>()
     if (stickerProtocol) injections.add(PromptInjection.ModeInjection(
         position = InjectionPosition.AT_DEPTH, injectDepth = 2,
-        content = "情绪合适时可在回复中输出 [表情:情绪词]，如 [表情:得意]、[表情:撒娇]、[表情:开心]、[表情:委屈]，只写2到4字常见情绪词，不要写具体动作或画面（如撒花、举手发誓、比耶等），不需要则不输出。",
+        content = STICKER_PROTOCOL,
     ))
     val seen = mutableSetOf<Uuid>()
     val effectiveModeInjectionIds = if (assistant.allowConversationPromptInjection) {
@@ -149,6 +149,7 @@ internal fun collectInjections(
                 .forEach { entry ->
                     injections.add(if (lorebook.emergentMemoryOwnerKey == null) entry else entry.copy(
                         position = InjectionPosition.AT_DEPTH,
+                        constantActive = false,
                         injectDepth = 2,
                         preserveRole = false,
                         content = buildString {
@@ -186,6 +187,8 @@ internal fun resolveEffectiveLorebookIds(
         }
     }.mapTo(linkedSetOf()) { it.id }
 }
+
+internal const val STICKER_PROTOCOL = "情绪合适时可在回复中输出 [表情:情绪词]，如 [表情:得意]、[表情:撒娇]、[表情:开心]、[表情:委屈]，只写2到4字常见情绪词，不要写具体动作或画面（如撒花、举手发誓、比耶等），不需要则不输出。"
 
 private const val AT_DEPTH_DEFAULT_STEP = 8
 
@@ -297,17 +300,24 @@ internal fun applyInjections(
         }
         val anchorHistoryCount = (positions.size - continuationTailCount.coerceAtLeast(0)).coerceAtLeast(0)
         val bucketEnd = atDepthBucketEnd(anchorHistoryCount)
-        val byDepth = atDepthInjections.groupBy { it.injectDepth to it.preservesRole() }
-        byDepth.keys
-            .sortedWith(compareByDescending<Pair<Int, Boolean>> { it.first }.thenBy { it.second })
-            .map { (depth, preservesRole) ->
-                val injections = byDepth.getValue(depth to preservesRole)
-                // Existing entries clamp depth to 1; SillyTavern depth 0 means after the latest message.
+        // A keyword or recalled memory can change every request. Anchoring it to the
+        // start of an eight-message bucket would invalidate up to seven extra messages.
+        val byDepth = atDepthInjections.groupBy {
+            val dynamic = it is PromptInjection.RegexInjection && !it.constantActive
+            Triple(it.injectDepth, it.preservesRole(), dynamic)
+        }
+        byDepth.entries
+            .sortedWith(compareByDescending<Map.Entry<Triple<Int, Boolean, Boolean>, List<PromptInjection>>> { it.key.first }
+                .thenBy { it.key.second })
+            .map { (key, injections) ->
+                val (depth, preservesRole, dynamic) = key
                 val effectiveDepth = if (preservesRole) depth.coerceAtLeast(0) else depth.coerceAtLeast(1)
-                val offset = (bucketEnd - effectiveDepth).coerceIn(0, positions.size)
+                val end = if (dynamic) anchorHistoryCount else bucketEnd
+                val offset = (end - effectiveDepth).coerceIn(0, positions.size)
                 val index = if (effectiveDepth == 0) result.size else positions.getOrNull(offset) ?: result.size
                 findSafeInsertIndex(result, index) to createMergedInjectionMessages(injections)
             }
+            .sortedBy { it.first }
             .asReversed()
             .forEach { (index, group) -> result.addAll(index, group) }
     }

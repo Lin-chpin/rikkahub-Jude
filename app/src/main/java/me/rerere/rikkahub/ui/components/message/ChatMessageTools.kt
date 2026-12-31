@@ -5,6 +5,7 @@ import me.rerere.rikkahub.ui.components.ui.InputDialogProperties
 import me.rerere.rikkahub.ui.components.ui.inputDialogInsets
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -155,6 +158,44 @@ internal fun imageReferenceWarningMessage(toolName: String, content: JsonElement
         null
     }
 
+internal enum class ToolStepStatus {
+    Pending, Denied, Failed, Running, Completed, Idle
+}
+
+internal fun UIMessagePart.Tool.stepStatus(loading: Boolean, failed: Boolean): ToolStepStatus = when {
+    approvalState is ToolApprovalState.Pending -> ToolStepStatus.Pending
+    approvalState is ToolApprovalState.Denied -> ToolStepStatus.Denied
+    failed -> ToolStepStatus.Failed
+    isExecuted || approvalState is ToolApprovalState.Answered -> ToolStepStatus.Completed
+    loading -> ToolStepStatus.Running
+    else -> ToolStepStatus.Idle
+}
+
+@Composable
+private fun ToolStepIcon(status: ToolStepStatus, toolName: String, action: String? = null) {
+    if (status == ToolStepStatus.Running) {
+        val description = stringResource(R.string.chat_step_running)
+        Box(Modifier.semantics { stateDescription = description }) { DotLoading(size = 10.dp) }
+        return
+    }
+    Icon(
+        imageVector = getToolIcon(toolName, action),
+        contentDescription = when (status) {
+            ToolStepStatus.Pending -> stringResource(R.string.chat_step_approval)
+            ToolStepStatus.Denied -> stringResource(R.string.chat_message_tool_denied)
+            ToolStepStatus.Failed -> stringResource(R.string.chat_step_failed)
+            ToolStepStatus.Completed -> stringResource(R.string.chat_step_result)
+            else -> null
+        },
+        modifier = Modifier.size(16.dp),
+        tint = when (status) {
+            ToolStepStatus.Pending -> MaterialTheme.colorScheme.primary
+            ToolStepStatus.Denied, ToolStepStatus.Failed -> MaterialTheme.colorScheme.error
+            else -> LocalContentColor.current.copy(alpha = 0.7f)
+        }
+    )
+}
+
 @Composable
 fun ChainOfThoughtScope.ChatMessageToolStep(
     tool: UIMessagePart.Tool,
@@ -163,12 +204,6 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
 ) {
-    val isAskUser = tool.toolName == ToolNames.ASK_USER
-
-    if (isAskUser) {
-        AskUserToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
-        return
-    }
     var showResult by remember { mutableStateOf(false) }
     var showDenyDialog by remember { mutableStateOf(false) }
     val eventBus: AppEventBus = koinInject()
@@ -176,9 +211,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     val isPending = tool.approvalState is ToolApprovalState.Pending
     val isDenied = tool.approvalState is ToolApprovalState.Denied
     val voiceReplyError = tool.chatVoiceReplyError()
-    var expanded by remember(tool.toolName, voiceReplyError) {
-        mutableStateOf(tool.toolName != ToolNames.TTS || voiceReplyError != null)
-    }
+    var expanded by remember(tool.toolCallId) { mutableStateOf(false) }
     val arguments = tool.inputAsJson()
     val memoryAction = arguments.getStringContent("action")
     val content = if (tool.isExecuted) {
@@ -191,6 +224,11 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         null
     }
     val toolFailure = content.toolExecutionFailureMessage()
+    val status = tool.stepStatus(loading, failed = toolFailure != null || voiceReplyError != null)
+    if (tool.toolName == ToolNames.ASK_USER) {
+        AskUserToolStep(tool, status, toolFailure, onToolAnswer)
+        return
+    }
     val imageGenerationWarning = imageReferenceWarningMessage(tool.toolName, content)
     val hasImages = tool.output.any { it is UIMessagePart.Image }
     val imagesRemoved = tool.toolName == ToolNames.GENERATE_IMAGE &&
@@ -229,233 +267,189 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         else -> stringResource(R.string.chat_message_tool_call_generic, tool.toolName)
     }
 
-    // 判断是否有额外内容需要显示
-    val hasExtraContent = when (tool.toolName) {
-        ToolNames.MEMORY -> memoryAction in listOf(MemoryActions.CREATE, MemoryActions.EDIT) &&
-            content.getStringContent("content") != null
-
-        ToolNames.SEARCH_WEB -> content.getStringContent("answer") != null ||
-            (content?.jsonObject?.get("items")?.jsonArray?.isNotEmpty() == true)
-
-        ToolNames.SCRAPE_WEB -> arguments.getStringContent("url") != null
-        ToolNames.TTS -> arguments.getStringContent("text") != null || voiceReplyError != null
-        else -> false
-    } || isDenied || hasImages || imagesRemoved || toolFailure != null || imageGenerationWarning != null
-
-    val running = loading && !isPending && !isDenied && !tool.isExecuted
-    val status = when {
-        isPending -> R.string.chat_step_approval
-        isDenied -> null
-        toolFailure != null || voiceReplyError != null -> R.string.chat_step_failed
-        running -> R.string.chat_step_running
-        tool.isExecuted -> R.string.chat_step_result
-        else -> null
-    }
     ControlledChainOfThoughtStep(
         expanded = expanded,
         onExpandedChange = { expanded = it },
-        icon = {
-            if (running) {
-                DotLoading(
-                    size = 10.dp
-                )
-            } else {
-                Icon(
-                    imageVector = getToolIcon(tool.toolName, memoryAction),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = LocalContentColor.current.copy(alpha = 0.7f)
-                )
-            }
-        },
+        icon = { ToolStepIcon(status, tool.toolName, memoryAction) },
         label = {
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (status != null) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                toolFailure?.let { failure ->
                     Text(
-                        text = stringResource(status),
+                        text = failure,
                         style = MaterialTheme.typography.labelSmall,
-                        color = when (status) {
-                            R.string.chat_step_failed -> MaterialTheme.colorScheme.error
-                            R.string.chat_step_approval -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
-            }
-        },
-        extra = if (isPending && !tool.isHeartbeatVoiceCall() && onToolApproval != null) {
-            {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                imageGenerationWarning?.let { warning ->
+                    Text(
+                        text = warning,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (tool.toolName == ToolNames.MEMORY &&
+                    memoryAction in listOf(MemoryActions.CREATE, MemoryActions.EDIT)
                 ) {
-                    FilledTonalIconButton(
-                        onClick = { showDenyDialog = true },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = HugeIcons.Cancel01,
-                            contentDescription = stringResource(R.string.chat_message_tool_deny),
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                    FilledTonalIconButton(
-                        onClick = { onToolApproval(tool.toolCallId, true, "") },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = HugeIcons.Tick01,
-                            contentDescription = stringResource(R.string.chat_message_tool_approve),
-                            modifier = Modifier.size(14.dp)
+                    content.getStringContent("content")?.let { memoryContent ->
+                        Text(
+                            text = memoryContent,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.shimmer(isLoading = loading),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-            }
-        } else {
-            null
-        },
-        onClick = if (content != null || voiceReplyError != null || isPending || hasImages) {
-            { showResult = true }
-        } else {
-            null
-        },
-        content = if (hasExtraContent) {
-            {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    toolFailure?.let { failure ->
+                if (tool.toolName == ToolNames.SEARCH_WEB) {
+                    content.getStringContent("answer")?.let { answer ->
                         Text(
-                            text = failure,
+                            text = answer,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.shimmer(isLoading = loading),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    imageGenerationWarning?.let { warning ->
-                        Text(
-                            text = warning,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (tool.toolName == ToolNames.MEMORY &&
-                        memoryAction in listOf(MemoryActions.CREATE, MemoryActions.EDIT)
-                    ) {
-                        content.getStringContent("content")?.let { memoryContent ->
+                    val items = content?.jsonObject?.get("items")?.jsonArray ?: emptyList()
+                    if (items.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            FaviconRow(
+                                urls = items.mapNotNull { it.getStringContent("url") },
+                                size = 18.dp,
+                            )
                             Text(
-                                text = memoryContent,
+                                text = stringResource(R.string.chat_message_tool_search_results_count, items.size),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.shimmer(isLoading = loading),
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
                             )
                         }
                     }
-                    if (tool.toolName == ToolNames.SEARCH_WEB) {
-                        content.getStringContent("answer")?.let { answer ->
+                }
+                if (tool.toolName == ToolNames.SCRAPE_WEB) {
+                    val url = arguments.getStringContent("url") ?: ""
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                    )
+                }
+                if (tool.toolName == ToolNames.TTS) {
+                    if (voiceReplyError != null) {
+                        Text(
+                            text = voiceReplyError.userMessage(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        val text = arguments.getStringContent("text") ?: ""
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Text(
-                                text = answer,
+                                text = text,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.shimmer(isLoading = loading),
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                        val items = content?.jsonObject?.get("items")?.jsonArray ?: emptyList()
-                        if (items.isNotEmpty()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            FilledTonalIconButton(
+                                onClick = { scope.launch { eventBus.emit(AppEvent.Speak(text)) } },
+                                modifier = Modifier.size(28.dp),
                             ) {
-                                FaviconRow(
-                                    urls = items.mapNotNull { it.getStringContent("url") },
-                                    size = 18.dp,
-                                )
-                                Text(
-                                    text = stringResource(R.string.chat_message_tool_search_results_count, items.size),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                Icon(
+                                    imageVector = HugeIcons.Refresh01,
+                                    contentDescription = "Replay",
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                         }
                     }
-                    if (tool.toolName == ToolNames.SCRAPE_WEB) {
-                        val url = arguments.getStringContent("url") ?: ""
+                }
+                if (hasImages && toolFailure == null) {
+                    Text(
+                        text = stringResource(
+                            if (tool.toolName == ToolNames.GENERATE_IMAGE) R.string.chat_image_generated
+                            else R.string.chat_tool_returned_image,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                if (imagesRemoved) {
+                    Text(
+                        text = stringResource(R.string.chat_tool_images_removed),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                if (isDenied) {
+                    val reason = (tool.approvalState as ToolApprovalState.Denied).reason
+                    Text(
+                        text = stringResource(R.string.chat_message_tool_denied) +
+                            if (reason.isNotBlank()) ": $reason" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!isDenied && toolFailure == null && voiceReplyError == null &&
+                    !imagesRemoved && tool.toolName !in listOf(
+                        ToolNames.SEARCH_WEB, ToolNames.SCRAPE_WEB, ToolNames.TTS, ToolNames.MEMORY,
+                    )
+                ) {
+                    tool.output.filterIsInstance<UIMessagePart.Text>().firstOrNull { it.text.isNotBlank() }?.let {
                         Text(
-                            text = url,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                        )
-                    }
-                    if (tool.toolName == ToolNames.TTS) {
-                        if (voiceReplyError != null) {
-                            Text(
-                                text = voiceReplyError.userMessage(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        } else {
-                            val text = arguments.getStringContent("text") ?: ""
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = text,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                FilledTonalIconButton(
-                                    onClick = { scope.launch { eventBus.emit(AppEvent.Speak(text)) } },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = HugeIcons.Refresh01,
-                                        contentDescription = "Replay",
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (hasImages && toolFailure == null) {
-                        Text(
-                            text = stringResource(
-                                if (tool.toolName == ToolNames.GENERATE_IMAGE) R.string.chat_image_generated
-                                else R.string.chat_tool_returned_image,
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    if (imagesRemoved) {
-                        Text(
-                            text = stringResource(R.string.chat_tool_images_removed),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    if (isDenied) {
-                        val reason = (tool.approvalState as ToolApprovalState.Denied).reason
-                        Text(
-                            text = stringResource(R.string.chat_message_tool_denied) +
-                                if (reason.isNotBlank()) ": $reason" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
+                            text = it.text.take(500),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+                TextButton(onClick = { showResult = true }) {
+                    Text(stringResource(R.string.status_details))
+                }
+                if (isPending && !tool.isHeartbeatVoiceCall() && onToolApproval != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = { showDenyDialog = true },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = HugeIcons.Cancel01,
+                                contentDescription = stringResource(R.string.chat_message_tool_deny),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = { onToolApproval(tool.toolCallId, true, "") },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = HugeIcons.Tick01,
+                                contentDescription = stringResource(R.string.chat_message_tool_approve),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
             }
-        } else {
-            null
         },
     )
 
@@ -771,7 +765,8 @@ private fun GenericToolPreview(
 @Composable
 private fun ChainOfThoughtScope.AskUserToolStep(
     tool: UIMessagePart.Tool,
-    loading: Boolean,
+    status: ToolStepStatus,
+    failure: String?,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)?,
 ) {
     val isPending = tool.approvalState is ToolApprovalState.Pending
@@ -800,23 +795,11 @@ private fun ChainOfThoughtScope.AskUserToolStep(
 
     val firstQuestion = questions.firstOrNull()?.question ?: "..."
 
-    var expanded by remember { mutableStateOf(true) }
-
+    var expanded by remember(tool.toolCallId) { mutableStateOf(false) }
     ControlledChainOfThoughtStep(
         expanded = expanded,
         onExpandedChange = { expanded = it },
-        icon = {
-            if (loading) {
-                DotLoading(size = 10.dp)
-            } else {
-                Icon(
-                    imageVector = HugeIcons.BubbleChatQuestion,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = LocalContentColor.current.copy(alpha = 0.7f)
-                )
-            }
-        },
+        icon = { ToolStepIcon(status, tool.toolName) },
         label = {
             Text(
                 text = if (questions.size <= 1) firstQuestion else stringResource(
@@ -825,8 +808,8 @@ private fun ChainOfThoughtScope.AskUserToolStep(
                 ),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.shimmer(isLoading = loading),
-                maxLines = 2,
+                modifier = Modifier.shimmer(isLoading = status == ToolStepStatus.Running),
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         },
@@ -835,6 +818,7 @@ private fun ChainOfThoughtScope.AskUserToolStep(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                if (failure != null) Text(failure, color = MaterialTheme.colorScheme.error)
                 questions.forEach { q ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(

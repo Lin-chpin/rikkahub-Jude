@@ -22,8 +22,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageChoice
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.ToolCatalog
-import me.rerere.rikkahub.data.ai.tools.ToolSearchIndex
-import me.rerere.rikkahub.data.ai.tools.ToolUsageStatsStore
 import me.rerere.rikkahub.data.ai.transformers.PromptInjectionTransformer
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
@@ -76,13 +74,17 @@ class GenerationHandlerMidTurnTest {
                 tools = listOf(Tool("search", "test search", execute = { executions++; output })),
                 conversationContextSummary = "old summary",
                 voiceCallSummaryPrompt = "archived call",
+                mcpTaskSummaryPrompt = "previous ledger",
+                runtimeUserContextPrompt = "stable tail",
                 runtimeStateSystemPrompt = "other runtime state",
                 onAfterToolsStep = { step, messages, tools ->
                     hooks++
                     assertEquals(0, step)
                     assertEquals(output, tools.single().output)
                     assertEquals(output, messages.last().getTools().single().output)
-                    MidTurnCompressionRefresh(listOf(user), "new compressed summary", "new-version")
+                    MidTurnCompressionRefresh(
+                        listOf(user), "new compressed summary", "new-version", mcpTaskSummaryPrompt = "updated ledger",
+                    )
                 },
             ).toList()
 
@@ -95,7 +97,14 @@ class GenerationHandlerMidTurnTest {
             assertTrue(next.any { it.toText().contains("other runtime state") })
             assertTrue(next.first().toText().contains("new compressed summary"))
             assertFalse(next.any { it.toText().contains("old summary") || it.toText() == "old question" })
-            assertEquals(user, next.first { it.role == MessageRole.USER })
+            for ((request, expected) in provider.requests.zip(listOf("previous ledger", "updated ledger"))) {
+                val tail = request.last { it.role == MessageRole.USER }
+                assertTrue(tail.toText().contains(expected))
+                assertTrue(tail.toText().contains("stable tail"))
+                assertTrue(request.none { it.role == MessageRole.SYSTEM && it.toText().contains("ledger") })
+            }
+            assertFalse(next.any { it.toText().contains("previous ledger") })
+            assertTrue(next.first { it.role == MessageRole.USER }.toText().contains(user.toText()))
             val continuedTool = next.flatMap { it.getTools() }.single()
             assertEquals(call.toolCallId, continuedTool.toolCallId)
             assertEquals(call.input, continuedTool.input)
@@ -210,14 +219,9 @@ class GenerationHandlerMidTurnTest {
             error("Memory is disabled; unexpected DAO access: ${method.name}")
         } as MemoryDAO
         // Normal requests read tool rankings. Seed an empty cache to avoid Android preferences.
-        val stats = unused(ToolUsageStatsStore::class.java)
-        ToolUsageStatsStore::class.java.getDeclaredField("lock").apply { isAccessible = true }.set(stats, Any())
-        ToolUsageStatsStore::class.java.getDeclaredField("cachedEvents").apply { isAccessible = true }
-            .set(stats, emptyList<Any>())
         return GenerationHandler(
             unused(ContextWrapper::class.java), manager, Json, MemoryRepository(dao),
             unused(ConversationRepository::class.java), AILoggingManager(), ToolCatalog(),
-            unused(ToolSearchIndex::class.java), stats,
         )
     }
 

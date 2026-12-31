@@ -29,11 +29,16 @@ import me.rerere.ai.ui.SYSTEM_PROMPT_STABLE_SECTION
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageChoice
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.AudioEncodingException
 import me.rerere.ai.util.KeyRoulette
+import me.rerere.ai.util.wrapPcmAsWav
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.nio.file.Files
+import java.util.Base64
 
 class ResponseApiCodexTest {
     @Test
@@ -61,6 +66,126 @@ class ResponseApiCodexTest {
         )
 
         assertEquals("true", body["stream"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `Astra subscription preserves audio bytes and order in mixed and audio only turns`() {
+        val file = Files.createTempFile("test voice ", ".m4a").toFile()
+        try {
+            val recording = byteArrayOf(0, 0, 0, 20) + "ftypM4A ".toByteArray() + ByteArray(128) { it.toByte() }
+            file.writeBytes(recording)
+            val wav = Base64.getEncoder().encodeToString(wrapPcmAsWav(byteArrayOf(0, 1, 2, 3)))
+            for (usePrefix in listOf(true, false)) {
+                val body = ResponseAPI(okhttp3.OkHttpClient()).buildRequestBody(
+                    providerSetting = ProviderSetting.OpenAI(
+                        baseUrl = OPENAI_CODEX_BASE_URL,
+                        authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION,
+                    ),
+                    messages = listOf(
+                        UIMessage.system("instructions"),
+                        UIMessage(
+                            role = MessageRole.USER,
+                            parts = listOf(UIMessagePart.Audio("data:audio/x-wav;base64,$wav")),
+                        ),
+                        UIMessage.assistant("heard"),
+                        UIMessage(
+                            role = MessageRole.USER,
+                            parts = listOf(
+                                UIMessagePart.Text("listen"),
+                                UIMessagePart.Audio(file.toURI().toASCIIString()),
+                            ),
+                        ),
+                    ),
+                    params = TextGenerationParams(
+                        model = Model(modelId = "gpt-6.3-astra"),
+                        useGptChatPrefix = usePrefix,
+                        customHeaders = listOf(CustomHeader("session-id", "voice-session")),
+                    ),
+                    stream = false,
+                )
+                assertEquals(JsonPrimitive(true), body["stream"])
+                assertEquals(JsonPrimitive(false), body["store"])
+                assertEquals(JsonPrimitive("voice-session"), body["prompt_cache_key"])
+                val input = body.getValue("input").jsonArray
+                val history = input.takeLast(3).map { it.jsonObject }
+                assertEquals(listOf("user", "assistant", "user"), history.map { it.getValue("role").jsonPrimitive.content })
+                val previous = history.first().getValue("content").jsonArray.single().jsonObject
+                assertEquals(JsonPrimitive("data:audio/wav;base64,$wav"), previous["audio_url"])
+                val current = history.last().getValue("content").jsonArray
+                assertEquals(2, current.size)
+                assertEquals(JsonPrimitive("listen"), current[0].jsonObject["text"])
+                val audio = current[1].jsonObject
+                assertEquals(setOf("type", "audio_url"), audio.keys)
+                assertEquals(JsonPrimitive("input_audio"), audio["type"])
+                assertEquals(
+                    JsonPrimitive("data:audio/mp4;base64,${Base64.getEncoder().encodeToString(recording)}"),
+                    audio["audio_url"],
+                )
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `Responses keeps multiple audio parts and normalizes their MIME types`() {
+        val formats = listOf("mp3" to "mpeg", "x-m4a" to "mp4", "ogg" to "ogg", "webm" to "webm")
+        val message = UIMessage(
+            role = MessageRole.USER,
+            parts = formats.map { (source, _) -> UIMessagePart.Audio("data:audio/$source;base64,AQID") },
+        )
+        val input = ResponseAPI(okhttp3.OkHttpClient()).buildMessages(listOf(message))
+        val content = input.single().jsonObject.getValue("content").jsonArray
+        assertEquals(
+            formats.map { (_, expected) -> "data:audio/$expected;base64,AQID" },
+            content.map { it.jsonObject.getValue("audio_url").jsonPrimitive.content },
+        )
+    }
+
+    @Test
+    fun `Responses never sends audio from non user roles or tool output`() {
+        val audio = UIMessagePart.Audio("data:audio/mp3;base64,AQID")
+        val tool = UIMessagePart.Tool(
+            toolCallId = "call_1",
+            toolName = "lookup",
+            input = "{}",
+            output = listOf(audio, UIMessagePart.Text("result")),
+        )
+        val input = ResponseAPI(okhttp3.OkHttpClient()).buildMessages(
+            messages = listOf(
+                UIMessage(role = MessageRole.SYSTEM, parts = listOf(audio)),
+                UIMessage(role = MessageRole.TOOL, parts = listOf(audio)),
+                UIMessage(role = MessageRole.ASSISTANT, parts = listOf(audio, tool)),
+            ),
+            keepSystemPositions = true,
+        )
+        assertEquals(2, input.size)
+        assertEquals(JsonPrimitive("result"), input.last().jsonObject["output"])
+        assertFalse(input.toString().contains("AQID"))
+    }
+
+    @Test
+    fun `Responses fails locally without exposing missing paths or invalid audio`() {
+        val api = ResponseAPI(okhttp3.OkHttpClient())
+        for (url in listOf(
+            "file:///missing/private-recording.m4a",
+            "data:audio/wav;base64,private-recording!",
+            "data:audio/unknown;base64,AQID",
+            "data:audio/mp4;base64,",
+        )) {
+            val failure = assertThrows(AudioEncodingException::class.java) {
+                api.buildMessages(
+                    listOf(
+                        UIMessage(
+                            role = MessageRole.USER,
+                            parts = listOf(UIMessagePart.Audio(url), UIMessagePart.Text("listen")),
+                        )
+                    )
+                )
+            }
+            assertFalse(failure.message.orEmpty().contains("private-recording"))
+            assertNull(failure.cause)
+        }
     }
 
     @Test

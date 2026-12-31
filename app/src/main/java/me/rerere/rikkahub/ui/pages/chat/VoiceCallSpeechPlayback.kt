@@ -575,6 +575,8 @@ internal fun String.voiceCallPlaybackSegments(
     }
     val source = markedText.voiceCallDisplaySegments(keepPaceMarkers = true)
     // Quoted-only narration and code removal can drop entire sentences before synthesis.
+    // Rebuild from the first spoken sentence so streaming updates never apply the limit twice.
+    var previousSpeed: Float? = null
     var next = 0
     return spoken.map { sentence ->
         val index = if (source.size == spoken.size) next else {
@@ -585,7 +587,10 @@ internal fun String.voiceCallPlaybackSegments(
         }
         next = index + 1
         val marked = source.getOrNull(index)?.text ?: sentence.text
-        sentence.copy(playbackSpeed = marked.resolveVoicePlaybackSpeed())
+        val target = marked.resolveVoicePlaybackSpeed()
+        val speed = previousSpeed?.let { target.coerceIn(it - 0.10f, it + 0.10f) } ?: target
+        previousSpeed = speed
+        sentence.copy(playbackSpeed = speed)
     }
 }
 

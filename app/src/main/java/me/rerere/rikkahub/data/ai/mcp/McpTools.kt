@@ -82,7 +82,7 @@ fun buildMcpTools(
         }
 }
 
-private fun JsonObject.containsOneOf(): Boolean = entries.any { (key, value) ->
+internal fun JsonObject.containsOneOf(): Boolean = entries.any { (key, value) ->
     key == "oneOf" || when (value) {
         is JsonObject -> value.containsOneOf()
         is kotlinx.serialization.json.JsonArray -> value.any { (it as? JsonObject)?.containsOneOf() == true }

@@ -20,6 +20,7 @@ import kotlin.uuid.Uuid
 class HeartbeatScheduleTool(
     private val context: Context,
     private val assistantId: Uuid?,
+    private val conversationId: Uuid? = null,
 ) {
     val tool: Tool = Tool(
         name = NAME,
@@ -38,6 +39,9 @@ class HeartbeatScheduleTool(
             time such as 21:00. This supports schedules such as every night or every workday.
             For mode=random_window provide window_start, window_end, and count; the app chooses that many random
             future wake times inside the window. Existing callers may use repeat=true for interval repetition.
+            Scope is optional. Use current_chat to keep a reminder in this chat, or latest_chat to follow this
+            assistant's most recently active chat. By default, a one-time plan stays in this chat if available
+            and its first wake is within two hours. Later and recurring plans default to latest_chat.
             The schedule is autonomous and is not limited by the normal heartbeat min/max interval settings.
             A relative or one-time wake preserves the regular heartbeat schedule. A recurring calendar wake
             such as daily at 04:00 remains anchored to that clock time and fires even when the app is already open.
@@ -85,6 +89,14 @@ class HeartbeatScheduleTool(
                             add(HeartbeatSchedulePlanner.TRIGGER_RECURRING)
                         })
                         put("description", "Whether this is a one-time or recurring schedule")
+                    })
+                    put("scope", buildJsonObject {
+                        put("type", "string")
+                        put("enum", buildJsonArray {
+                            add(HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT)
+                            add(HeartbeatSchedulePlanner.SCOPE_LATEST_CHAT)
+                        })
+                        put("description", "Keep the reminder in this chat or follow this assistant's latest active chat")
                     })
                     put("at", buildJsonObject {
                         put("type", "string")
@@ -167,9 +179,10 @@ class HeartbeatScheduleTool(
                 else HeartbeatSchedulePlanner.TRIGGER_ONCE,
             recurrence = arguments["recurrence"]?.jsonPrimitive?.contentOrNull,
             time = arguments["time"]?.jsonPrimitive?.contentOrNull,
+            scope = arguments["scope"]?.let { requireNotNull(it.jsonPrimitive.contentOrNull) { "Invalid scope" } },
         )
         val store = HeartbeatScheduleStore(context, assistantId?.toString())
-        val candidate = HeartbeatSchedulePlanner().create(request, assistantId?.toString())
+        val candidate = HeartbeatSchedulePlanner().create(request, assistantId?.toString(), conversationId = conversationId)
         val label = arguments["label"]?.jsonPrimitive?.contentOrNull?.trim()?.take(120)?.ifBlank { null }
             ?: id?.let { store.list().find { plan -> plan.id == it }?.label }
             ?: candidate.label
@@ -192,28 +205,11 @@ class HeartbeatScheduleTool(
         }
         put("heartbeat_enabled", enabled)
         put("scheduled", plans.any { it.enabled })
-        put("plans", buildJsonArray { plans.forEach { add(planPayload(it)) } })
+        put("plans", buildJsonArray { plans.forEach { add(it.scheduleToolPayload()) } })
         val highlighted = selected ?: plans.filter { it.enabled }.minByOrNull { it.wakeAtMillis.minOrNull() ?: Long.MAX_VALUE }
         highlighted?.let {
-            planPayload(it).forEach { (key, value) -> put(key, value) }
+            it.scheduleToolPayload().forEach { (key, value) -> put(key, value) }
         }
-    }
-
-    private fun planPayload(plan: HeartbeatSchedulePlan) = buildJsonObject {
-        put("id", plan.id)
-        put("label", plan.label)
-        put("enabled", plan.enabled)
-        put("trigger_type", if (plan.repeatIntervalMinutes != null || plan.recurrence != null) {
-            HeartbeatSchedulePlanner.TRIGGER_RECURRING
-        } else {
-            HeartbeatSchedulePlanner.TRIGGER_ONCE
-        })
-        put("assistant_id", plan.assistantId)
-        put("next_wake_at_ms", plan.wakeAtMillis.minOrNull() ?: 0L)
-        put("wake_times_ms", buildJsonArray { plan.wakeAtMillis.forEach(::add) })
-        plan.repeatIntervalMinutes?.let { put("repeat_interval_minutes", it) }
-        plan.recurrence?.let { put("recurrence", it) }
-        plan.recurrenceTimeMinutes?.let { put("time_minutes", it) }
     }
 
     private fun resultPayload(payload: kotlinx.serialization.json.JsonObject): UIMessagePart.Text =
@@ -222,4 +218,26 @@ class HeartbeatScheduleTool(
     companion object {
         const val NAME = "heartbeat_schedule"
     }
+}
+
+internal fun HeartbeatSchedulePlan.scheduleToolPayload() = buildJsonObject {
+    put("id", id)
+    put("label", label)
+    put("enabled", enabled)
+    put("trigger_type", if (repeatIntervalMinutes != null || recurrence != null) {
+        HeartbeatSchedulePlanner.TRIGGER_RECURRING
+    } else {
+        HeartbeatSchedulePlanner.TRIGGER_ONCE
+    })
+    put("assistant_id", assistantId)
+    put("scope", if (boundConversationId() != null) {
+        HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT
+    } else {
+        HeartbeatSchedulePlanner.SCOPE_LATEST_CHAT
+    })
+    put("next_wake_at_ms", wakeAtMillis.minOrNull() ?: 0L)
+    put("wake_times_ms", buildJsonArray { wakeAtMillis.forEach(::add) })
+    repeatIntervalMinutes?.let { put("repeat_interval_minutes", it) }
+    recurrence?.let { put("recurrence", it) }
+    recurrenceTimeMinutes?.let { put("time_minutes", it) }
 }

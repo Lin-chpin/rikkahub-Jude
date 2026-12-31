@@ -38,6 +38,24 @@ class HeartbeatScheduleStoreTest {
     }
 
     @Test
+    fun boundPlanSurvivesReloadAndConsumptionButRebindingInvalidatesAnOldAlarm() {
+        val chat = kotlin.uuid.Uuid.random()
+        val initial = HeartbeatSchedulePlanner().create(
+            HeartbeatScheduleRequest("interval", intervalMinutes = 1, count = 2),
+            "a", nowMillis = 1L, conversationId = chat,
+        )
+        store.save(initial)
+        val reopened = HeartbeatScheduleStore(preferences, "a")
+        assertEquals(chat, reopened.readForAssistant("a")?.boundConversationId())
+        assertTrue(reopened.consumeDue("a", 60_001L, initial))
+        val remaining = requireNotNull(store.readForAssistant("a"))
+        assertEquals(chat, remaining.boundConversationId())
+        store.save(remaining.withTarget(null, "latest_chat"), remaining.id)
+        assertFalse(reopened.consumeDue("a", 120_001L, remaining))
+        assertNull(reopened.list().single().targetConversationId)
+    }
+
+    @Test
     fun disabledOrReplacedPlanCannotConsumeASibling() {
         val a = store.save(plan(101L))
         val b = store.save(plan(101L))

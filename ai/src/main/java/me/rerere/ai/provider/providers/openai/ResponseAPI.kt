@@ -51,6 +51,7 @@ import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.SSEEventSource
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
+import me.rerere.ai.util.encodeResponsesAudioUrl
 import me.rerere.common.android.recordToolImages
 import me.rerere.ai.util.encodeMedia
 import me.rerere.ai.util.json
@@ -301,17 +302,20 @@ class ResponseAPI(
             }
             if (params.maxTokens != null) put("max_output_tokens", params.maxTokens)
 
-            val systemParts = messages
-                .filter { it.role == MessageRole.SYSTEM }
-                .flatMap { message -> message.parts.filterIsInstance<UIMessagePart.Text>() }
-            val prompt = buildResponsePrompt(
-                systemParts = systemParts,
-                messageItems = buildMessages(
-                    messages,
-                    includeReasoning = isDeepSeek || providerSetting.authType == OpenAIAuthType.CHATGPT_SUBSCRIPTION,
-                    useReasoningText = isDeepSeek,
-                ),
+            val gptPrompt = if (params.useGptChatPrefix) messages.splitGptChatPrompt() else null
+            val items = buildMessages(
+                gptPrompt?.history ?: messages,
+                includeReasoning = isDeepSeek || providerSetting.authType == OpenAIAuthType.CHATGPT_SUBSCRIPTION,
+                useReasoningText = isDeepSeek,
+                keepSystemPositions = gptPrompt != null,
             )
+            val prompt = if (gptPrompt != null) {
+                ResponsePromptPayload(gptPrompt.instructions, items)
+            } else {
+                val systemParts = messages.filter { it.role == MessageRole.SYSTEM }
+                    .flatMap { it.parts.filterIsInstance<UIMessagePart.Text>() }
+                buildResponsePrompt(systemParts, items)
+            }
             prompt.instructions?.let { put("instructions", it) }
             put("input", prompt.input)
             if (isCodexSubscription) {
@@ -412,16 +416,18 @@ class ResponseAPI(
         messages: List<UIMessage>,
         includeReasoning: Boolean = false,
         useReasoningText: Boolean = false,
+        keepSystemPositions: Boolean = false,
     ) = buildJsonArray {
-        messages
-            .filter { it.isValidToUpload() && it.role != MessageRole.SYSTEM }
-            .forEach { message ->
-                if (message.role == MessageRole.ASSISTANT) {
-                    addAssistantItems(message, includeReasoning, useReasoningText)
-                } else {
-                    addUserItems(message)
+        messages.filter { it.isValidToUpload() }.forEach { message ->
+            when (message.role) {
+                MessageRole.SYSTEM -> if (keepSystemPositions) {
+                    val text = message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+                    if (text.isNotBlank()) addDeveloperInstruction(text)
                 }
+                MessageRole.ASSISTANT -> addAssistantItems(message, includeReasoning, useReasoningText)
+                else -> addUserItems(message)
             }
+        }
     }
 
     private fun JsonArrayBuilder.addAssistantItems(
@@ -566,7 +572,8 @@ class ResponseAPI(
 
     private fun JsonArrayBuilder.addUserItems(message: UIMessage) {
         val contentParts = message.parts.filter {
-            it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Video
+            it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Video ||
+                (message.role == MessageRole.USER && it is UIMessagePart.Audio)
         }
         if (contentParts.isNotEmpty()) {
             addContentItem(message.role, contentParts)
@@ -579,8 +586,9 @@ class ResponseAPI(
         add(buildJsonObject {
             put("role", JsonPrimitive(role.name.lowercase()))
 
-            if (parts.isOnlyTextPart()) {
-                put("content", (parts.first() as UIMessagePart.Text).text)
+            val singleText = parts.singleOrNull() as? UIMessagePart.Text
+            if (singleText != null) {
+                put("content", singleText.text)
             } else {
                 putJsonArray("content") {
                     parts.forEach { part ->
@@ -603,6 +611,13 @@ class ResponseAPI(
                                         put("type", "input_text")
                                         put("text", "Error: Failed to encode image to base64")
                                     }
+                                })
+                            }
+
+                            is UIMessagePart.Audio -> {
+                                add(buildJsonObject {
+                                    put("type", "input_audio")
+                                    put("audio_url", part.encodeResponsesAudioUrl())
                                 })
                             }
 
@@ -951,12 +966,6 @@ internal suspend fun collectStreamingTextGeneration(
 
 private fun isModelAllowTemperature(model: Model): Boolean {
     return !ModelRegistry.OPENAI_O_MODELS.match(model.modelId) && !ModelRegistry.GPT_5.match(model.modelId)
-}
-
-private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
-    val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Video }.size
-    val texts = filter { it is UIMessagePart.Text }.size
-    return gonnaSend == texts && texts == 1
 }
 
 internal data class ResponseProviderCapabilities(

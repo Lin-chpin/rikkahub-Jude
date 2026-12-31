@@ -112,6 +112,8 @@ internal fun JsonElement?.toolExecutionFailureMessage(): String? {
         explicitUnknownWhenMissing = status == 429,
     )
     return when {
+        stage == "permission" -> "当前没有执行该工具的权限。"
+        stage == "timeout" -> "工具调用超时。"
         stage == "resolution" -> "找不到对应的工具。"
         stage == "argument_parsing" -> "工具参数缺少必填项或格式无效。"
         stage == "response_parsing" -> "工具响应解析或格式校验失败。"
@@ -168,6 +170,7 @@ private val RATE_LIMIT_OR_QUOTA_PROVIDER_CODES = setOf(
 )
 
 private val TOOL_FAILURE_STAGES = setOf(
+    "permission", "timeout",
     "resolution",
     "argument_parsing",
     "response_parsing",

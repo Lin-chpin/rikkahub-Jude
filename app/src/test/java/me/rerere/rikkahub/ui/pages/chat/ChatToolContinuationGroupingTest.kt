@@ -7,6 +7,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.ChatVoiceReplySegment
 import me.rerere.ai.ui.ChatVoiceReplySegmentType
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
@@ -14,6 +15,8 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.voice.CHAT_VOICE_REPLY_TOOL_NAME
 import me.rerere.rikkahub.data.voice.withEditedChatVoiceReplySegments
+import me.rerere.rikkahub.ui.components.message.ToolStepStatus
+import me.rerere.rikkahub.ui.components.message.stepStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -22,6 +25,31 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ChatToolContinuationGroupingTest {
+    @Test
+    fun toolIconsTrackEachCallEvenWhileTheRestOfTheTurnIsLoading() {
+        val done = tool("call", "search", "result")
+        val waiting = done.copy(output = emptyList())
+        assertEquals(ToolStepStatus.Completed, done.stepStatus(loading = true, failed = false))
+        assertEquals(ToolStepStatus.Failed, done.stepStatus(loading = true, failed = true))
+        assertEquals(ToolStepStatus.Running, waiting.stepStatus(loading = true, failed = false))
+        assertEquals(ToolStepStatus.Idle, waiting.stepStatus(loading = false, failed = false))
+        val pending = waiting.copy(approvalState = ToolApprovalState.Pending)
+        val denied = waiting.copy(approvalState = ToolApprovalState.Denied())
+        val answered = waiting.copy(approvalState = ToolApprovalState.Answered("ok"))
+        assertEquals(ToolStepStatus.Pending, pending.stepStatus(loading = true, failed = false))
+        assertEquals(ToolStepStatus.Denied, denied.stepStatus(loading = true, failed = true))
+        assertEquals(ToolStepStatus.Completed, answered.stepStatus(loading = true, failed = false))
+    }
+
+    @Test fun pollingSpeechIsNotTheAnswerToAnEarlierTool() {
+        val model = Uuid.random()
+        val tool = MessageNode.of(toolMessage(model, "call", "weather"))
+        val speech = MessageNode.of(UIMessage.assistant("update").copy(
+            modelId = model, annotations = listOf(UIMessageAnnotation.McpTaskReplySource("task", "server")),
+        ))
+        assertEquals(2, listOf(tool, speech).groupAssistantToolContinuations().size)
+    }
+
     @Test fun favoriteJumpFindsTheDisplayedRowOfACompressedGroupedSource() {
         val model = Uuid.random()
         val user = MessageNode.of(UIMessage.user("show the result"))

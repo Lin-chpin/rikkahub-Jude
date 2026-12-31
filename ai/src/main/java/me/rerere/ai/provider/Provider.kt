@@ -71,6 +71,7 @@ data class TextGenerationParams(
     @Transient val sessionId: String? = null,
     @Transient val diagnosticContext: ProviderRequestDiagnosticContext? = null,
     @Transient val responseDiagnostics: GenerationResponseDiagnostics? = null,
+    @Transient val useGptChatPrefix: Boolean = false,
 )
 
 data class ProviderRequestDiagnosticContext(

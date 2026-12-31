@@ -7,4 +7,5 @@ data class MidTurnCompressionRefresh(
     val conversationContextSummary: String?,
     val conversationUsageContextVersion: String?,
     val voiceCallSummaryPrompt: String? = null,
+    val mcpTaskSummaryPrompt: String? = null,
 )

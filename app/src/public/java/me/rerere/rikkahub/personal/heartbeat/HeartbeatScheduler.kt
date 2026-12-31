@@ -329,7 +329,10 @@ object HeartbeatScheduler {
             triggerSource = source,
         )
         try {
-            context.startForegroundService(intent)
+            HeartbeatWakeLock.acquireForHandoff(context).dispatch { token ->
+                intent.putExtra(HeartbeatForegroundService.EXTRA_WAKE_TOKEN, token)
+                context.startForegroundService(intent) != null
+            }
         } catch (error: Exception) {
             val detail = error.toHeartbeatDiagnosticDetail(stage = "startForegroundService")
             store.recordRunStatus(

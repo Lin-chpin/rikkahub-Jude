@@ -1,5 +1,8 @@
 package me.rerere.ai.util
 
+import me.rerere.common.http.AudioInputError
+import me.rerere.common.http.audioInputError
+
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -34,6 +37,7 @@ class HttpException(
     val retryAfterSeconds: Long? = null,
     val quotaResetAt: String? = null,
     val miniMaxError: Boolean = false,
+    val audioInputError: AudioInputError? = null,
 ) : RuntimeException(message, cause)
 
 class ProviderResponseParseException(
@@ -62,6 +66,7 @@ internal fun Throwable?.withHttpStatus(response: Response?): Throwable? =
             retryAfterSeconds = timing.retryAfterSeconds,
             quotaResetAt = timing.quotaResetAt,
             miniMaxError = parsed?.miniMaxError == true,
+            audioInputError = parsed?.audioInputError,
         )
     } else this
 
@@ -105,6 +110,7 @@ fun JsonElement.parseErrorDetail(httpStatusCode: Int? = null, googleResponse: Bo
         statusCode = statusCode,
         providerCode = code,
         miniMaxError = miniMaxCode != null,
+        audioInputError = root?.audioInputError(),
         providerType = errorObject?.get("type").textOrNull()?.safeProviderIdentifier()
             ?: errorObject?.get("error_type").textOrNull()?.safeProviderIdentifier(),
         providerStatus = errorObject?.get("status")?.textOrNull()
@@ -188,6 +194,7 @@ fun Response.toHttpException(
         retryAfterSeconds = timing.retryAfterSeconds,
         quotaResetAt = timing.quotaResetAt,
         miniMaxError = parsed.miniMaxError,
+        audioInputError = parsed.audioInputError,
     ).also { wrapped ->
         if (parsed.cause != null && cause != null && parsed.cause !== cause) {
             wrapped.addSuppressed(cause)

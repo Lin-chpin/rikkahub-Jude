@@ -40,6 +40,17 @@ enum class McpSessionEndReason(val code: String) {
     EXPIRED_3H("expired_3h"),
 }
 
+/** Stable diagnostic codes for failed polling summaries. Never include provider or task text. */
+enum class TaskSummaryError(val code: String) {
+    EMPTY_MATERIAL("empty_material"),
+    EMPTY_OUTPUT("empty_output"),
+    MEMORY_OVERLAP("memory_overlap"),
+    CONTEXT_LIMIT("context_limit"),
+    PROVIDER_ERROR("provider_error"),
+    STALE_RECORD("stale_record"),
+    UNKNOWN("unknown"),
+}
+
 enum class DiagnosticField {
     TASK_PROMPT_TOKENS,
     TASK_CACHED_TOKENS,
@@ -49,6 +60,14 @@ enum class DiagnosticField {
     TASK_FAILED_TOOL_COUNT,
     TASK_NOTE_COUNT,
     TASK_SUMMARY_COMPRESSED,
+    TASK_SUMMARY_INPUT_LINES,
+    TASK_SUMMARY_BATCH_COUNT,
+    TASK_SUMMARY_RAW_LINES,
+    TASK_SUMMARY_OUTPUT_LINES,
+    TASK_SUMMARY_OUTPUT_CHARS,
+    TASK_SUMMARY_RECOMPRESSED,
+    REPLY_DELIVERED_TO_CHAT,
+    REPLY_NOTIFICATION_ACTION,
     CACHE_PREFIX_SHARED,
     POLL_PROTOCOL_FORMAT,
     STALE_IMAGES_DROPPED,
@@ -58,6 +77,16 @@ enum class DiagnosticField {
     SUCCESSFUL_TICKS,
     SILENT_PAUSE,
     ERROR_CATEGORY,
+    LOCKED_PROJECTION_HITS,
+    NEWLY_LOCKED_PROJECTIONS,
+    BUDGET_OMITTED_COUNT,
+    WARM_WAIT_TIMED_OUT,
+    TARGET_SCOPE,
+    TARGET_FALLBACK,
+    SCREEN_INTERACTIVE,
+    WAKELOCK_ACQUIRED,
+    NETWORK_WAIT_MS,
+    RETRY_ATTEMPT,
     HANDSHAKE_RETRY_ATTEMPTED,
     HANDSHAKE_RETRY_SUCCEEDED,
     HANGUP_DISMISS_MS,
@@ -156,6 +185,9 @@ enum class DiagnosticField {
     CACHED_TOKENS,
     CONVERSATION_TAG,
     TOOL_NAME,
+    TOOL_EXPOSURE_MODE,
+    TOOL_PROXY_ACTION,
+    TOOL_SOURCE,
     EXCEPTION_TYPES,
     SERVICE_READY,
     ENABLED_BY_MANAGER,
@@ -336,9 +368,25 @@ internal fun sanitizeFields(
     kind: DiagnosticEventKind,
     fields: Map<DiagnosticField, DiagnosticValue>,
 ): Map<DiagnosticField, JsonPrimitive> = buildMap {
+    val stage = (fields[DiagnosticField.STAGE] as? DiagnosticValue.EnumValue)?.value
+    val taskSummaryFailed = kind == DiagnosticEventKind.MCP_POLLING && stage == "task_summary_failed"
+    if (kind == DiagnosticEventKind.MCP_RECONNECT && stage == "manual_refresh") {
+        put(DiagnosticField.STAGE, JsonPrimitive("manual_refresh"))
+        val result = (fields[DiagnosticField.RESULT] as? DiagnosticValue.EnumValue)?.value
+        if (result == "success" || result == "failure") put(DiagnosticField.RESULT, JsonPrimitive(result))
+        fields[DiagnosticField.MCP_TOOL_COUNT]?.let { value ->
+            sanitizeValue(DiagnosticField.MCP_TOOL_COUNT, value, false)?.let { put(DiagnosticField.MCP_TOOL_COUNT, it) }
+        }
+        return@buildMap
+    }
+    val allowed = fieldsAllowedFor(kind)
+    val toolStage = kind == DiagnosticEventKind.GENERATION_STAGE &&
+        (stage == "tool_execution" || stage == "generation_summary")
     fields.forEach { (field, value) ->
-        if (field !in fieldsAllowedFor(kind)) return@forEach
-        val sanitized = sanitizeValue(field, value) ?: return@forEach
+        if (field !in allowed) return@forEach
+        if (!toolStage && field in TOOL_CONTEXT_FIELDS) return@forEach
+        val sanitized = sanitizeValue(field, value, taskSummaryFailed) ?: return@forEach
+        if (!toolStage && field == DiagnosticField.FAILURE_STAGE && sanitized.content in TOOL_FAILURE_STAGES) return@forEach
         put(field, sanitized)
     }
 }
@@ -353,6 +401,14 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.TASK_FAILED_TOOL_COUNT,
         DiagnosticField.TASK_NOTE_COUNT,
         DiagnosticField.TASK_SUMMARY_COMPRESSED,
+        DiagnosticField.TASK_SUMMARY_INPUT_LINES,
+        DiagnosticField.TASK_SUMMARY_BATCH_COUNT,
+        DiagnosticField.TASK_SUMMARY_RAW_LINES,
+        DiagnosticField.TASK_SUMMARY_OUTPUT_LINES,
+        DiagnosticField.TASK_SUMMARY_OUTPUT_CHARS,
+        DiagnosticField.TASK_SUMMARY_RECOMPRESSED,
+        DiagnosticField.REPLY_DELIVERED_TO_CHAT,
+        DiagnosticField.REPLY_NOTIFICATION_ACTION,
         DiagnosticField.CACHE_PREFIX_SHARED,
         DiagnosticField.POLL_PROTOCOL_FORMAT,
         DiagnosticField.STALE_IMAGES_DROPPED,
@@ -451,6 +507,13 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.EXCEPTION_TYPES,
     )
     DiagnosticEventKind.GENERATION_STAGE -> setOf(
+        DiagnosticField.TOOL_EXPOSURE_MODE,
+        DiagnosticField.TOOL_PROXY_ACTION,
+        DiagnosticField.TOOL_SOURCE,
+        DiagnosticField.LOCKED_PROJECTION_HITS,
+        DiagnosticField.NEWLY_LOCKED_PROJECTIONS,
+        DiagnosticField.BUDGET_OMITTED_COUNT,
+        DiagnosticField.WARM_WAIT_TIMED_OUT,
         DiagnosticField.VOICE_REPLY_TRANSCRIPT_STRIPPED,
         DiagnosticField.INLINE_TRANSLATION_ATTACHED,
         DiagnosticField.STEP_ID,
@@ -536,8 +599,15 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.DURATION_MS,
         DiagnosticField.COUNT,
     )
-    DiagnosticEventKind.HEARTBEAT,
+    DiagnosticEventKind.HEARTBEAT -> fieldsAllowedFor(DiagnosticEventKind.SENTINEL) + setOf(
+        DiagnosticField.SCREEN_INTERACTIVE,
+        DiagnosticField.WAKELOCK_ACQUIRED,
+        DiagnosticField.NETWORK_WAIT_MS,
+        DiagnosticField.RETRY_ATTEMPT,
+    )
     DiagnosticEventKind.SENTINEL -> setOf(
+        DiagnosticField.TARGET_SCOPE,
+        DiagnosticField.TARGET_FALLBACK,
         DiagnosticField.HANDSHAKE_RETRY_ATTEMPTED,
         DiagnosticField.HANDSHAKE_RETRY_SUCCEEDED,
         DiagnosticField.STAGE,
@@ -573,7 +643,20 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
 
 private val CONVERSATION_TAG_PATTERN = Regex("[0-9a-f]{24}")
 
-private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonPrimitive? = when (field) {
+// Polling snapshots bypass event sanitization and must use the same allowlist.
+fun sanitizedMcpStopReason(code: String?): String? = when (code) {
+    "mcp_disabled", "expired_3h", "consecutive_failures", "service_destroyed", "target_removed",
+    "assistant_unbound", "window_unbound", "bound_window_invalid" -> code
+    else -> null
+}
+
+private fun sanitizeValue(
+    field: DiagnosticField,
+    value: DiagnosticValue,
+    taskSummaryFailed: Boolean,
+): JsonPrimitive? = when (field) {
+    DiagnosticField.TARGET_SCOPE -> (value as? DiagnosticValue.EnumValue)?.value
+        ?.takeIf { it == "current_chat" || it == "latest_chat" }?.let(::JsonPrimitive)
     DiagnosticField.PROVIDER_TYPE -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { it in setOf("google", "openai_chat", "openai_responses", "claude", "gemini_relay") }?.let(::JsonPrimitive)
     DiagnosticField.RESUME_TRIGGER -> (value as? DiagnosticValue.EnumValue)?.value
@@ -582,10 +665,13 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.PREVIOUS_PAUSE_REASON -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { it in setOf("legacy", "consecutive_failures", "expired_3h", "assistant_unbound", "silent_pause") }
         ?.let(::JsonPrimitive)
+    DiagnosticField.REPLY_NOTIFICATION_ACTION -> (value as? DiagnosticValue.EnumValue)?.value
+        ?.takeIf { it in setOf("sent", "permission_denied", "disabled", "visible", "failed", "no_reply", "stale") }
+        ?.let(::JsonPrimitive)
     DiagnosticField.SESSION_END_REASON -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { code -> McpSessionEndReason.entries.any { it.code == code } }?.let(::JsonPrimitive)
     DiagnosticField.STOP_REASON -> (value as? DiagnosticValue.EnumValue)?.value
-        ?.takeIf { it in setOf("mcp_disabled", "expired_3h", "consecutive_failures", "service_destroyed", "target_removed", "assistant_unbound") }?.let(::JsonPrimitive)
+        ?.let(::sanitizedMcpStopReason)?.let(::JsonPrimitive)
     DiagnosticField.POLL_PROTOCOL_FORMAT -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { it == "generic" || it == "legacy_cinema" }?.let(::JsonPrimitive)
     DiagnosticField.POLL_INTERVAL_SOURCE, DiagnosticField.MIN_INFERENCE_INTERVAL_SOURCE ->
@@ -599,6 +685,11 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.TASK_TOOL_CALL_COUNT,
     DiagnosticField.TASK_FAILED_TOOL_COUNT,
     DiagnosticField.TASK_NOTE_COUNT,
+    DiagnosticField.TASK_SUMMARY_INPUT_LINES,
+    DiagnosticField.TASK_SUMMARY_BATCH_COUNT,
+    DiagnosticField.TASK_SUMMARY_RAW_LINES,
+    DiagnosticField.TASK_SUMMARY_OUTPUT_LINES,
+    DiagnosticField.TASK_SUMMARY_OUTPUT_CHARS,
     DiagnosticField.STALE_IMAGES_DROPPED,
     DiagnosticField.BUFFERED_URGENT_COUNT,
     DiagnosticField.POLL_INTERVAL_SEC,
@@ -609,16 +700,32 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.TOOL_IMAGE_ATTACHED_COUNT,
     DiagnosticField.RECONNECT_ATTEMPT_NUM,
     DiagnosticField.SUCCESSFUL_TICKS,
+    DiagnosticField.LOCKED_PROJECTION_HITS,
+    DiagnosticField.NEWLY_LOCKED_PROJECTIONS,
+    DiagnosticField.BUDGET_OMITTED_COUNT,
     DiagnosticField.HANGUP_DISMISS_MS,
     DiagnosticField.HANGUP_BACKGROUND_PERSIST_MS,
     DiagnosticField.HTTP_STATUS,
     -> (value as? DiagnosticValue.NumberValue)?.value?.takeIf { it >= 0 }?.let(::JsonPrimitive)
     DiagnosticField.ERROR_CATEGORY -> (value as? DiagnosticValue.EnumValue)?.value
-        ?.takeIf { it in setOf("connection", "remote_tool", "timeout") }?.let(::JsonPrimitive)
+        ?.takeIf { code ->
+            if (taskSummaryFailed) TaskSummaryError.entries.any { it.code == code }
+            else code in setOf("connection", "remote_tool", "timeout")
+        }?.let(::JsonPrimitive)
+    DiagnosticField.NETWORK_WAIT_MS -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it >= 0 }?.let(::JsonPrimitive)
+    DiagnosticField.RETRY_ATTEMPT -> (value as? DiagnosticValue.NumberValue)?.value
+        ?.takeIf { it in 0L..2L }?.let(::JsonPrimitive)
     DiagnosticField.TASK_SUMMARY_COMPRESSED,
+    DiagnosticField.TASK_SUMMARY_RECOMPRESSED,
+    DiagnosticField.REPLY_DELIVERED_TO_CHAT,
     DiagnosticField.CACHE_PREFIX_SHARED,
     DiagnosticField.URGENT_TRIGGERED,
     DiagnosticField.SILENT_PAUSE,
+    DiagnosticField.SCREEN_INTERACTIVE,
+    DiagnosticField.WAKELOCK_ACQUIRED,
+    DiagnosticField.WARM_WAIT_TIMED_OUT,
+    DiagnosticField.TARGET_FALLBACK,
     DiagnosticField.HANDSHAKE_RETRY_ATTEMPTED,
     DiagnosticField.HANDSHAKE_RETRY_SUCCEEDED,
     DiagnosticField.VOICE_REPLY_TRANSCRIPT_STRIPPED,
@@ -648,6 +755,9 @@ private fun sanitizeValue(field: DiagnosticField, value: DiagnosticValue): JsonP
     DiagnosticField.GOOGLE_ERROR_DOMAIN,
     DiagnosticField.STREAM_END,
     DiagnosticField.FAILURE_STAGE,
+    DiagnosticField.TOOL_EXPOSURE_MODE,
+    DiagnosticField.TOOL_PROXY_ACTION,
+    DiagnosticField.TOOL_SOURCE,
     DiagnosticField.VOICE_ERROR,
     -> (value as? DiagnosticValue.EnumValue)?.value
         ?.takeIf { isSafeEnum(field, it) }
@@ -866,7 +976,10 @@ private fun isSafeEnum(field: DiagnosticField, value: String): Boolean {
         DiagnosticField.STREAM_END -> value == "closed" || value == "failed"
         DiagnosticField.SPEECH_OUTCOME -> value in SAFE_SPEECH_OUTCOMES
         DiagnosticField.RESPONSE_FORMAT -> value in SAFE_SPEECH_FORMATS
-        DiagnosticField.FAILURE_STAGE -> value in SAFE_FAILURE_STAGES
+        DiagnosticField.FAILURE_STAGE -> value in SAFE_FAILURE_STAGES || value in TOOL_FAILURE_STAGES
+        DiagnosticField.TOOL_EXPOSURE_MODE -> value in SAFE_TOOL_EXPOSURE_MODES
+        DiagnosticField.TOOL_PROXY_ACTION -> value in SAFE_TOOL_PROXY_ACTIONS
+        DiagnosticField.TOOL_SOURCE -> value in SAFE_TOOL_SOURCES
         DiagnosticField.VOICE_ERROR -> value in SAFE_VOICE_ERRORS
         DiagnosticField.TAG -> value in SAFE_TEXT_LOG_TAGS
         DiagnosticField.STAGE -> value in SAFE_ENUM_STAGES
@@ -1131,6 +1244,13 @@ private val SAFE_FINISH_REASONS = setOf(
     "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "IMAGE_OTHER", "NO_IMAGE", "UNEXPECTED_TOOL_CALL",
     "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE", "UNKNOWN",
 )
+private val TOOL_CONTEXT_FIELDS = setOf(
+    DiagnosticField.TOOL_EXPOSURE_MODE, DiagnosticField.TOOL_PROXY_ACTION, DiagnosticField.TOOL_SOURCE,
+)
+private val SAFE_TOOL_EXPOSURE_MODES = setOf("native", "compact_proxy", "on_demand")
+private val SAFE_TOOL_PROXY_ACTIONS = setOf("direct", "mcp_call", "mcp_inspect")
+private val SAFE_TOOL_SOURCES = setOf("built_in", "local", "search", "skill", "mcp")
+private val TOOL_FAILURE_STAGES = setOf("permission", "connection", "remote_tool", "timeout")
 private val SAFE_FAILURE_STAGES = setOf(
     "wire_json", "wire_envelope", "wire_shape", "wire_parse", "wire_delivery", "transport",
     "provider_error", "prompt_blocked", "empty_output", "client_processing", "request",

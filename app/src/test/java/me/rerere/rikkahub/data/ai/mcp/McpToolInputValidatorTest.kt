@@ -14,6 +14,21 @@ import kotlin.uuid.Uuid
 
 class McpToolInputValidatorTest {
     @Test
+    fun commandDistinguishesQuotedValuesAndRejectsUnsupportedOneOf() {
+        val schema = Json.parseToJsonElement(
+            """{"properties":{"value":{"oneOf":[{"type":"string"},{"type":"integer"},{"type":"boolean"},{"type":"null"}]}}}"""
+        ).jsonObject
+        for (value in listOf("\"001\"", "\"true\"", "\"null\"", "1", "true", "null")) {
+            val args = Json.parseToJsonElement("{\"value\":" + value + "}").jsonObject
+            assertNull(schema.validateMcpCommandInput(args))
+        }
+        val ambiguous = Json.parseToJsonElement("""{"oneOf":[{"pattern":"x"},{}]}""").jsonObject
+        val empty = Json.parseToJsonElement("{}").jsonObject
+        assertNotNull(ambiguous.validateMcpCommandInput(empty))
+        assertNull(ambiguous.validateMcpToolInput(empty))
+    }
+
+    @Test
     fun `oneOf accepts arguments matching exactly one branch`() {
         val schema = Json.parseToJsonElement(
             """{"type":"object","oneOf":[

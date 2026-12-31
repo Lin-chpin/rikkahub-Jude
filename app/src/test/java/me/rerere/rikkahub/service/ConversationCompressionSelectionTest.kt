@@ -39,7 +39,7 @@ class ConversationCompressionSelectionTest {
         var allowed = true
         suspend fun save() = session.writeTaskRecord(
             original.assistantId, "id", { allowed },
-            { old -> task.copy(active = true, inferenceCount = (old?.inferenceCount ?: 0) + 1) },
+            { old, _ -> task.copy(active = true, inferenceCount = (old?.inferenceCount ?: 0) + 1) },
             exists = { true }, load = { original }, persist = { saves++ },
         )
         try {
@@ -50,8 +50,8 @@ class ConversationCompressionSelectionTest {
                 session.updateState { it.copy(messageNodes = it.messageNodes + UIMessage.assistant("reply").toMessageNode()) }
             }
             generating.complete(Unit)
-            assertEquals(1, pending.await()?.inferenceCount)
-            assertEquals(2, save()?.inferenceCount)
+            assertEquals(1, pending.await()?.record?.inferenceCount)
+            assertEquals(2, save()?.record?.inferenceCount)
             assertEquals("reply", session.state.value.currentMessages.last().toText())
             assertEquals(3, session.state.value.messageNodes.size)
             assertEquals(2, session.state.value.standaloneMcpTaskRecord("id")?.inferenceCount)

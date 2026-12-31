@@ -1,7 +1,10 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import me.rerere.ai.util.HttpException
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -11,6 +14,22 @@ import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLException
 
 class HeartbeatFailureClassifierTest {
+    @Test
+    fun disconnectRetriesRespectCancellationAndExplicitProviderErrors() {
+        listOf(SocketException(), UnknownHostException(), SocketTimeoutException()).forEach { cause ->
+            assertTrue(HeartbeatFailureClassifier.isRetryableDisconnect(IOException("transport", cause)))
+            listOf(400, 429, 500, 503).forEach { status ->
+                val http = HttpException("provider", status, cause = cause)
+                assertFalse(HeartbeatFailureClassifier.isRetryableDisconnect(IOException(http)))
+            }
+            val cancelled = CancellationException("stopped").apply { initCause(cause) }
+            assertFalse(HeartbeatFailureClassifier.isRetryableDisconnect(IOException(cancelled)))
+        }
+        assertFalse(HeartbeatFailureClassifier.isRetryableDisconnect(
+            HttpException("provider", providerCode = "rate_limit_exceeded", cause = SocketException()),
+        ))
+    }
+
     @Test
     fun `HTTP status remains the source of provider failure classification`() {
         assertEquals(HeartbeatRunReason.AUTHENTICATION_FAILED, HeartbeatFailureClassifier.classify(HttpException("Unauthorized", 401)))

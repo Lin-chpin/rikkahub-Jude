@@ -79,6 +79,7 @@ object LocalBuildIntegration {
                         add(buildJsonObject {
                             put("index", index + 1)
                             put("heartbeat_enabled", config.enabled)
+                            put("use_alarm_clock", config.useAlarmClock)
                             put("heartbeat_min_interval_minutes", config.minIntervalMinutes)
                             put("heartbeat_max_interval_minutes", config.maxIntervalMinutes)
                             put("heartbeat_timeout_seconds", config.generationTimeoutSeconds)
@@ -198,9 +199,9 @@ object LocalBuildIntegration {
         HeartbeatUserActivity.recordAssistantMessage(context, message, assistantId?.toString())
     }
 
-    fun additionalTools(context: Context, assistantId: Uuid?): List<Tool> {
+    fun additionalTools(context: Context, assistantId: Uuid?, conversationId: Uuid? = null): List<Tool> {
         if (assistantId == null) return emptyList()
-        return listOf(HeartbeatScheduleTool(context, assistantId).tool)
+        return listOf(HeartbeatScheduleTool(context, assistantId, conversationId).tool)
     }
 
     fun additionalConversationModeTools(context: Context, assistantId: Uuid?, conversationId: Uuid?): List<Tool> = emptyList()

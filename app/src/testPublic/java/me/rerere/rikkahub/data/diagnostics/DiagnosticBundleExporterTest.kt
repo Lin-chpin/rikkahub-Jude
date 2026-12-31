@@ -14,6 +14,9 @@ import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
 import me.rerere.ai.ui.McpTaskStepKind
 import me.rerere.ai.ui.McpTaskStepRecord
 import me.rerere.rikkahub.data.mcp.McpTaskDiagnostics
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.McpToolLoadingPolicy
+import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.ai.ui.UIMessagePart
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -22,6 +25,22 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.ZipInputStream
 
 class DiagnosticBundleExporterTest {
+    @Test
+    fun exportedPolicyUsesConfiguredPolicyWithoutServerDetails() {
+        val server = McpServerConfig.StreamableHTTPServer(url = "https://private.invalid/secret")
+        for ((policy, expected) in mapOf(
+            McpToolLoadingPolicy.AUTO to "auto",
+            McpToolLoadingPolicy.ALWAYS_FULL to "always_full",
+            McpToolLoadingPolicy.ALWAYS_ON_DEMAND to "always_on_demand",
+        )) {
+            val config = DiagnosticBundleExporter.configurationSummary(
+                Settings(mcpToolLoadingPolicy = policy, mcpServers = listOf(server))
+            )
+            assertEquals(expected, config.getValue("mcp_tool_loading_policy").jsonPrimitive.content)
+            assertTrue("private.invalid" !in config.toString())
+        }
+    }
+
     @Test
     fun featureMetricsSurviveBothExportFormats() {
         val metrics = mapOf(
@@ -74,7 +93,7 @@ class DiagnosticBundleExporterTest {
             )),
         )
         try {
-            stats.cardUpdated(task, window)
+            stats.cardUpdated(task, window, delivered = false, notificationAction = "no_reply")
             val compressed = task.copy(summary = secret)
             val summaryFinished = checkNotNull(McpTaskDiagnostics.onSummary)
             summaryFinished(window, compressed, true)

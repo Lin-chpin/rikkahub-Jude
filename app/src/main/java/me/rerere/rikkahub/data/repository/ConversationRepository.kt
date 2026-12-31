@@ -48,6 +48,9 @@ class ConversationRepository(
         private const val NODE_DELETE_BATCH_SIZE = 900
     }
 
+    internal fun observeConversationOwner(id: Uuid): Flow<Uuid?> =
+        conversationDAO.observeOwner(id.toString()).map { it?.let(Uuid::parseOrNull) }
+
     internal suspend fun conversationOwner(id: Uuid): Uuid? =
         conversationDAO.ownerOf(id.toString())?.let { Uuid.parseOrNull(it) }
 

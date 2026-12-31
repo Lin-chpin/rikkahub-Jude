@@ -1,9 +1,8 @@
 package me.rerere.rikkahub.data.ai.tools
 
-import me.rerere.ai.core.MessageRole
+import me.rerere.rikkahub.data.ai.tools.runtime.ToolRuntimeOptions
+import me.rerere.rikkahub.data.ai.tools.runtime.ToolRuntimeSession
 import me.rerere.ai.core.Tool
-import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpTool
@@ -22,48 +21,44 @@ class EmergentMemoryOnDemandTest {
     @Test
     fun onDemandKeepsVoiceAndBothMemoryToolsResident() {
         val fixture = fixture()
-        val tools = fixture.session.toolsForStep(emptyList())
+        val tools = fixture.session.exposedTools()
         assertSame(fixture.memoryTool, tools.single { it.name == EMERGENT_MEMORY_TOOL_NAME })
         assertTrue(tools.any { it.name == CHAT_VOICE_REPLY_TOOL_NAME })
         assertTrue(tools.any { it.name == "memory_tool" })
-        val index = fixture.session.dynamicPrompt(emptyList())
+        val index = fixture.session.systemPrompt()
         assertFalse(EMERGENT_MEMORY_TOOL_NAME in index)
         assertFalse(CHAT_VOICE_REPLY_TOOL_NAME in index)
         assertFalse("FULL_WRITE_INSTRUCTIONS" in index)
-        assertTrue(fixture.plan.deferredBuiltInTools.isEmpty())
     }
 
     @Test
-    fun everyPolicyKeepsEventMemoryResidentWithNoMcpAndAcrossDynamicCatalogTiers() {
+    fun everyPolicyKeepsEventMemoryResidentWithNoMcpAndAcrossCatalogSizes() {
         for (policy in McpToolLoadingPolicy.entries) {
             for (mcpCount in listOf(0, 13, 41)) {
                 val fixture = fixture(policy, mcpCount)
-                assertSame(fixture.memoryTool, fixture.session.toolsForStep(emptyList()).single { it.name == EMERGENT_MEMORY_TOOL_NAME })
+                assertSame(fixture.memoryTool, fixture.session.exposedTools().single { it.name == EMERGENT_MEMORY_TOOL_NAME })
                 assertTrue(fixture.plan.baseTools.any { it === fixture.memoryTool })
-                assertFalse(fixture.plan.deferredBuiltInTools.any { it === fixture.memoryTool })
-                assertFalse(EMERGENT_MEMORY_TOOL_NAME in fixture.session.dynamicPrompt(emptyList()))
+                assertFalse(EMERGENT_MEMORY_TOOL_NAME in fixture.session.systemPrompt())
             }
         }
     }
 
     @Test
-    fun completedHistoryAndSlidingContextDoNotRemoveResidentEventMemory() {
-        val fixture = fixture()
-        val user = UIMessage.user("hello")
-        val pending = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Tool("memory-1", EMERGENT_MEMORY_TOOL_NAME, "{}")))
-        assertTrue(fixture.session.toolsForStep(listOf(user, pending)).any { it.name == EMERGENT_MEMORY_TOOL_NAME })
-        val complete = pending.copy(parts = listOf(UIMessagePart.Tool("memory-1", EMERGENT_MEMORY_TOOL_NAME, "{}", listOf(UIMessagePart.Text("saved")))))
-        assertSame(fixture.memoryTool, fixture.session.toolsForStep(listOf(user, complete, user)).single { it.name == EMERGENT_MEMORY_TOOL_NAME })
-        assertSame(fixture.memoryTool, fixture.session.toolsForStep(listOf(user)).single { it.name == EMERGENT_MEMORY_TOOL_NAME })
+    fun residentToolReturnsAfterToolsAreTemporarilyDisabled() {
+        val session = fixture(mcpCount = 41).session
+        val initial = session.exposedTools()
+        session.prepare(false)
+        assertTrue(session.exposedTools().isEmpty())
+        session.prepare(true)
+        assertEquals(initial, session.exposedTools())
     }
 
     @Test
     fun eventMemoryAloneDoesNotRequireADynamicLoaderWithoutMcp() {
         val fixture = fixture(includeVoice = false)
         assertEquals(ToolCatalogTier.FULL_SCHEMA, fixture.plan.tier)
-        assertTrue(fixture.plan.deferredBuiltInTools.isEmpty())
-        assertFalse(fixture.session.toolsForStep(emptyList()).any { it.name == "load_tools" })
-        assertSame(fixture.memoryTool, fixture.session.toolsForStep(emptyList()).single { it.name == EMERGENT_MEMORY_TOOL_NAME })
+        assertFalse(fixture.session.exposedTools().any { it.name == "load_tools" })
+        assertSame(fixture.memoryTool, fixture.session.exposedTools().single { it.name == EMERGENT_MEMORY_TOOL_NAME })
     }
 
     private fun fixture(
@@ -82,10 +77,10 @@ class EmergentMemoryOnDemandTest {
         val catalog = ToolCatalog()
         val plan = catalog.createPlan(
             Settings(mcpServers = listOf(server), mcpToolLoadingPolicy = policy),
-            Assistant(mcpServers = setOf(server.id)), allTools, allTools.size, emptyMap(),
+            Assistant(mcpServers = setOf(server.id)), allTools, allTools.size,
         )
-        return Fixture(memory, plan, DynamicToolSession(catalog, plan) { _, _, _ -> emptyList() })
+        return Fixture(memory, plan, ToolRuntimeSession(plan, ToolRuntimeOptions()))
     }
 
-    private data class Fixture(val memoryTool: Tool, val plan: ToolCatalogPlan, val session: DynamicToolSession)
+    private data class Fixture(val memoryTool: Tool, val plan: ToolCatalogPlan, val session: ToolRuntimeSession)
 }

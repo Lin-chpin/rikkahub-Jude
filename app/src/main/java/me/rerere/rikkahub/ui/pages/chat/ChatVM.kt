@@ -2,6 +2,8 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import android.app.Application
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
 import me.rerere.ai.ui.MessageQuote
 import me.rerere.rikkahub.data.model.Sticker
 import me.rerere.ai.ui.UIMessagePart
@@ -63,9 +66,9 @@ import me.rerere.rikkahub.data.voice.VoiceCallSpeechSource
 import me.rerere.rikkahub.service.ChatRequestMode
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.data.mcp.McpTaskControl
+import me.rerere.rikkahub.data.mcp.standaloneMcpTaskRecord
 import me.rerere.rikkahub.service.GenerationDoneEvent
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
-import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.rikkahub.utils.UpdateDownloadState
@@ -73,6 +76,8 @@ import java.util.Locale
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatVM"
+
+private val chatDrafts = ChatDraftStore()
 
 class ChatVM(
     id: String,
@@ -111,7 +116,7 @@ class ChatVM(
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
-    val inputState = ChatInputState()
+    val inputState = chatDrafts.acquire(_conversationId)
 
     // 异步任务 (从ChatService获取，响应式)
     val conversationJob: StateFlow<Job?> =
@@ -172,6 +177,7 @@ class ChatVM(
     }
 
     override fun onCleared() {
+        chatDrafts.release(_conversationId)
         ProcessLifecycleOwner.get().lifecycle.removeObserver(updateLifecycleObserver)
         super.onCleared()
         // 移除对话引用
@@ -269,6 +275,20 @@ class ChatVM(
         updateChecker.clearDownloadState(context)
     }
 
+    internal fun sendDraft(answer: Boolean = true) = inputState.submitDraft { draft ->
+        val id = _conversationId
+        handleMessageSend(
+            content = inputState.getContents(),
+            answer = answer,
+            quote = draft.quote,
+            stickers = draft.stickers,
+            onInputRejected = {
+                // 持久化失败可能晚于页面销毁，也可能在本次清空输入之前同步回调。
+                Handler(Looper.getMainLooper()).post { chatDrafts.restoreRejected(id, draft) }
+            },
+        )
+    }
+
     /**
      * 处理消息发送
      *
@@ -288,6 +308,7 @@ class ChatVM(
         call: VoiceCallSpeechSource? = null,
         quote: MessageQuote? = null,
         stickers: List<Sticker> = emptyList(),
+        onInputRejected: (() -> Unit)? = null,
     ) {
         if (stickers.isEmpty() && content.isEmptyInputMessage()) return
         analytics.logEvent("ai_send_message", null)
@@ -306,17 +327,7 @@ class ChatVM(
             onVoiceCallVisualSendStatus = onVoiceCallVisualSendStatus,
             voiceCallInputTiming = voiceCallInputTiming,
             call = call,
-            onInputRejected = {
-                viewModelScope.launch {
-                    if (!inputState.isEditing() && inputState.isEmpty() && inputState.quotedMessage == null &&
-                        inputState.pendingFileImports == 0
-                    ) {
-                        inputState.setContents(content)
-                        inputState.quotedMessage = quote
-                        stickers.forEach(inputState::addSticker)
-                    }
-                }
-            },
+            onInputRejected = onInputRejected,
         )
     }
 
@@ -422,7 +433,7 @@ class ChatVM(
     val compressingMcpTasks = chatService.compressingMcpTaskIds
 
     fun finishMcpTaskRecord(taskId: String) {
-        McpTaskControl.finish(taskId)
+        McpTaskControl.finish(_conversationId, taskId)
         viewModelScope.launch {
             try {
                 chatService.finishMcpTaskRecord(_conversationId, taskId)
@@ -434,8 +445,19 @@ class ChatVM(
         }
     }
 
-    fun compressMcpTaskRecord(taskId: String) {
-        viewModelScope.launch { chatService.compressMcpTaskRecord(_conversationId, taskId) }
+    fun compressMcpTaskRecord(record: McpTaskRecord) {
+        viewModelScope.launch {
+            chatService.compressMcpTaskRecord(_conversationId, record.taskId, force = true, expected = record)
+                .onFailure {
+                    val current = liveConversation.value.standaloneMcpTaskRecord(record.taskId)
+                    if (current == record && !record.summaryFailed) {
+                        chatService.addError(
+                            IllegalStateException("未能保存过程记忆，请稍后重试。"),
+                            _conversationId, title = "重新整理失败",
+                        )
+                    }
+                }
+        }
     }
 
     fun updateMcpTaskRecordSummary(taskId: String, summary: String, onComplete: (Boolean) -> Unit) {

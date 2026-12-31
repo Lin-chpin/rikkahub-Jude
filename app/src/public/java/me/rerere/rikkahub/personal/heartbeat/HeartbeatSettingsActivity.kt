@@ -712,7 +712,12 @@ private fun HeartbeatSchedulePlan.ruleDescription() = when (val rule = rule()) {
     else -> "${rule.title} ${valueFor(rule)}"
 }
 
-internal fun HeartbeatSchedulePlan.edited(label: String, rule: ScheduleRule, value: String): HeartbeatSchedulePlan {
+internal fun HeartbeatSchedulePlan.edited(
+    label: String,
+    rule: ScheduleRule,
+    value: String,
+    nowMillis: Long = System.currentTimeMillis(),
+): HeartbeatSchedulePlan {
     if (rule == this.rule() && value == valueFor(rule)) return copy(label = label)
     val request = when (rule) {
         ScheduleRule.ONCE -> HeartbeatScheduleRequest(
@@ -730,10 +735,12 @@ internal fun HeartbeatSchedulePlan.edited(label: String, rule: ScheduleRule, val
                 else HeartbeatSchedulePlanner.RECURRENCE_WEEKDAYS,
         )
     }
-    val revised = HeartbeatSchedulePlanner().create(request, assistantId)
+    val revised = HeartbeatSchedulePlanner().create(request, assistantId, nowMillis)
     val remaining = if (rule == ScheduleRule.ONCE && this.rule() == ScheduleRule.ONCE) wakeAtMillis.sorted().drop(1)
         else emptyList()
+    // Settings has no current chat of its own. Only a binding from this plan can be reused.
     return revised.copy(label = label, wakeAtMillis = revised.wakeAtMillis + remaining)
+        .withTarget(boundConversationId())
 }
 
 @Composable

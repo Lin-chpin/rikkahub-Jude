@@ -19,6 +19,7 @@ fun privateRequestFailure(error: Throwable?, statusCode: Int?, response: Respons
             diagnosticDetail = info?.diagnosticDetail ?: "http_status=$it",
             retryAfterSeconds = info?.rateLimitTiming?.retryAfterSeconds,
             quotaResetAt = info?.rateLimitTiming?.quotaResetAt,
+            audioInputError = info?.audioInputError,
         )
     }
     val description = httpFailure?.message

@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import java.io.IOException
 import java.net.SocketTimeoutException
+import kotlin.uuid.Uuid
 
 class McpManagerReconnectTest {
     private class Fixture(scope: CoroutineScope) {
@@ -80,25 +81,59 @@ class McpManagerReconnectTest {
     }
 
     @Test
-    fun onlySuccessfulNonPollingCallsAdvanceActivity() = runBlocking {
+    fun onlySuccessfulConversationCallsAdvanceActivity() = runBlocking {
         val f = Fixture(this)
         val id = f.server.id
         val activity = f.activity.manualToolActivity
-        suspend fun call(polling: Boolean, failed: Boolean = false) {
+        val window = Uuid.random()
+        suspend fun call(polling: Boolean, failed: Boolean = false, conversation: Uuid? = window) {
             val result = f.connection.call({ true }) {
                 SdkJson.decodeFromString<CallToolResult>("""{"content":[],"isError":$failed}""")
             }
-            f.activity.finishCall(id, result, false, polling) { error("unexpected image") }
+            f.activity.finishCall(id, result, false, polling, conversation) { error("unexpected image") }
         }
         call(polling = true)
+        call(polling = false, conversation = null)
         assertTrue(activity.value.isEmpty())
         call(polling = false)
         val first = activity.value.getValue(id)
+        assertEquals(window, first.conversationId)
         call(polling = true)
+        call(polling = false, conversation = null)
         assertTrue(runCatching { call(false, failed = true) }.exceptionOrNull() is ToolExecutionException)
         assertEquals(mapOf(id to first), activity.value)
         call(polling = false)
-        assertTrue(activity.value.getValue(id) > first)
+        val renewed = activity.value.getValue(id)
+        assertEquals(window, renewed.conversationId)
+        assertTrue(renewed.sequence > first.sequence)
+        f.activity.clearManualActivation(id, first.sequence)
+        assertEquals(renewed, activity.value[id])
+    }
+
+    @Test
+    fun retiringLoopCannotClearNewWindowOrAnotherServer() = runBlocking {
+        val activity = McpActivity()
+        val first = Uuid.random()
+        val second = Uuid.random()
+        val a = Uuid.random()
+        val b = Uuid.random()
+        val result = SdkJson.decodeFromString<CallToolResult>("""{"content":[]}""")
+        suspend fun activate(id: Uuid, window: Uuid): McpWindowActivation {
+            activity.finishCall(id, result, false, false, window) { error("unexpected image") }
+            return activity.manualToolActivity.value.getValue(id)
+        }
+        val old = activate(first, a)
+        val other = activate(second, a)
+        val replacement = activate(first, b)
+        assertEquals(b, replacement.conversationId)
+        activity.clearManualActivation(first, old.sequence)
+        assertEquals(mapOf(first to replacement, second to other), activity.manualToolActivity.value)
+        activity.clearManualActivation(first, replacement.sequence)
+        assertEquals(mapOf(second to other), activity.manualToolActivity.value)
+        val fresh = activate(first, a)
+        assertTrue(fresh.sequence > replacement.sequence)
+        activity.clearManualActivation(first, replacement.sequence)
+        assertEquals(fresh, activity.manualToolActivity.value[first])
     }
 
     @Test

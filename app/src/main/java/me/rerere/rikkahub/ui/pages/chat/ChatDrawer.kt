@@ -87,6 +87,7 @@ import org.koin.compose.koinInject
 import com.dokar.sonner.TextToastAction
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.UnreadConversationTracker
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.history.ConversationTrashConfirmation
 import me.rerere.rikkahub.ui.pages.history.safelyChangeTrash
@@ -105,6 +106,9 @@ fun ChatDrawerContent(
     val isPlayStore = rememberIsPlayStoreVersion()
     val repo = koinInject<ConversationRepository>()
     val chat = koinInject<ChatService>()
+    val unreadTracker = koinInject<UnreadConversationTracker>()
+    val unreadConversationIds by unreadTracker.unreadConversationIds.collectAsStateWithLifecycle()
+    val unreadAssistantIds by unreadTracker.unreadAssistantIds.collectAsStateWithLifecycle()
     val appScope = koinInject<AppScope>()
     val toaster = LocalToaster.current
     val deletedText = stringResource(R.string.history_page_conversation_deleted)
@@ -235,6 +239,7 @@ fun ChatDrawerContent(
                 current = current,
                 conversations = conversations,
                 conversationJobs = conversationJobs.keys,
+                unreadConversationIds = unreadConversationIds,
                 listState = conversationListState,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -258,16 +263,14 @@ fun ChatDrawerContent(
             // 助手选择器
             AssistantPicker(
                 settings = settings,
+                unreadAssistantIds = unreadAssistantIds,
                 onUpdateSettings = { selectedSettings ->
                     scope.launch {
                         vm.selectAssistant(selectedSettings.assistantId)
                         val id = if (context.readBooleanPreference("create_new_conversation_on_start", true)) {
                             Uuid.random()
                         } else {
-                            repo.getConversationsOfAssistant(selectedSettings.assistantId)
-                                .first()
-                                .firstOrNull()
-                                ?.id ?: Uuid.random()
+                            repo.latestUpdatedConversationId(setOf(selectedSettings.assistantId)) ?: Uuid.random()
                         }
                         navigateToChatPage(navigator = navController, chatId = id)
                     }

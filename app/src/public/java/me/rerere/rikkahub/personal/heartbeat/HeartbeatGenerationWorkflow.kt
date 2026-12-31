@@ -19,6 +19,8 @@ import me.rerere.common.android.DiagnosticEventKind
 import me.rerere.common.android.DiagnosticField
 import me.rerere.common.android.DiagnosticLogStore
 import me.rerere.common.android.DiagnosticValue.BooleanValue
+import me.rerere.common.android.DiagnosticValue.EnumValue
+import me.rerere.common.android.DiagnosticValue.NumberValue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.catch
 import kotlinx.serialization.json.JsonObject
@@ -29,7 +31,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
@@ -80,30 +81,40 @@ import kotlin.uuid.Uuid
 internal fun Flow<GenerationChunk>.retryHeartbeatDisconnect(
     live: Boolean,
     deadline: TimeMark,
+    network: HeartbeatNetworkReadiness? = null,
     wait: suspend (Long) -> Unit = { delay(it) },
 ): Flow<GenerationChunk> = flow {
-    val backoff = 3.seconds
     val minimumRequestTime = 5.seconds
     var emitted = false
-    var attempted = false
+    var retries = 0L
+    var networkWaitMs = 0L
     var completed = false
     try {
+        if (live) networkWaitMs = network?.awaitNetwork(deadline) ?: 0L
+        currentCoroutineContext().ensureActive()
         // Any chunk can represent a tool call. Recollecting after it could repeat side effects.
         emitAll(this@retryHeartbeatDisconnect.onEach { emitted = true }.retryWhen { error, attempt ->
-            if (!live || emitted || attempt != 0L || !HeartbeatFailureClassifier.isRetryableDisconnect(error) ||
-                -deadline.elapsedNow() < backoff + minimumRequestTime
-            ) return@retryWhen false
+            if (!live || emitted || attempt >= 2 || !HeartbeatFailureClassifier.isRetryableDisconnect(error)) {
+                return@retryWhen false
+            }
+            val backoff = if (attempt == 0L) 3.seconds else 6.seconds
+            if (-deadline.elapsedNow() < backoff + minimumRequestTime) return@retryWhen false
             wait(backoff.inWholeMilliseconds)
             currentCoroutineContext().ensureActive()
             if (-deadline.elapsedNow() < minimumRequestTime) return@retryWhen false
-            attempted = true
+            networkWaitMs += network?.awaitNetwork(deadline) ?: 0L
+            currentCoroutineContext().ensureActive()
+            if (-deadline.elapsedNow() < minimumRequestTime) return@retryWhen false
+            retries++
             true
         })
         completed = true
     } finally {
         DiagnosticLogStore.record(DiagnosticEventKind.HEARTBEAT, mapOf(
-            DiagnosticField.HANDSHAKE_RETRY_ATTEMPTED to BooleanValue(attempted),
-            DiagnosticField.HANDSHAKE_RETRY_SUCCEEDED to BooleanValue(attempted && completed),
+            DiagnosticField.HANDSHAKE_RETRY_ATTEMPTED to BooleanValue(retries > 0),
+            DiagnosticField.HANDSHAKE_RETRY_SUCCEEDED to BooleanValue(retries > 0 && completed),
+            DiagnosticField.RETRY_ATTEMPT to NumberValue(retries),
+            DiagnosticField.NETWORK_WAIT_MS to NumberValue(networkWaitMs),
         ))
     }
 }
@@ -142,6 +153,19 @@ internal suspend fun UIMessage.recordHeartbeatStickerUsage(
 }
 
 internal fun HeartbeatReplyContent.modelPassed(): Boolean = explicitPass || text.isBlank()
+
+internal data class HeartbeatTarget(val conversationId: Uuid?, val fellBack: Boolean)
+
+internal suspend fun resolveScheduleTarget(
+    plan: HeartbeatSchedulePlan,
+    assistantId: Uuid,
+    ownerOf: suspend (Uuid) -> Uuid?,
+    latest: suspend () -> Uuid?,
+): HeartbeatTarget {
+    val bound = plan.boundConversationId()
+    if (bound != null && ownerOf(bound) == assistantId) return HeartbeatTarget(bound, false)
+    return HeartbeatTarget(latest(), plan.targetScope == HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT)
+}
 
 class HeartbeatGenerationWorkflow(
     private val context: Context,
@@ -192,7 +216,22 @@ class HeartbeatGenerationWorkflow(
             startedAtMillis = runStartedAtMillis,
             initialLastUserMessageAt = deliveryGuard.userActivityWatermark(assistant.id.toString()),
         )
-        val recentId = conversationRepository.getRecentConversations(assistant.id, limit = 1).firstOrNull()?.id
+        val recentId = if (autonomousPlan != null) {
+            val target = resolveScheduleTarget(autonomousPlan, assistant.id, conversationRepository::conversationOwner) {
+                // A pinned chat can be older than the last active chat.
+                conversationRepository.latestUpdatedConversationId(setOf(assistant.id))
+            }
+            DiagnosticLogStore.record(DiagnosticEventKind.HEARTBEAT, mapOf(
+                DiagnosticField.TARGET_SCOPE to EnumValue(
+                    if (autonomousPlan.targetScope == HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT)
+                        HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT else HeartbeatSchedulePlanner.SCOPE_LATEST_CHAT
+                ),
+                DiagnosticField.TARGET_FALLBACK to BooleanValue(target.fellBack),
+            ))
+            target.conversationId
+        } else {
+            conversationRepository.getRecentConversations(assistant.id, limit = 1).firstOrNull()?.id
+        }
         val conversationId = recentId ?: Uuid.random()
         if (!BackgroundGenerationGate.tryEnter(conversationId)) {
             return HeartbeatDeliveryBlock.CONVERSATION_BUSY.toGenerationResult()
@@ -262,6 +301,7 @@ class HeartbeatGenerationWorkflow(
             )
             val allAvailableTools = chatToolFactory.createConversationTools(
                 settings = settings, assistant = assistant, model = model, conversation = toolConversation,
+                backgroundMcp = true,
             ) +
                 listOfNotNull(sentinelTool)
             val invitation = VoiceCallInviteDeadlines.latest(context, conversationId.toString())
@@ -281,13 +321,15 @@ class HeartbeatGenerationWorkflow(
                     "summary:${!storedConversation?.compressedSummary.isNullOrBlank()} " +
                     "firstRole=${history.firstOrNull()?.role} lastRole=${history.lastOrNull()?.role}",
             )
-            val filteredTools = HeartbeatToolPolicy(effectiveConfig).filter(allAvailableTools, mode)
-            val allowedTools = sentinelRun?.guard(filteredTools) {
-                val block = deliveryGuard.beforeDelivery(conversationId, activityAtStart, assistant.id.toString())
-                if (block != null || goodNightActive != readGoodNightMode(config.assistantId)) {
-                    throw kotlinx.coroutines.CancellationException("Heartbeat no longer current")
+            val runtimeOptions = HeartbeatToolPolicy(effectiveConfig).options(mode) {
+                if (sentinelRun != null) {
+                    val block = deliveryGuard.beforeDelivery(conversationId, activityAtStart, assistant.id.toString())
+                    if (block != null || goodNightActive != readGoodNightMode(config.assistantId)) {
+                        throw kotlinx.coroutines.CancellationException("Heartbeat no longer current")
+                    }
+                    sentinelRun.checkCurrent()
                 }
-            } ?: filteredTools
+            }
             val assistantMemoryScope = MemoryScope.assistant(assistant.id)
             val memories = if (assistant.enableMemory) {
                 memoryRepository.getMemories(assistantMemoryScope)
@@ -308,7 +350,8 @@ class HeartbeatGenerationWorkflow(
                 conversationId = conversationId,
                 memories = memories,
                 includeMemoriesInPrompt = assistant.enableMemory,
-                tools = allowedTools,
+                tools = allAvailableTools,
+                runtimeOptions = runtimeOptions,
                 maxSteps = effectiveConfig.maxToolSteps,
                 finalResponseAfterMaxSteps = true,
                 conversationSystemPrompt = storedConversation?.customSystemPrompt,
@@ -347,7 +390,7 @@ class HeartbeatGenerationWorkflow(
                 requestSource = "Heartbeat",
                 diagnosticTurn = storedConversation?.currentMessages?.count { it.role == MessageRole.USER },
                 suppressContentLogs = !isLiveRun || config.sentinel.enabled,
-            ).retryHeartbeatDisconnect(isLiveRun, runDeadline).catch { error ->
+            ).retryHeartbeatDisconnect(isLiveRun, runDeadline, HeartbeatNetworkReadiness.forContext(context)).catch { error ->
                 if (!isLiveRun || sentinelRun?.wasUsed() != true) throw error
                 preserveSentinelReplyOnFailure(
                     messages = generatedMessages.drop(requestMessages.size),

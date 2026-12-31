@@ -11,6 +11,7 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.OpenAIAuthType
 import me.rerere.ai.provider.OpenAICodexCredentials
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.supportsAudioInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -47,6 +48,26 @@ class ModelCatalogAutoSyncTest {
         }
         val disabled = codex.copy(enabled = false)
         assertSame(disabled, mergeSyncedProviderModels(disabled, catalog))
+    }
+
+    @Test
+    fun audioSyncKeepsExplicitUserChoicesAheadOfCatalogAndRegistryDefaults() {
+        val astra = Model(modelId = "gpt-6.3-astra")
+        val enabled = astra.copy(audioFromCatalog = true).withCatalogDefaults()
+        val disabled = astra.copy(audioFromCatalog = false).withCatalogDefaults()
+        fun sync(saved: Model, remote: Model) =
+            mergeSyncedProviderModels(api.copy(models = listOf(saved)), listOf(remote)).models.single()
+
+        val denied = sync(enabled, disabled)
+        val manuallyOff = sync(disabled.copy(audioFromApi = false), enabled)
+        for (model in listOf(disabled, denied, sync(denied, astra), manuallyOff)) {
+            assertTrue(Modality.AUDIO !in model.inputModalities)
+            assertTrue(!model.supportsAudioInput())
+        }
+        for (model in listOf(sync(denied, enabled), sync(enabled.copy(audioFromApi = true), disabled))) {
+            assertTrue(Modality.AUDIO in model.inputModalities)
+            assertTrue(model.supportsAudioInput())
+        }
     }
 
     @Test

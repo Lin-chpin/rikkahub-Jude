@@ -25,6 +25,7 @@ import me.rerere.common.android.DiagnosticValue
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.McpToolLoadingPolicy
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.APP_DATABASE_VERSION
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -309,19 +310,26 @@ object DiagnosticBundleExporter {
             manufacturer = Build.MANUFACTURER.orEmpty(),
             model = Build.MODEL.orEmpty(),
             roomVersion = APP_DATABASE_VERSION,
-            configSummary = buildJsonObject {
-                put("assistant_count", settings.assistants.size)
-                put("provider_count", settings.providers.size)
-                put("mcp_server_count", settings.mcpServers.size)
-                put("search_service_count", settings.searchServices.size)
-                put("asr_provider_count", settings.asrProviders.size)
-                put("tts_provider_count", settings.ttsProviders.size)
-                put("compression_api_enabled", settings.compressOpenAIConfig.enabled)
-                put("ocr_api_enabled", settings.ocrOpenAIConfig.enabled)
-                put("image_generation_api_enabled", settings.imageGenerationOpenAIConfig.enabled)
-            },
+            configSummary = configurationSummary(settings),
             permissions = buildPermissionSummary(context),
         )
+
+    internal fun configurationSummary(settings: Settings): JsonObject = buildJsonObject {
+        put("assistant_count", settings.assistants.size)
+        put("provider_count", settings.providers.size)
+        put("mcp_server_count", settings.mcpServers.size)
+        put("mcp_tool_loading_policy", when (settings.mcpToolLoadingPolicy) {
+            McpToolLoadingPolicy.ALWAYS_ON_DEMAND -> "always_on_demand"
+            McpToolLoadingPolicy.ALWAYS_FULL -> "always_full"
+            McpToolLoadingPolicy.AUTO -> "auto"
+        })
+        put("search_service_count", settings.searchServices.size)
+        put("asr_provider_count", settings.asrProviders.size)
+        put("tts_provider_count", settings.ttsProviders.size)
+        put("compression_api_enabled", settings.compressOpenAIConfig.enabled)
+        put("ocr_api_enabled", settings.ocrOpenAIConfig.enabled)
+        put("image_generation_api_enabled", settings.imageGenerationOpenAIConfig.enabled)
+    }
 
     private fun buildPermissionSummary(context: Context): JsonObject {
         val exactAlarmAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
@@ -330,6 +338,8 @@ object DiagnosticBundleExporter {
         return buildJsonObject {
             put("notifications_enabled", NotificationManagerCompat.from(context).areNotificationsEnabled())
             put("exact_alarms_allowed", exactAlarmAllowed)
+            put("ignoring_battery_optimizations",
+                context.getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true)
             put(
                 "accessibility_enabled",
                 accessibilityManager?.isEnabled == true && isAppAccessibilityServiceEnabled(context),

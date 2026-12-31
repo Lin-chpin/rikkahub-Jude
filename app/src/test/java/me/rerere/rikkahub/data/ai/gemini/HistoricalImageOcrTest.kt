@@ -18,11 +18,142 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.uuid.Uuid
 
 class HistoricalImageOcrTest {
+    @Test
+    fun lockedScreenshotMacrosDoNotChangeThePrefixAcrossRequests() {
+        val image = UIMessagePart.Image("file:///screen.png")
+        val first = UIMessage(role = MessageRole.USER, parts = listOf(image))
+        val key = HistoricalImageSlotKey(first.id, 0, image.url)
+        val locked = LockedHistoricalImageOutcome.Ocr("{{lastUserMessage}} {battery_level} {{random::a::b}}")
+        fun request(question: String): String {
+            val projection = listOf(first, UIMessage.user(question)).projectHistoricalImages(
+                emptyMap(), lockedOutcomes = mapOf(key to locked),
+            )
+            return me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
+                .expandMessages(projection.messages, "") { _, _ -> error("OCR is data") }.first().toText()
+        }
+        assertEquals(request("first"), request("second"))
+        assertTrue(request("first").contains("lastUserMessage"))
+    }
+
     private val oldImage = UIMessagePart.Image("file:///history.jpg")
     private val newImage = UIMessagePart.Image("file:///latest.png")
+
+    @Test
+    fun `next turn locks each slot independently and tool continuation ignores late OCR`() {
+        val user = UIMessage(role = MessageRole.USER, parts = listOf(oldImage, oldImage))
+        val current = listOf(user).projectHistoricalImages(emptyMap())
+        assertSame(user, current.messages.single())
+        assertTrue(current.newlyLocked.isEmpty())
+
+        val generated = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(oldImage))
+        val history = listOf(user, generated, UIMessage.user("继续"))
+        val first = history.projectHistoricalImages(mapOf(oldImage.url to HistoricalImagePreview("original", "AAAA", "key")))
+        val locks = first.newlyLocked
+        assertEquals(3, locks.size)
+        assertEquals(LockedHistoricalImageOutcome.Ocr("original"), locks[HistoricalImageSlotKey(user.id, 1, oldImage.url)])
+        assertEquals(LockedHistoricalImageOutcome.Thumbnail("key"), locks[HistoricalImageSlotKey(generated.id, 0, oldImage.url)])
+        val tail = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Tool("id", "lookup", "{}")))
+        val next = (history + tail).projectHistoricalImages(
+            mapOf(oldImage.url to HistoricalImagePreview("later", "BBBB", "changed")),
+            lockedOutcomes = locks,
+            lockedThumbnails = mapOf("key" to "AAAA"),
+        )
+        assertEquals(first.messages, next.messages.take(history.size))
+        assertEquals(3, next.lockedProjectionHits)
+        assertTrue(next.newlyLocked.isEmpty())
+        assertSame(tail, next.messages.last())
+        val replaced = user.copy(parts = listOf(newImage))
+        val edited = listOf(replaced, history.last()).projectHistoricalImages(emptyMap(), lockedOutcomes = locks)
+        assertEquals(setOf(HistoricalImageSlotKey(user.id, 0, newImage.url)), edited.newlyLocked.keys)
+    }
+
+    @Test
+    fun `thumbnail cannot turn into OCR and omitted slots never reclaim released budget`() {
+        val first = UIMessage(role = MessageRole.USER, parts = listOf(oldImage))
+        val second = UIMessage(role = MessageRole.USER, parts = listOf(newImage))
+        val last = UIMessage.user("继续")
+        val full = "A".repeat(HISTORICAL_IMAGE_BASE64_BUDGET)
+        val previews = mapOf(
+            oldImage.url to HistoricalImagePreview(null, full, "old"),
+            newImage.url to HistoricalImagePreview(null, "QQ==", "new"),
+        )
+        val baseline = listOf(first, second, last).projectHistoricalImages(previews)
+        val locks = baseline.newlyLocked
+        assertEquals(1, baseline.budgetOmittedCount)
+        assertEquals(LockedHistoricalImageOutcome.Omitted, locks[HistoricalImageSlotKey(second.id, 0, newImage.url)])
+        val late = previews.mapValues { it.value.copy(transcript = "late OCR") }
+        val next = listOf(first, second, last).projectHistoricalImages(late, lockedOutcomes = locks)
+        assertEquals(baseline.messages, next.messages)
+        assertEquals(0, next.budgetOmittedCount)
+        val compacted = listOf(second, last).projectHistoricalImages(late, lockedOutcomes = locks)
+        assertEquals(baseline.messages.drop(1), compacted.messages)
+        assertEquals(0, compacted.thumbnailBytes)
+        val bothLocked = locks + (HistoricalImageSlotKey(second.id, 0, newImage.url) to LockedHistoricalImageOutcome.Thumbnail("new"))
+        val over = listOf(first, second, last).projectHistoricalImages(late, lockedOutcomes = bothLocked)
+        assertEquals(full.length + 4, over.thumbnailBytes)
+        assertEquals(0, over.omittedImages)
+        assertTrue(over.newlyLocked.isEmpty())
+    }
+
+    @Test
+    fun `disk locks survive restart are scoped by chat and keep the first decision`() {
+        val directory = Files.createTempDirectory("historical-locks").toFile()
+        try {
+            val chat = Uuid.random()
+            val key = HistoricalImageSlotKey(Uuid.random(), 0, oldImage.url)
+            val decisions = mapOf(
+                key to LockedHistoricalImageOutcome.Ocr("saved"),
+                key.copy(partIndex = 1) to LockedHistoricalImageOutcome.Thumbnail("hash"),
+                key.copy(partIndex = 2) to LockedHistoricalImageOutcome.Omitted,
+            )
+            val locks = HistoricalImageProjectionLocks(directory)
+            locks.lock(chat, decisions)
+            val conflicts = locks.lock(chat, mapOf(key to LockedHistoricalImageOutcome.Omitted))
+            assertEquals(mapOf(key to decisions.getValue(key)), conflicts)
+            val reloaded = HistoricalImageProjectionLocks(directory)
+            decisions.forEach { (slot, outcome) -> assertEquals(outcome, reloaded.get(chat, slot)) }
+            assertNull(reloaded.get(Uuid.random(), key))
+            val json = directory.resolve("historical_image_projection_locks_v1.json").readText()
+            assertFalse(json.contains(chat.toString()))
+            assertFalse(json.contains(oldImage.url))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `empty warm failure marker retries before locking the thumbnail`() {
+        var saved: String? = null
+        val preview = requireNotNull(prepareHistoricalImagePreview(
+            key = "key", transcript = null, needsThumbnail = true, cachedThumbnail = "",
+            encodeThumbnail = { "YWJj" },
+            isCurrent = { true },
+            cacheThumbnail = { saved = it },
+        ))
+        assertEquals("YWJj", saved)
+        val user = UIMessage(role = MessageRole.USER, parts = listOf(oldImage))
+        val projection = listOf(user, UIMessage.user("继续")).projectHistoricalImages(mapOf(oldImage.url to preview))
+        assertEquals(LockedHistoricalImageOutcome.Thumbnail("key"), projection.newlyLocked.values.single())
+        assertEquals(oldImage.copy(geminiThumbnailBase64 = "YWJj"), projection.messages.first().parts.single())
+    }
+
+    @Test
+    fun `a replacement during encoding cannot publish the new file under the old content key`() {
+        var version = 1
+        val preview = prepareHistoricalImagePreview(
+            key = "old", transcript = null, needsThumbnail = true, cachedThumbnail = null,
+            encodeThumbnail = { version++; "new bytes" },
+            isCurrent = { version == 1 },
+            cacheThumbnail = { error("Cannot cache bytes from another version") },
+        )
+        assertEquals(2, version)
+        assertNull(preview)
+    }
 
     @Test
     fun `only cached user history is replaced across tool continuation`() {
@@ -232,6 +363,8 @@ class HistoricalImageOcrTest {
 
         val candidates = historicalImageCandidates(messages)
 
+        val required = images.mapTo(mutableSetOf()) { it.url }
+        assertEquals(33, historicalImageCandidates(messages, requiredUrls = required).size)
         assertEquals(32, candidates.size)
         assertFalse(candidates.any { it.url == images.first().url })
         assertTrue(candidates.any { it.url == images.last().url })

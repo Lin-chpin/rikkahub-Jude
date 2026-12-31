@@ -1,13 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="mcp_task_reply_footer">背景任務 · %1$d 次工具 · 查看帳本 ›</string>
+    <string name="mcp_task_ai_reply">AI 發言</string>
+    <string name="mcp_task_ai_delivered">AI 發言 · 已傳送到聊天</string>
+    <string name="mcp_task_unavailable">這份任務帳本已無法使用</string>
+    <string name="mcp_task_running">%1$d 個背景任務正在執行</string>
+    <string name="mcp_task_count">任務 %1$d</string>
+    <string name="setting_mcp_refresh_tools">重新整理工具</string>
+    <string name="setting_mcp_refreshed">已重新整理「%1$s」：共 %2$d 個工具</string>
+    <string name="setting_mcp_refreshed_after_reconnect">已重新連線並重新整理「%1$s」：共 %2$d 個工具</string>
+    <string name="setting_mcp_refresh_changes">（新增 %1$d / 移除 %2$d）</string>
+    <string name="setting_mcp_refresh_failed">重新整理失敗：%1$s</string>
     <string name="setting_mcp_tool_loading_policy">MCP 工具載入策略</string>
-    <string name="setting_mcp_tool_loading_auto_desc">工具總量或 MCP 工具較少時攜帶完整參數；規模增大後自動改用精簡目錄或伺服器搜尋。</string>
+    <string name="setting_mcp_tool_loading_auto_desc">工具較少時完整載入，工具較多時自動切換為按需載入。</string>
     <string name="setting_mcp_tool_loading_auto">自動</string>
     <string name="setting_mcp_tool_loading_full_desc">每次一般聊天請求都攜帶已啟用 MCP 工具的完整參數。</string>
     <string name="setting_mcp_tool_loading_full">完整（預設）</string>
-    <string name="setting_mcp_tool_loading_on_demand_desc">需要時才載入工具的完整參數。開啟語意檢索後，聊天首輪只提供待載入工具的伺服器摘要。</string>
+    <string name="setting_mcp_tool_loading_on_demand_desc">平時只保留工具目錄，需要時才載入工具的完整參數，不破壞已有的提示詞快取。</string>
     <string name="setting_mcp_tool_loading_on_demand">按需（推薦）</string>
-    <string name="setting_mcp_tool_semantic_hint">可在「預設模型／提示詞」中為 MCP 語意檢索選擇 Embedding 模型。</string>
     <string name="setting_mcp_usage_guide">使用指引</string>
     <string name="setting_mcp_usage_guide_desc">此伺服器的工具可用時，指引會加入動態系統提示詞。</string>
     <string name="setting_mcp_usage_guide_placeholder">推薦呼叫順序、身分驗證說明或參數注意事項</string>

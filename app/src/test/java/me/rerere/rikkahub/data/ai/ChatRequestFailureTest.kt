@@ -10,6 +10,19 @@ import org.junit.Test
 
 class ChatRequestFailureTest {
     @Test
+    fun distinguishesAudioFromOtherRequestFailuresWithoutShowingRawProviderText() {
+        fun failure(code: String, status: Int = 400) = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"error":{"code":"$code","message":"secret"}}"""
+        ).parseErrorDetail(status)
+        assertTrue(failure("audio_too_large").chatErrorExplanation().contains("缩短录音"))
+        val invalid = failure("invalid_audio_format", 415).chatErrorExplanation()
+        assertTrue("格式" in invalid && "secret" !in invalid)
+        assertNull(failure("invalid_argument").audioInputExplanation())
+        assertNull(failure("audio_input_not_supported", 401).audioInputExplanation())
+        assertEquals("转写失败", VoiceCallAudioInputException("转写失败").chatErrorExplanation())
+    }
+
+    @Test
     fun upstreamCodesRetainChineseMeaningWithoutExposingFreeText() {
         fun hint(body: String) = IOException("wrapped", kotlinx.serialization.json.Json.parseToJsonElement(body)
             .parseErrorDetail()).chatErrorExplanation()

@@ -15,6 +15,16 @@ interface ConversationDAO {
     @Query("SELECT assistant_id FROM conversationentity WHERE id = :id")
     suspend fun ownerOf(id: String): String?
 
+    @Query("SELECT assistant_id FROM conversationentity WHERE id = :id")
+    fun observeOwner(id: String): Flow<String?>
+
+    @Query("""
+        SELECT c.id, c.assistant_id AS assistantId FROM conversationentity AS c
+        WHERE c.id IN (:ids)
+          AND EXISTS (SELECT 1 FROM message_node AS n WHERE n.conversation_id = c.id)
+    """)
+    suspend fun nonEmptyConversationOwners(ids: List<String>): List<ConversationOwner>
+
     @Query("SELECT id FROM conversationentity WHERE assistant_id IN (:owners) ORDER BY update_at DESC, id DESC LIMIT 1")
     suspend fun latestUpdatedId(owners: List<String>): String?
 
@@ -98,3 +108,5 @@ interface ConversationDAO {
 }
 
 data class ConversationDayCount(val day: String, val count: Int)
+
+data class ConversationOwner(val id: String, val assistantId: String)

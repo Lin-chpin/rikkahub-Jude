@@ -3,7 +3,10 @@ package me.rerere.rikkahub.service
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
 import me.rerere.rikkahub.data.mcp.standaloneMcpTaskRecord
@@ -45,6 +48,7 @@ internal class ConversationPersistence(
     private val repository: ConversationRepository,
     private val filesManager: FilesManager,
     private val sessionFor: (Uuid) -> ConversationSession,
+    private val unread: UnreadConversationTracker,
 ) {
     suspend fun mutateConversation(
         conversationId: Uuid,
@@ -167,12 +171,14 @@ internal class ConversationPersistence(
                     }
                     checkFilesDelete(session.state.value, previous)
                 }
+                if (updated.messageNodes.isEmpty()) unread.clear(conversationId)
+                else if (updated.assistantId != previous.assistantId) unread.move(conversationId, updated.assistantId)
                 updated
             }
         }
     }
 
-    suspend fun persistConversation(conversationId: Uuid) {
+    suspend fun persistConversation(conversationId: Uuid, generationJob: Job? = null, replyId: Uuid? = null) {
         val session = sessionFor(conversationId)
         session.withRefSuspend {
             session.withPersistence {
@@ -180,7 +186,12 @@ internal class ConversationPersistence(
                 session.initializeState {
                     loadPersistedConversation(session) ?: session.state.value
                 }
-                persistConversationSnapshot(session, session.state.value)
+                val saved = session.state.value
+                persistConversationSnapshot(session, saved)
+                // Keep the read marker ordered with deletion and moves under this same session lock.
+                if (replyId != null && generationJob?.isActive == true && session.getJob() === generationJob &&
+                    saved.messageNodes.any { it.currentMessage.id == replyId }
+                ) unread.markUnread(conversationId, saved.assistantId)
             }
         }
     }
@@ -203,20 +214,40 @@ internal class ConversationPersistence(
         }
     }
 
+    suspend fun saveMcpTaskSummary(
+        conversationId: Uuid,
+        taskId: String,
+        update: (Conversation) -> Conversation,
+    ) {
+        val session = sessionFor(conversationId)
+        session.withRefSuspend {
+            session.withPersistence {
+                if (session.deleted || !repository.existsConversationById(conversationId)) throw StaleTaskRecord()
+                session.initializeState { requireNotNull(loadPersistedConversation(session)) }
+                hydrateIfNeeded(session)
+                session.commitTaskSummary(taskId, update) { persistConversationSnapshot(session, it) }
+            }
+        }
+    }
+
     suspend fun upsertMcpTaskRecord(
         conversationId: Uuid,
         assistant: Assistant,
         taskId: String,
-        canUpdate: suspend () -> Boolean,
-        transform: (McpTaskRecord?) -> McpTaskRecord,
-    ): McpTaskRecord? {
+        replyMessage: UIMessage?,
+        canUpdate: (McpTaskRecord?) -> Boolean,
+        canDeliver: () -> Boolean,
+        transform: (McpTaskRecord?, Boolean) -> McpTaskRecord,
+    ): McpTaskCommitResult? {
         val session = sessionFor(conversationId)
         return session.withRefSuspend {
             session.writeTaskRecord(
                 assistant.id, taskId, canUpdate, transform,
+                canDeliver = canDeliver, replyMessage = replyMessage,
                 exists = { repository.existsConversationById(conversationId) },
                 load = { requireNotNull(loadPersistedConversation(session)) },
                 persist = { persistConversationSnapshot(session, it) },
+                onDelivered = { unread.markUnread(conversationId, assistant.id) },
             )
         }
     }
@@ -246,6 +277,7 @@ internal class ConversationPersistence(
                 }
                 if (updated.messageNodes.none { it.messages.any { candidate -> candidate.id == message.id } }) return@withPersistence false
                 persistConversationSnapshot(session, updated)
+                unread.markUnread(conversationId, updated.assistantId)
                 true
             }
         }
@@ -257,6 +289,7 @@ internal class ConversationPersistence(
             session.withPersistence {
                 val count = repository.deleteOwnedConversation(id.toString(), owner)
                 session.markDeleted()
+                unread.clear(id)
                 count
             }
         }
@@ -267,7 +300,10 @@ internal class ConversationPersistence(
         return session.withRefSuspend {
             session.withPersistence {
                 val entry = repository.trashConversation(conversation.id, fallbackTitle)
-                if (entry != null) session.markDeleted()
+                if (entry != null) {
+                    session.markDeleted()
+                    unread.clear(conversation.id)
+                }
                 entry
             }
         }
@@ -294,6 +330,7 @@ internal class ConversationPersistence(
                 val snapshot = repository.getConversationById(conversation.id) ?: conversation
                 repository.deleteConversation(snapshot, deleteFiles)
                 session.markDeleted()
+                unread.clear(conversation.id)
                 snapshot
             }
         }
@@ -411,16 +448,49 @@ internal class ConversationPersistence(
     }
 }
 
+// Called under the persistence lock. Keep the user's text visible until the write succeeds.
+internal suspend fun ConversationSession.commitTaskSummary(
+    taskId: String,
+    update: (Conversation) -> Conversation,
+    persist: suspend (Conversation) -> Unit,
+) {
+    val before = checkNotNull(initializedConversation())
+    val original = before.standaloneMcpTaskRecord(taskId) ?: throw StaleTaskRecord()
+    val saved = update(before).normalizeCompressionState()
+    val replacement = checkNotNull(saved.standaloneMcpTaskRecord(taskId))
+    persist(saved)
+    // A stream can publish new frames during I/O. Only merge into the same unchanged card.
+    updateInitializedState { live ->
+        when {
+            live === before -> saved
+            live.id != before.id || live.assistantId != before.assistantId -> live
+            live.standaloneMcpTaskRecord(taskId) != original -> live
+            else -> live.withMcpTaskRecord(replacement).normalizeCompressionState()
+        }
+    }
+}
+
+internal data class McpTaskCommitResult(val record: McpTaskRecord, val replyDelivered: Boolean)
+
+internal fun Conversation.canReceivePollingReply(): Boolean {
+    val last = currentMessages.lastOrNull() ?: return true
+    return last.role != MessageRole.USER && last.getTools().none { !it.isExecuted }
+}
+
 internal suspend fun ConversationSession.writeTaskRecord(
     assistantId: Uuid,
     taskId: String,
-    canUpdate: suspend () -> Boolean,
-    transform: (McpTaskRecord?) -> McpTaskRecord,
+    canUpdate: (McpTaskRecord?) -> Boolean,
+    transform: (McpTaskRecord?, Boolean) -> McpTaskRecord,
+    canDeliver: () -> Boolean = { true },
+    replyMessage: UIMessage? = null,
     exists: suspend () -> Boolean,
     load: suspend () -> Conversation,
+    onDelivered: suspend () -> Unit = {},
     persist: suspend (Conversation) -> Unit,
-): McpTaskRecord? {
-    var result: McpTaskRecord? = null
+): McpTaskCommitResult? {
+    val writer = currentCoroutineContext().job
+    var result: McpTaskCommitResult? = null
     do {
         var waitFor: Job? = null
         // Finish committing billed actions, but never shield the wait for an unrelated foreground job.
@@ -428,21 +498,29 @@ internal suspend fun ConversationSession.writeTaskRecord(
             withPersistence {
                 if (deleted || !exists()) return@withPersistence
                 initializeState { load() }
-                if (state.value.assistantId != assistantId || !canUpdate()) return@withPersistence
                 var previous = state.value
                 val updated = updateState { current ->
                     previous = current
                     val old = current.standaloneMcpTaskRecord(taskId)
-                    if (current.assistantId != assistantId || old?.active == false) return@updateState current
+                    if (current.id != id || current.assistantId != assistantId ||
+                        old?.active == false || !canUpdate(old)
+                    ) return@updateState current
                     // New nodes move the tail targeted by generation. Never join a writer under its own lock.
                     if (old == null) {
                         waitFor = getJob()?.takeUnless { it.isCompleted }
                         if (waitFor != null) return@updateState current
                     }
-                    val record = transform(old)
+                    // A completed foreground turn may have replaced the tail while the first insert waited.
+                    val safe = writer.isActive && !isGenerating && pendingUserNode.value == null &&
+                        !VoiceCallSessionRegistry.isActive() && canDeliver() && current.canReceivePollingReply()
+                    val reply = replyMessage.takeIf { safe }
+                    val record = transform(old, safe)
                     require(record.taskId == taskId)
-                    result = record
-                    current.withMcpTaskRecord(record)
+                    result = McpTaskCommitResult(record, reply != null)
+                    val ledger = current.withMcpTaskRecord(record)
+                    if (reply == null) ledger else ledger.copy(
+                        messageNodes = ledger.messageNodes + reply.toMessageNode(), updateAt = Instant.now(),
+                    )
                 }
                 if (result == null) return@withPersistence
                 try {
@@ -451,6 +529,7 @@ internal suspend fun ConversationSession.writeTaskRecord(
                     rollbackUncommittedState(updated, previous)
                     throw error
                 }
+                if (result?.replyDelivered == true) onDelivered()
             }
         }
         waitFor?.join()

@@ -15,7 +15,72 @@ class PrivateHttpFailure internal constructor(
     val diagnosticDetail: String,
     val retryAfterSeconds: Long? = null,
     val quotaResetAt: String? = null,
+    val audioInputError: AudioInputError? = null,
 ) : Exception("Private request failed: $diagnosticDetail")
+
+enum class AudioInputError { UNSUPPORTED, TOO_LARGE, INVALID_FORMAT }
+
+// Classify before discarding the response text. A bad recording must never trigger an ASR retry.
+fun JsonObject.audioInputError(): AudioInputError? {
+    val error = this["error"] as? JsonObject ?: this["detail"] as? JsonObject ?: this
+    val codes = listOfNotNull(error.text("code"), error.text("type"), error.text("status")).map { it.lowercase() }
+    if (codes.any(nonInputFailure::containsMatchIn)) return null
+    if (codes.any(oversizedAudioCodes::contains)) return AudioInputError.TOO_LARGE
+    if (codes.any(invalidAudioCodes::contains)) return AudioInputError.INVALID_FORMAT
+    val message = (error.text("message") ?: text("detail") ?: text("error")).orEmpty().trim().lowercase()
+    if (message.contains("audio format") || message.contains("audio file format") ||
+        ("audio" in message && audioFileFailure.containsMatchIn(message))
+    ) return AudioInputError.INVALID_FORMAT
+    val param = error.text("param")?.lowercase()
+    if (!param.isNullOrBlank() && !audioInputParam.matches(param)) return null
+    if (audioConstraint.containsMatchIn(message)) return null
+    return when {
+        codes.any(unsupportedAudioCodes::contains) || unsupportedAudioInput.containsMatchIn(message) ->
+            AudioInputError.UNSUPPORTED
+        param != "model" && rejectedAudioPart.matches(message) -> AudioInputError.UNSUPPORTED
+        else -> null
+    }
+}
+
+private val nonInputFailure = Regex(
+    """auth|permission|api_key|forbidden|quota|rate_limit|billing|balance|^(?:401|403|429|5\d\d)$""",
+)
+private val oversizedAudioCodes = setOf("audio_too_large", "audio_too_long", "audio_duration_exceeded")
+private val invalidAudioCodes = setOf(
+    "invalid_audio", "invalid_audio_format", "unsupported_audio_format", "audio_decode_error",
+)
+private val unsupportedAudioCodes = setOf(
+    "unsupported_audio_input", "audio_input_not_supported", "model_does_not_support_audio",
+)
+private const val CONTENT_PART = """(?:messages|input)(?:\[\d+]|\.\d+)\.content(?:\[\d+]|\.\d+)?(?:\.type)?"""
+private val audioInputParam = Regex("""model|input_audio|messages|input|$CONTENT_PART""")
+private val audioConstraint = Regex(
+    """\b(?:role|assistant|system|developer|tool|formats?|codec|size|duration|too large|too long|""" +
+        """wav|mp3|mpeg|mp4|m4a|aac|opus|ogg|pcm|flac|webm|base64|decoding|sample rate)\b|input_audio\.\w""" +
+        """|格式|编码|损坏|采样率|大小|时长""",
+)
+private val audioFileFailure = Regex(
+    """\b(?:invalid|corrupt(?:ed)?|malformed|damaged|truncated) (?:audio |wav |mp3 |m4a |ogg |webm )?(?:file|header|data)\b""" +
+        """|\b(?:failed to|cannot|could not) decode (?:the )?audio\b""",
+)
+
+// Some compatible APIs reject the content part during JSON deserialization, before model validation.
+// Only accept a text-based alternative list for this field. Other enums may also reject "input_audio".
+private val rejectedAudioPart = Regex(
+    """(?:failed to deserialize the json body into the target type: )?(?:$CONTENT_PART: )?""" +
+        """(?:unknown variant [`'"]input_audio[`'"], expected (?:one of )?|""" +
+        """invalid value: [`'"]input_audio[`'"]\. supported values are: )""" +
+        """[`'"]text[`'"](?:(?:, (?:or )?| or )[`'"](?:image_url|file|video_url)[`'"]){0,3}""" +
+        """(?: at line \d+ column \d+)?[.!]?""",
+)
+
+// A colon or comma can introduce a constraint on just this recording, not a model capability.
+private val unsupportedAudioInput = Regex(
+    """\b(?:audio inputs?|input_audio|audio modality) (?:is |are )?not supported\b(?: by (?:this|the selected) model)?(?:[.!]|$)""" +
+        """|\bmodel (?:does not|doesn't|cannot) (?:support|accept) (?:audio inputs?|input_audio|audio)(?:[.!]|$)""" +
+        """|^(?:unsupported (?:input_audio|audio input)|audio input is unsupported)[.!]?$""" +
+        """|模型不支持(?:音频输入|输入音频|原声音频|音频)(?:[。！]|$|[，,](?:仅|只)支持(?:文本|文字|图片))""",
+)
 
 fun privateFailureDiagnosticDetail(error: Throwable): String? = privateHttpFailureCause(error)?.diagnosticDetail
 
@@ -42,6 +107,7 @@ fun privateHttpFailureDetails(response: Response, nowMillis: Long = System.curre
 internal data class PrivateHttpFailureInfo(
     val diagnosticDetail: String,
     val rateLimitTiming: RateLimitTiming,
+    val audioInputError: AudioInputError?,
 )
 
 internal fun extractPrivateHttpFailureInfo(
@@ -117,6 +183,7 @@ internal fun extractPrivateHttpFailureInfo(
     return PrivateHttpFailureInfo(
         diagnosticDetail = detail,
         rateLimitTiming = timing,
+        audioInputError = parsedRoot?.audioInputError(),
     )
 }
 

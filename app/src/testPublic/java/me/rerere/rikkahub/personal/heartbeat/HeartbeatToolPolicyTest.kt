@@ -8,6 +8,8 @@ import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.ai.tools.LOCAL_WEATHER_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.runtime.ExecutionScope
+import me.rerere.rikkahub.data.ai.tools.runtime.ToolPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -21,6 +23,26 @@ class HeartbeatToolPolicyTest {
         needsApproval = true,
         execute = { emptyList() },
     )
+
+    @Test
+    fun readOnlyScopeHonorsConfiguredReadersButNeverPromotesWritesOrMcp() {
+        val reader = weather.copy(name = "custom_reader", needsApproval = false)
+        val writer = reader.copy(name = "custom_writer")
+        val autonomous = reader.copy(name = "custom_autonomous")
+        val mcp = reader.copy(name = "mcp__reader")
+        val sentinel = reader.copy(name = SentinelRun.NAME)
+        val policy = HeartbeatToolPolicy(HeartbeatConfig(
+            readOnlyToolNames = setOf(reader.name, autonomous.name, mcp.name, sentinel.name),
+            lowRiskWriteToolNames = setOf(writer.name),
+            autonomousToolNames = setOf(autonomous.name),
+        ))
+        val options = policy.options(HeartbeatExecutionMode.READ_ONLY_TEST)
+        assertEquals(ExecutionScope.HEARTBEAT_READ_ONLY_TEST, options.scope)
+        assertEquals(ExecutionScope.HEARTBEAT_LIVE, policy.options(HeartbeatExecutionMode.LIVE).scope)
+        assertEquals(HeartbeatToolRisk.LOW_RISK_WRITE, ToolPolicy.risk(writer, options))
+        val candidates = listOf(reader, writer, autonomous, mcp, sentinel)
+        assertEquals(listOf(reader), candidates.filter { ToolPolicy.allowed(it, options) })
+    }
 
     @Test
     fun legacyToolListsCannotOverrideApproval() {

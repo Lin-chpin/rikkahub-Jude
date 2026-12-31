@@ -78,7 +78,10 @@ class ChatInputState {
     internal fun allowsStickerSelection() = !isEditing() || editingRole == MessageRole.USER
 
     fun exitEditingMode() {
-        if (isEditing()) pendingStickers = emptyList()
+        if (isEditing()) {
+            pendingStickers = emptyList()
+            messageContent = messageContent.filterNot { it.attachmentUrlOrNull() in editingAttachmentUrls }
+        }
         editingMessage = null
         editingRole = null
         editingParts = null
@@ -88,6 +91,12 @@ class ChatInputState {
     fun setMessageText(text: String) {
         widgetDraft.reset()
         textContent.setTextAndPlaceCursorAtEnd(text)
+    }
+
+    internal fun appendSharedText(text: String) {
+        if (isEditing()) return
+        val previous = textContent.text.toString()
+        setMessageText(if (previous.isEmpty() || previous.endsWith('\n')) previous + text else "$previous\n$text")
     }
 
     fun appendText(content: String) {

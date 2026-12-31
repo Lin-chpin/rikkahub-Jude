@@ -99,6 +99,12 @@ sealed class LocalToolOption {
     data object InteractiveWidget : LocalToolOption()
 }
 
+// Personal only has the two-argument stub. Public resolves the member before this extension.
+@Suppress("EXTENSION_SHADOWED_BY_MEMBER", "UNUSED_PARAMETER")
+private fun LocalBuildIntegration.additionalTools(
+    context: Context, assistantId: Uuid?, conversationId: Uuid?,
+): List<Tool> = additionalTools(context, assistantId)
+
 class LocalTools(
     private val context: Context,
     private val weatherRepository: WeatherRepository,
@@ -919,6 +925,7 @@ class LocalTools(
         anonymousQuestionScopeId: Uuid? = null,
         includeBuildTools: Boolean = false,
         buildToolAssistantId: Uuid? = null,
+        buildToolConversationId: Uuid? = null,
         ttsVoiceDirectorGuidance: String? = null,
         allowMomentImageGeneration: Boolean = false,
         generateMomentImage: (suspend (String, Set<ImageReferenceSubject>) -> MomentImageArtifact)? = null,
@@ -985,7 +992,7 @@ class LocalTools(
             tools.add(deleteAnonymousQuestionTool(anonymousQuestionScopeId))
         }
         if (includeBuildTools) {
-            tools.addAll(LocalBuildIntegration.additionalTools(context, buildToolAssistantId))
+            tools.addAll(LocalBuildIntegration.additionalTools(context, buildToolAssistantId, buildToolConversationId))
         }
         return tools
     }

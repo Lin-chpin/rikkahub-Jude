@@ -25,14 +25,16 @@ data class Model(
     // An omitted capability must not be mistaken for an explicit denial during sync.
     val visionFromApi: Boolean? = null,
     val reasoningFromApi: Boolean? = null,
+    // The settings editor stores explicit user choices under this legacy key.
     val audioFromApi: Boolean? = null,
+    val audioFromCatalog: Boolean? = null,
 )
 
 fun Model.supportsReasoning(): Boolean = reasoningFromApi ?: (
     ModelAbility.REASONING in abilities || ModelAbility.REASONING in ModelRegistry.MODEL_ABILITIES.getData(modelId)
 )
 
-fun Model.supportsAudioInput(): Boolean = audioFromApi ?: (
+fun Model.supportsAudioInput(): Boolean = audioFromApi ?: audioFromCatalog ?: (
     Modality.AUDIO in inputModalities || Modality.AUDIO in ModelRegistry.MODEL_INPUT_MODALITIES.getData(modelId)
 )
 

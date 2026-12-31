@@ -6,6 +6,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.random.Random
+import kotlin.uuid.Uuid
 
 data class HeartbeatScheduleRequest(
     val mode: String,
@@ -18,6 +19,7 @@ data class HeartbeatScheduleRequest(
     val triggerType: String = HeartbeatSchedulePlanner.TRIGGER_ONCE,
     val recurrence: String? = null,
     val time: String? = null,
+    val scope: String? = null,
 )
 
 /** Converts model parameters into concrete future wake times. */
@@ -28,6 +30,7 @@ class HeartbeatSchedulePlanner(
         request: HeartbeatScheduleRequest,
         assistantId: String?,
         nowMillis: Long = System.currentTimeMillis(),
+        conversationId: Uuid? = null,
     ): HeartbeatSchedulePlan {
         request.count?.let { require(it in 1..MAX_WAKE_COUNT) { "count must be 1..$MAX_WAKE_COUNT" } }
         val repeating = request.triggerType == TRIGGER_RECURRING || request.repeat
@@ -69,13 +72,13 @@ class HeartbeatSchedulePlanner(
         val recurrence = if (request.mode == MODE_CALENDAR) request.recurrence else null
         return HeartbeatSchedulePlan(
             assistantId = assistantId,
-            id = kotlin.uuid.Uuid.random().toString(),
+            id = Uuid.random().toString(),
             wakeAtMillis = wakeTimes,
             repeatIntervalMinutes = repeatInterval,
             recurrence = recurrence,
             recurrenceTimeMinutes = calendarTimeMinutes,
             createdAtMillis = nowMillis,
-        )
+        ).withTarget(conversationId, request.scope)
     }
 
     private fun createIntervalTimes(
@@ -146,8 +149,10 @@ class HeartbeatSchedulePlanner(
     }
 
     companion object {
-        // Plans are serialized as one preference and echoed in full by status.
+        // All wake times share one preference and are echoed by status.
         const val MAX_WAKE_COUNT = 1024
+        const val SCOPE_CURRENT_CHAT = "current_chat"
+        const val SCOPE_LATEST_CHAT = "latest_chat"
 
         internal fun intervalWake(now: Long, minutes: Long, occurrence: Int = 1): Long {
             val factor = 60_000L * occurrence
@@ -195,3 +200,24 @@ class HeartbeatSchedulePlanner(
         }
     }
 }
+
+internal fun HeartbeatSchedulePlan.withTarget(conversationId: Uuid?, scope: String? = null): HeartbeatSchedulePlan {
+    val target = when (scope) {
+        HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT ->
+            requireNotNull(conversationId) { "scope=current_chat requires a current chat" }
+        HeartbeatSchedulePlanner.SCOPE_LATEST_CHAT -> null
+        // A finite batch has one target, even when its later wakes fall outside the two-hour window.
+        null -> conversationId?.takeIf {
+            repeatIntervalMinutes == null && recurrence == null &&
+                wakeAtMillis.min() - createdAtMillis in 1L..CURRENT_CHAT_WINDOW_MILLIS
+        }
+        else -> throw IllegalArgumentException("scope must be current_chat or latest_chat")
+    }
+    return copy(
+        targetScope = if (target == null) HeartbeatSchedulePlanner.SCOPE_LATEST_CHAT
+            else HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT,
+        targetConversationId = target?.toString(),
+    )
+}
+
+private const val CURRENT_CHAT_WINDOW_MILLIS = 2L * 60 * 60 * 1000

@@ -155,6 +155,7 @@ private fun UIMessage.hasAssistantToolStep(): Boolean =
 private fun UIMessage.canContinueToolTurn(expectedModelId: kotlin.uuid.Uuid?): Boolean =
     role == MessageRole.ASSISTANT &&
         modelId == expectedModelId &&
+        annotations.none { it is UIMessageAnnotation.McpTaskReplySource } &&
         !isHeartbeatProactiveMessage() &&
         !isStandaloneMcpTaskRecord() &&
         voiceCallRecord() == null

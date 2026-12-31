@@ -58,6 +58,7 @@ object ModelRegistry {
         "gpt-5.6-terra",
     )
     private val GPT_6_IMAGE_TOOL = Regex("""gpt-6(?:\.\d+)?-(?:astra|cyber|luna|sol|terra)""")
+    private val GPT_6_3_ASTRA = Regex("""gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?""", RegexOption.IGNORE_CASE)
 
     private val GPT4O = defineModel {
         tokens("gpt", "4", "o")
@@ -658,7 +659,11 @@ object ModelRegistry {
     )
 
     val MODEL_INPUT_MODALITIES = ModelData { modelId ->
-        resolveModalities(modelId) { it.inputModalities }
+        if (GPT_6_3_ASTRA.matches(modelId)) {
+            listOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO)
+        } else {
+            resolveModalities(modelId) { it.inputModalities }
+        }
     }
 
     val MODEL_OUTPUT_MODALITIES = ModelData { modelId ->

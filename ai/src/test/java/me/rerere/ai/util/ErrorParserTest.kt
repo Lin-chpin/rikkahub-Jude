@@ -16,6 +16,20 @@ import org.junit.Test
 
 class ErrorParserTest {
     @Test
+    fun audioCapabilityRejectionSurvivesHttpAndSseWithoutRetainingPrivateText() {
+        val body = """{"error":{"message":"Audio input is not supported by this model. private recording"}}"""
+        val response = Response.Builder()
+            .request(Request.Builder().url("https://example.invalid").build())
+            .protocol(Protocol.HTTP_1_1).code(400).message("Bad Request").body(body.toResponseBody()).build()
+        val streamed = (Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject).reportedProviderError()!!
+        for (error in listOf(streamed, streamed.withHttpStatus(response) as HttpException, response.toHttpException())) {
+            assertEquals(me.rerere.common.http.AudioInputError.UNSUPPORTED, error.audioInputError)
+            assertFalse(error.message.orEmpty().contains("private"))
+            assertFalse(error.safeFailureDiagnostic().contains("private"))
+        }
+    }
+
+    @Test
     fun standaloneDetailIsRecognizedAtTheHttpSuccessBoundary() {
         fun error(body: String) = (Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject).reportedProviderError()
         assertEquals("VOICE_NOT_FOUND", error("""{"detail":{"status":"voice_not_found"}}""")?.providerStatus)

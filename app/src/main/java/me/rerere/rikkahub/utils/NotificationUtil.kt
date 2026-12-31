@@ -4,13 +4,17 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
-import androidx.annotation.RequiresPermission
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import me.rerere.rikkahub.CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.RouteActivity
+import kotlin.uuid.Uuid
 
 /**
  * 通知构建器的配置 DSL
@@ -37,6 +41,35 @@ class NotificationConfig {
 }
 
 object NotificationUtil {
+    private const val MCP_REPLY_ID = 1
+
+    private fun mcpReplyTag(conversationId: Uuid) = "mcp_task:$conversationId"
+
+    internal fun notifyMcpTaskReply(
+        context: Context,
+        conversationId: Uuid,
+        senderName: String,
+        reply: String,
+    ): Boolean = notify(context, CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID, MCP_REPLY_ID, mcpReplyTag(conversationId)) {
+        title = senderName.ifBlank { context.getString(R.string.app_name) }
+        content = reply
+        category = NotificationCompat.CATEGORY_MESSAGE
+        useBigTextStyle = true
+        autoCancel = true
+        useDefaults = true
+        // PendingIntent identity ignores extras, so each conversation needs its own URI.
+        val open = Intent(context, RouteActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            data = Uri.parse("rikkahub://mcp-task-reply/open/$conversationId")
+        }
+        contentIntent = PendingIntent.getActivity(
+            context, MCP_REPLY_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    internal fun cancelMcpTaskReply(context: Context, conversationId: Uuid) {
+        cancel(context, MCP_REPLY_ID, mcpReplyTag(conversationId))
+    }
 
     /**
      * 检查是否有通知权限
@@ -57,11 +90,19 @@ object NotificationUtil {
      * @param config 通知配置 lambda
      * @return 是否成功发送
      */
+    fun notify(
+        context: Context,
+        channelId: String,
+        notificationId: Int,
+        config: NotificationConfig.() -> Unit
+    ): Boolean = notify(context, channelId, notificationId, null, config)
+
     @SuppressLint("MissingPermission")
     fun notify(
         context: Context,
         channelId: String,
         notificationId: Int,
+        tag: String?,
         config: NotificationConfig.() -> Unit
     ): Boolean {
         if (!hasNotificationPermission(context)) {
@@ -71,7 +112,7 @@ object NotificationUtil {
         val notificationConfig = NotificationConfig().apply(config)
         val notification = buildNotification(context, channelId, notificationConfig)
 
-        NotificationManagerCompat.from(context).notify(notificationId, notification.build())
+        NotificationManagerCompat.from(context).notify(tag, notificationId, notification.build())
         return true
     }
 
@@ -119,8 +160,8 @@ object NotificationUtil {
     /**
      * 取消通知
      */
-    fun cancel(context: Context, notificationId: Int) {
-        NotificationManagerCompat.from(context).cancel(notificationId)
+    fun cancel(context: Context, notificationId: Int, tag: String? = null) {
+        NotificationManagerCompat.from(context).cancel(tag, notificationId)
     }
 
     /**

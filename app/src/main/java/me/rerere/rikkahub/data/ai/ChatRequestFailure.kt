@@ -3,7 +3,10 @@ package me.rerere.rikkahub.data.ai
 import me.rerere.common.http.privateFailureStatusCode
 import me.rerere.common.http.safeUpstreamCode
 import me.rerere.common.http.upstreamErrorMessage
+import me.rerere.ai.util.AudioEncodingException
 import me.rerere.ai.util.HttpException
+import me.rerere.common.http.AudioInputError
+import me.rerere.common.http.PrivateHttpFailure
 import me.rerere.ai.util.ProviderResponseParseException
 import me.rerere.rikkahub.data.ai.transformers.OcrFailureException
 import java.io.IOException
@@ -11,7 +14,29 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
+internal fun Throwable.audioInputExplanation(): String? {
+    val causes = causeChain()
+    val status = causes.filterIsInstance<HttpException>().firstNotNullOfOrNull { it.statusCode }
+        ?: privateFailureStatusCode(this)
+    if (status != null && status !in setOf(400, 415, 422)) return null
+    return causes.firstNotNullOfOrNull { cause ->
+        val error = when (cause) {
+            is VoiceCallAudioInputException, is AudioEncodingException -> return@firstNotNullOfOrNull cause.message
+            is HttpException -> cause.audioInputError
+            is PrivateHttpFailure -> cause.audioInputError
+            else -> null
+        }
+        when (error) {
+            AudioInputError.UNSUPPORTED -> "当前接口不支持该模型的原声音频输入。"
+            AudioInputError.TOO_LARGE -> "接口收到的音频过长或过大，请缩短录音或减少对话中的音频后重试。"
+            AudioInputError.INVALID_FORMAT -> "接口无法解码音频，请检查文件并尝试 WAV 或 MP3 格式。"
+            null -> null
+        }
+    }
+}
+
 fun Throwable.chatErrorExplanation(): String {
+    audioInputExplanation()?.let { return it }
     val causes = causeChain()
     val rateLimitInfo = extractRateLimitFailureInfo()
     val status = causes.filterIsInstance<HttpException>().firstNotNullOfOrNull { it.statusCode }

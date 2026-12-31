@@ -90,7 +90,9 @@ class ChatVoiceReplyTest {
         val voice = segments[2].copy(audioSegments = listOf(audio, audio))
         val serialized = Json.encodeToString(ChatVoiceReplySegment.serializer(), voice)
         val restored = Json.decodeFromString(ChatVoiceReplySegment.serializer(), serialized)
-        assertEquals(listOf(0.75f, 0.75f), restored.cachedVoiceSources().map { it.playbackSpeed })
+        val sources = restored.cachedVoiceSources()
+        assertEquals(2, sources.size)
+        sources.forEach { assertEquals(0.8415f, requireNotNull(it.playbackSpeed), 0.001f) }
         assertTrue(segments.first().copy(audioSegments = listOf(audio)).cachedVoiceSources().isEmpty())
         assertEquals(1f, segments.last().copy(audioSegments = listOf(audio)).cachedVoiceSources().single().playbackSpeed)
     }
@@ -104,7 +106,8 @@ class ChatVoiceReplyTest {
         val legacy = Json.decodeFromString(ChatVoiceReplySegment.serializer(), """{"type":"VOICE","text":"[pace:1.2]你好"}""")
         assertNull(legacy.pace)
         val audio = ChatVoiceAudioSegment("你好", "file:///voice.mp3", "MP3")
-        assertEquals(1.2f, legacy.copy(audioSegments = listOf(audio)).cachedVoiceSources().single().playbackSpeed)
+        val source = legacy.copy(audioSegments = listOf(audio)).cachedVoiceSources().single()
+        assertEquals(1.1156f, requireNotNull(source.playbackSpeed), 0.001f)
     }
 
     @Test

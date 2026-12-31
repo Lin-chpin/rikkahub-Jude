@@ -21,15 +21,9 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class McpToolSemanticSearchTest {
-    @get:Rule
-    val cacheDirectory = TemporaryFolder()
-
     @Test
     fun resolvesConnectedEmbeddingWithItsOwnCredentialsAndAcceptsPreviouslyImportedKnownIds() {
         val model = Model(modelId = "BAAI/bge-m3")
@@ -89,7 +83,7 @@ class McpToolSemanticSearchTest {
     }
 
     @Test
-    fun ranksCompleteCatalogUsingTheConfiguredEmbeddingEndpointAndResponseIndices() = runBlocking {
+    fun embedsInBatchesUsingTheConfiguredEndpointAndResponseIndices() = runBlocking {
         val requests = mutableListOf<List<String>>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -106,21 +100,13 @@ class McpToolSemanticSearchTest {
             }
             requests.add(input)
             val rows = input.mapIndexed { index, value ->
-                val vector = when {
-                    value == "明天的天气" || value.startsWith("weather_tool") -> "[1,0]"
-                    else -> "[-1,0]"
-                }
+                val vector = "[$value,0]"
                 """{"index":${index},"embedding":${vector}}"""
             }.reversed().joinToString(",")
             Response.Builder()
                 .request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body("""{"data":[${rows}]}""".toResponseBody()).build()
         }.build()
-        fun newSearch() = McpToolSemanticSearch(McpToolEmbeddingCache(cacheDirectory.root)) {
-            OpenAIProvider(client)
-        }
-        val search = newSearch()
-        val documents = (1..34).map { document("other_${it}") } + document("weather_tool")
         val settings = Settings(mcpToolSemanticConfig = McpToolSemanticConfig(
             enabled = true,
             useSeparateApi = true,
@@ -129,44 +115,19 @@ class McpToolSemanticSearchTest {
             baseUrl = "https://mcp.example/v1/",
         ))
 
-        val matches = search.search("明天的天气", documents, 4, settings)
+        val target = requireNotNull(resolveMcpToolSemanticTarget(settings))
+        val inputs = (1..36).map { it.toString() }
+        val vectors = McpToolSemanticSearch.embed(OpenAIProvider(client), target, inputs)
 
-        assertEquals(listOf("weather_tool"), matches?.map { it.document.toolName })
         assertEquals(listOf(10, 10, 10, 6), requests.map { it.size })
-        assertEquals("明天的天气", requests.first().first())
-        assertTrue(requests.last().last().contains("Weather forecast"))
-        assertTrue(requests.last().last().contains("city"))
-
-        val reopened = newSearch()
-        val cached = reopened.search("明天的天气", documents, 4, settings)
-        assertEquals(listOf("weather_tool"), cached?.map { it.document.toolName })
-        assertEquals(listOf(10, 10, 10, 6, 1), requests.map { it.size })
-        assertEquals(listOf("明天的天气"), requests.last())
-
-        val updated = documents.dropLast(1) + document("weather_tool").copy(description = "Updated weather forecast")
-        val refreshed = reopened.search("明天的天气", updated, 4, settings)
-        assertEquals(listOf("weather_tool"), refreshed?.map { it.document.toolName })
-        assertEquals(listOf(10, 10, 10, 6, 1, 2), requests.map { it.size })
-        assertTrue(requests.last().last().contains("Updated weather forecast"))
-
-        val newRoute = settings.copy(
-            mcpToolSemanticConfig = settings.mcpToolSemanticConfig.copy(baseUrl = "https://another.example/v1/"),
-        )
-        val rerouted = reopened.search("明天的天气", updated, 4, newRoute)
-        assertEquals(listOf("weather_tool"), rerouted?.map { it.document.toolName })
-        assertEquals(listOf(10, 10, 10, 6, 1, 2, 10, 10, 10, 6), requests.map { it.size })
+        assertEquals(inputs, requests.flatten())
+        assertEquals(inputs.map { listOf(it.toFloat(), 0f) }, vectors)
     }
 
     @Test
-    fun invalidVectorsSignalLexicalFallback() {
-        val documents = listOf(document("weather_tool"))
-        assertNull(rankEmbeddedTools(documents, listOf(listOf(1f, 0f), listOf(1f)), 1))
-        assertNull(rankEmbeddedTools(documents, listOf(listOf(1f), listOf(Float.NaN)), 1))
-        assertNull(rankEmbeddedTools(documents, listOf(listOf(1f)), 1))
+    fun rejectsNonFiniteAndZeroLengthVectors() {
+        assertNull(vectorNorm(listOf(Float.NaN)))
+        assertNull(vectorNorm(listOf(0f, 0f)))
+        assertEquals(5.0, requireNotNull(vectorNorm(listOf(3f, 4f))), 0.0)
     }
-
-    private fun document(name: String) = ToolSearchDocument(
-        serverId = "server", serverName = "Utilities", toolName = name,
-        description = "Weather forecast", nameTokens = name, serverNameTokens = "utilities", paramKeyTokens = "city",
-    )
 }

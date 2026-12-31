@@ -353,9 +353,10 @@ class ChatCompletionsAPI(
     ): JsonObject {
         val host = providerSetting.baseUrl.toHttpUrl().host
         val isGeminiEndpoint = isGeminiOpenAiEndpoint(providerSetting.baseUrl)
+        val chatMessages = if (params.useGptChatPrefix) messages.splitGptChatPrompt().chatMessages() else messages
         return buildJsonObject {
             put("model", params.model.modelId)
-            if (!params.moveMessagesAfterTools) put("messages", buildMessages(messages))
+            if (!params.moveMessagesAfterTools) put("messages", buildMessages(chatMessages))
 
             if (isModelAllowTemperature(params.model)) {
                 if (params.temperature != null) put("temperature", params.temperature)
@@ -522,7 +523,7 @@ class ChatCompletionsAPI(
                     }
                 }
             }
-            if (params.moveMessagesAfterTools) put("messages", buildMessages(messages))
+            if (params.moveMessagesAfterTools) put("messages", buildMessages(chatMessages))
         }.mergeCustomBody(params.customBody).let(AssistantTurnProtocol.CHAT_COMPLETIONS::separate).also { body ->
             runCatching { params.onRequestPrepared?.invoke(body) }
         }

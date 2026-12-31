@@ -76,15 +76,15 @@ class McpBackgroundPollingServiceTest {
 
     private fun McpPollingPause.select(
         token: Any?,
-        activity: Long = 10,
+        activity: Long? = 10,
         bound: Boolean = true,
         tools: List<McpTool> = listOf(tick),
     ): List<PollTarget> {
         val assistant = if (bound) owner else owner.copy(mcpServers = emptySet())
         val server = McpServerConfig.SseTransportServer(id, McpCommonOptions(tools = tools))
         val settings = Settings(assistantId = owner.id, assistants = listOf(assistant), mcpServers = listOf(server))
-        return select(settings, if (bound) emptyList() else listOf(target),
-            if (token != null) mapOf(id to token) else emptyMap(), mapOf(id to activity))
+        val activations = activity?.let { mapOf(id to McpWindowActivation(owner.id, it)) }.orEmpty()
+        return select(settings, if (token != null) mapOf(id to token) else emptyMap(), activations).map { it.target }
     }
 
     @Test
@@ -99,36 +99,9 @@ class McpBackgroundPollingServiceTest {
         val pauses = controller()
         pauses.coldStart()
         assertEquals(mapOf("other" to true), values)
-        assertTrue(pauses.select(null).isEmpty())
-        assertEquals(listOf(target), pauses.select(Any()))
-    }
-
-    @Test
-    fun eachInferenceFollowsTheVisibleConversationThenFallsBackOnlyToEligibleOwners() = runBlocking {
-        val second = owner.copy(id = Uuid.random())
-        val disabled = Assistant(mcpServers = emptySet())
-        val state = Settings(assistantId = owner.id, assistants = listOf(owner, second, disabled))
-        val old = Uuid.random()
-        val current = Uuid.random()
-        val another = Uuid.random()
-        val ineligible = Uuid.random()
-        val chats = linkedMapOf(old to owner.id, current to owner.id, another to second.id, ineligible to disabled.id)
-        var lastConversationId = old.toString()
-        suspend fun route(settings: Settings = state) = resolveActiveConversation(
-            id, settings, lastConversationId, { chats[it] },
-            { owners -> chats.entries.lastOrNull { it.value in owners }?.key },
-        )
-        assertEquals(old, route())
-        lastConversationId = current.toString()
-        assertEquals(current, route())
-        lastConversationId = another.toString()
-        assertEquals(another, route())
-        lastConversationId = ineligible.toString()
-        assertEquals(current, route())
-        assertEquals(another, route(state.copy(assistantId = disabled.id)))
-        chats.remove(another)
-        assertEquals(current, route(state.copy(assistantId = second.id)))
-        assertNull(route(state.copy(assistants = listOf(disabled))))
+        assertTrue(pauses.select(null, activity = null).isEmpty())
+        assertTrue(pauses.select(Any(), activity = null).isEmpty())
+        assertEquals(listOf(target), pauses.select(null))
     }
 
     @Test
@@ -176,7 +149,7 @@ class McpBackgroundPollingServiceTest {
     }
 
     @Test
-    fun switchingSessionsDrainsCancelledWriterAndClosesOnlyTheOldCards() = runBlocking {
+    fun switchingSessionsDrainsCancelledWriterAndClosesOnlyItsBoundCard() = runBlocking {
         val queue = McpPollingCoordinator(0)
         fun tick(id: String) = kotlinx.serialization.json.JsonObject(mapOf(
             "sessionId" to JsonPrimitive(id),
@@ -185,8 +158,7 @@ class McpBackgroundPollingServiceTest {
         queue.accept(tick("old"), emptyList(), 0)
         val old = requireNotNull(queue.session)
         val first = Uuid.random()
-        val last = Uuid.random()
-        old.windows += first
+        old.bind(first)
         val writing = CompletableDeferred<Unit>()
         val worker = launch {
             try {
@@ -195,7 +167,7 @@ class McpBackgroundPollingServiceTest {
             } finally {
                 withContext(NonCancellable) {
                     yield()
-                    old.windows += last
+                    old.cardSaved = true
                 }
             }
         }
@@ -207,9 +179,9 @@ class McpBackgroundPollingServiceTest {
             if (window == first) error("window deleted")
         }
         assertTrue(worker.isCompleted)
-        assertEquals(listOf(first to old.taskId, last to old.taskId), closed)
+        assertEquals(listOf(first to old.taskId), closed)
         assertNotEquals(old.taskId, queue.taskId)
-        assertTrue(requireNotNull(queue.session).windows.isEmpty())
+        assertNull(requireNotNull(queue.session).boundConversationId)
     }
 
     @Test
@@ -223,14 +195,17 @@ class McpBackgroundPollingServiceTest {
                 })
                 queue.accept(tick("a"), emptyList(), 0)
                 val session = requireNotNull(queue.session)
-                session.windows += id
+                session.bind(id)
+                session.cardSaved = true
                 val closed = mutableListOf<String>()
+                val unbound = mutableListOf<Long>()
+                val binding = PollBinding(ActivatedPollTarget(target, id, 7)) { _, seq -> unbound += seq }
                 val started = CompletableDeferred<Unit>()
                 val work = launch {
                     assertTrue(runUntilManualEnd(queue, onEnd = { old ->
                         assertTrue(old.manuallyEnded)
                         closePollingSession(old, null) { _, task -> closed += task }
-                    }) {
+                    }, onStopping = { binding.stop(end = McpSessionEndReason.MANUAL_END) }) {
                         coroutineScope {
                             launch {
                                 try {
@@ -249,10 +224,16 @@ class McpBackgroundPollingServiceTest {
                     })
                 }
                 started.await()
-                McpTaskControl.finish("unrelated")
+                McpTaskControl.finish(id, "unrelated")
+                McpTaskControl.finish(Uuid.random(), session.taskId)
+                assertFalse(session.manuallyEnded)
+                assertTrue(unbound.isEmpty())
                 assertTrue(work.isActive)
-                McpTaskControl.finish(session.taskId)
+                McpTaskControl.finish(id, session.taskId)
                 work.join()
+                binding.stop()
+                assertEquals(listOf(7L), unbound)
+                assertEquals(McpSessionEndReason.MANUAL_END, binding.endReason)
                 assertEquals(3, closed.size)
                 assertEquals(setOf("worker", "tick"), closed.take(2).toSet())
                 assertEquals(session.taskId, closed.last())
@@ -263,19 +244,67 @@ class McpBackgroundPollingServiceTest {
                 if (!newId) queue.accept(tick(null, false), emptyList(), 3)
                 queue.accept(tick(if (newId) "b" else "a"), emptyList(), 4)
                 assertNotEquals(session.taskId, requireNotNull(queue.taskId))
-                McpTaskControl.finish(session.taskId)
+                McpTaskControl.finish(id, session.taskId)
                 assertFalse(requireNotNull(queue.session).manuallyEnded)
             }
         }
     }
 
     @Test
-    fun manualEndDoesNotWaitForForegroundGenerationInAnotherWindow() = runBlocking {
+    fun completedInferenceCanCommitAfterItsDeadlineWhileForegroundFinishes() = runBlocking {
+        val conversation = Conversation(assistantId = Uuid.random(), messageNodes = emptyList())
+        val scope = CoroutineScope(SupervisorJob())
+        val window = ConversationSession(conversation.id, conversation, scope) {}
+        val foreground = CompletableDeferred<Unit>()
+        window.setJob(foreground)
+        val waiting = CompletableDeferred<Unit>()
+        val reply = me.rerere.ai.ui.UIMessage.assistant("ready")
+        var saved: Conversation? = null
+        try {
+            withTimeout(5000) {
+                val release = launch {
+                    waiting.await()
+                    kotlinx.coroutines.delay(150)
+                    foreground.complete(Unit)
+                }
+                val result = runPollingRound(timeoutMs = 100, infer = { PollResult.REPLIED }) { outcome ->
+                    assertEquals(PollResult.REPLIED, outcome)
+                    window.writeTaskRecord(
+                        conversation.assistantId, "task", canUpdate = { waiting.complete(Unit); true },
+                        transform = { _, _ -> McpTaskRecord("task", "server", "test", startedAtMs = 0) },
+                        replyMessage = reply, exists = { true }, load = { conversation }, persist = { saved = it },
+                    )?.replyDelivered == true
+                }
+                release.join()
+                assertEquals(PollResult.REPLIED, result)
+                assertEquals(reply.id, saved?.currentMessages?.lastOrNull()?.id)
+            }
+        } finally {
+            foreground.cancel()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun inferenceTimeoutStillRunsAccountingWithoutAReply() = runBlocking {
+        var accounted = false
+        val result = runPollingRound(timeoutMs = 50, infer = { awaitCancellation() }) { outcome ->
+            assertNull(outcome)
+            kotlinx.coroutines.yield()
+            accounted = true
+            false
+        }
+        assertTrue(accounted)
+        assertEquals(PollResult.FAILED, result)
+    }
+
+    @Test
+    fun manualEndDoesNotWaitForFirstInsertBehindForegroundGeneration() = runBlocking {
         val queue = McpPollingCoordinator(0)
         queue.accept(kotlinx.serialization.json.JsonObject(mapOf("hasMaterial" to JsonPrimitive(true))), emptyList(), 0)
         val watch = requireNotNull(queue.session)
-        watch.windows += id
         val other = Conversation(assistantId = Uuid.random(), messageNodes = emptyList())
+        watch.bind(other.id)
         val scope = CoroutineScope(SupervisorJob())
         val window = ConversationSession(other.id, other, scope) {}
         val foreground = CompletableDeferred<Unit>()
@@ -294,17 +323,17 @@ class McpBackgroundPollingServiceTest {
                                 inserting.complete(Unit)
                                 watch.canUpdateCard(other.id, null)
                             },
-                            transform = { McpTaskRecord(watch.taskId, "server", "test", startedAtMs = 0) },
+                            transform = { _, _ -> McpTaskRecord(watch.taskId, "server", "test", startedAtMs = 0) },
                             exists = { true }, load = { other }, persist = { fail("late write") },
                         )
                     }
                 }
                 inserting.await()
                 assertTrue(runner.isActive)
-                McpTaskControl.finish(watch.taskId)
+                McpTaskControl.finish(other.id, watch.taskId)
                 runner.join()
                 assertTrue(foreground.isActive)
-                assertEquals(listOf(id), closed)
+                assertTrue(closed.isEmpty())
                 assertNull(queue.session)
                 assertEquals(other, window.state.value)
             }
@@ -318,6 +347,8 @@ class McpBackgroundPollingServiceTest {
     fun sessionEndReasonPersistsAcrossStandbyWithoutMaterialText() {
         val queue = McpPollingCoordinator(System.currentTimeMillis())
         val stats = PollStats(target, queue) { "a".repeat(24) }
+        stats.event("started", conversationId = Uuid.random())
+        assertEquals(JsonPrimitive("a".repeat(24)), McpPollingDiagnostics.snapshot()["conversation_tag"])
         for (reason in McpSessionEndReason.entries) {
             stats.event(if (reason == McpSessionEndReason.EXPIRED_3H) "watch_expired" else "watch_session_reset",
                 endReason = reason)

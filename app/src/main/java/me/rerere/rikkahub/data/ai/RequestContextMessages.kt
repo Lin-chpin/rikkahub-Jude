@@ -8,6 +8,22 @@ import me.rerere.ai.core.MessageRole
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal fun List<UIMessage>.withChatRequestContext(
+    userContext: String?,
+    systemContext: String?,
+    audioPrompt: String?,
+    translationPrompt: String?,
+    useGptChatPrefix: Boolean,
+): List<UIMessage> {
+    if (!useGptChatPrefix) {
+        val text = listOfNotNull(userContext?.takeIf { it.isNotBlank() }, audioPrompt, translationPrompt)
+            .joinToString("\n\n")
+        return withRuntimeUserContext(text).withRuntimeContextInstruction(systemContext)
+    }
+    val instructions = listOfNotNull(systemContext, audioPrompt, translationPrompt).joinToString("\n\n")
+    return withRuntimeUserContext(userContext).withRuntimeContextInstruction(instructions)
+}
+
 // Captured call frames belong to this request, never to the persisted user message.
 internal fun List<UIMessage>.withRequestMessageParts(parts: List<UIMessagePart>): List<UIMessage> {
     if (parts.isEmpty()) return this

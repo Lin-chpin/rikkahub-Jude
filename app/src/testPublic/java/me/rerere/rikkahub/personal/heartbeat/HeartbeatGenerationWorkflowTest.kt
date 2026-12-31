@@ -1,13 +1,20 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.data.ai.GenerationChunk
 import java.io.EOFException
 import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import javax.net.ssl.SSLHandshakeException
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import me.rerere.ai.core.MessageRole
@@ -23,8 +30,41 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import kotlin.uuid.Uuid
 
 class HeartbeatGenerationWorkflowTest {
+    @Test
+    fun scheduledWakeChecksOwnershipAndFallsBackOnlyForAnInvalidBinding() = runBlocking {
+        val assistant = Uuid.random()
+        val original = Uuid.random()
+        val latest = Uuid.random()
+        val plan = HeartbeatSchedulePlan(
+            assistantId = assistant.toString(),
+            targetScope = "current_chat",
+            targetConversationId = original.toString(),
+        )
+        val bound = resolveScheduleTarget(plan, assistant, { assertEquals(original, it); assistant }) {
+            error("A valid binding takes priority")
+        }
+        assertEquals(HeartbeatTarget(original, false), bound)
+        for (owner in listOf(null, Uuid.random())) {
+            assertEquals(HeartbeatTarget(latest, true), resolveScheduleTarget(plan, assistant, { owner }) { latest })
+        }
+        assertEquals(HeartbeatTarget(null, true), resolveScheduleTarget(plan, assistant, { null }) { null })
+        val invalid = plan.copy(targetConversationId = "invalid")
+        assertEquals(HeartbeatTarget(latest, true), resolveScheduleTarget(invalid, assistant, { error("invalid") }) { latest })
+        for (scope in listOf(null, "latest_chat")) {
+            val unbound = plan.copy(targetScope = scope)
+            assertEquals(HeartbeatTarget(latest, false), resolveScheduleTarget(unbound, assistant, { error("unbound") }) { latest })
+        }
+        val snapshot = scheduleSnapshot(listOf(plan, invalid, HeartbeatSchedulePlan()))
+        assertEquals("2", snapshot["currentChatCount"].toString())
+        assertEquals("1", snapshot["latestChatCount"].toString())
+        assertEquals("1", snapshot["boundConversationCount"].toString())
+        assertFalse(snapshot.toString().contains(original.toString()))
+        assertFalse(snapshot.toString().contains(assistant.toString()))
+    }
+
     @Test
     fun handshakeEofRetriesOnceBeforeTheFirstChunk() = runBlocking {
         val clock = TestTimeSource()
@@ -66,14 +106,130 @@ class HeartbeatGenerationWorkflowTest {
             assertEquals(expectedAttempts, attempts)
             assertEquals(expectedWaits, waits)
         }
-        checkFailure(ConnectException(), expectedAttempts = 2, expectedWaits = 1)
-        checkFailure(EOFException(), expectedAttempts = 2, expectedWaits = 1)
+        checkFailure(ConnectException(), expectedAttempts = 3, expectedWaits = 2)
+        checkFailure(EOFException(), expectedAttempts = 3, expectedWaits = 2)
+        checkFailure(SocketException(), budget = 13, expectedAttempts = 2, expectedWaits = 1)
+        checkFailure(SocketTimeoutException(), expectedAttempts = 3, expectedWaits = 2)
+        checkFailure(SocketTimeoutException(), output = true)
         checkFailure(SSLHandshakeException("late"), output = true)
         checkFailure(ConnectException(), live = false)
         checkFailure(EOFException(), budget = 7)
         checkFailure(EOFException(), wakeAfter = 28, expectedWaits = 1)
         checkFailure(IOException())
         checkFailure(CancellationException("cancel").apply { initCause(EOFException()) })
+    }
+
+    @Test
+    fun liveRunChecksNetworkBeforeEachRequestAndRetriesAtMostTwice() = runBlocking {
+        val clock = TestTimeSource()
+        val events = mutableListOf<String>()
+        val network = HeartbeatNetworkReadiness(
+            ready = { events += "ready"; true },
+            subscribe = { error("ready networks need no callback") },
+        )
+        val errors = listOf(UnknownHostException(), SocketException(), SocketTimeoutException())
+        var attempts = 0
+        val failure = runCatching {
+            flow<GenerationChunk> {
+                events += "request"
+                throw errors[attempts++]
+            }.retryHeartbeatDisconnect(true, clock.markNow() + 60.seconds, network) {
+                events += "wait $it"
+                clock += it.milliseconds
+            }.toList()
+        }.exceptionOrNull()
+        assertSame(errors.last(), failure)
+        assertEquals(
+            listOf("ready", "request", "wait 3000", "ready", "request", "wait 6000", "ready", "request"),
+            events,
+        )
+        events.clear()
+        flow<GenerationChunk> { events += "test" }
+            .retryHeartbeatDisconnect(false, clock.markNow() + 60.seconds, network).toList()
+        assertEquals(listOf("test"), events)
+    }
+
+    @Test
+    fun toolOutputOnRetryPreventsAnotherRequest() = runBlocking {
+        val clock = TestTimeSource()
+        var attempts = 0
+        val timeout = SocketTimeoutException()
+        val failure = runCatching {
+            flow {
+                if (++attempts == 1) throw UnknownHostException()
+                emit(GenerationChunk.Messages(listOf(tool)))
+                throw timeout
+            }.retryHeartbeatDisconnect(true, clock.markNow() + 60.seconds) {
+                clock += it.milliseconds
+            }.toList()
+        }.exceptionOrNull()
+        assertSame(timeout, failure)
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun networkWaitReservesTenSecondsAndUnregistersOnReadinessTimeoutAndCancellation() = runBlocking {
+        val clock = TestTimeSource()
+        val start = clock.markNow()
+        assertEquals(0L, heartbeatNetworkWaitMillis(start + 10.seconds))
+        assertEquals(750L, heartbeatNetworkWaitMillis(start + 10_750.milliseconds))
+        assertEquals(8_000L, heartbeatNetworkWaitMillis(start + 60.seconds))
+        var ready = true
+        var immediate = false
+        var subscriptions = 0
+        var closed = 0
+        val network = HeartbeatNetworkReadiness(
+            ready = { ready },
+            subscribe = { signal ->
+                subscriptions++
+                if (immediate) {
+                    clock += 150.milliseconds
+                    signal()
+                    signal()
+                }
+                AutoCloseable { closed++ }
+            },
+            clock = clock,
+        )
+        assertEquals(0L, network.awaitNetwork(start + 60.seconds))
+        ready = false
+        assertEquals(0L, network.awaitNetwork(start + 10.seconds))
+        assertEquals(0, subscriptions)
+        immediate = true
+        assertEquals(150L, network.awaitNetwork(start + 60.seconds))
+        assertEquals(1, closed)
+        immediate = false
+        network.awaitNetwork(clock.markNow() + 10_010.milliseconds)
+        assertEquals(2, closed)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { network.awaitNetwork(start + 60.seconds) }
+        assertEquals(3, subscriptions)
+        job.cancelAndJoin()
+        assertEquals(3, closed)
+    }
+
+    @Test
+    fun retryRechecksBudgetAfterNetworkRecovery() = runBlocking {
+        val clock = TestTimeSource()
+        var probes = 0
+        var requests = 0
+        val network = HeartbeatNetworkReadiness(
+            ready = { ++probes == 1 },
+            subscribe = { ready ->
+                clock += 25.seconds
+                ready()
+                AutoCloseable {}
+            },
+            clock = clock,
+        )
+        val disconnect = SocketException()
+        val failure = runCatching {
+            flow<GenerationChunk> { requests++; throw disconnect }
+                .retryHeartbeatDisconnect(true, clock.markNow() + 30.seconds, network) {
+                    clock += it.milliseconds
+                }.toList()
+        }.exceptionOrNull()
+        assertSame(disconnect, failure)
+        assertEquals(1, requests)
     }
 
     private val prompt = UIMessage.user("heartbeat")

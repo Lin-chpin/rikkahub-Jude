@@ -67,9 +67,10 @@ internal fun parseOpenAIModels(body: String, authType: OpenAIAuthType = OpenAIAu
         val vision = (modelObj["supports_vision"] as? JsonPrimitive)?.booleanOrNull
             ?: modalities?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 ?.takeIf { it.isNotEmpty() }?.any { it.equals("image", ignoreCase = true) }
+        // A partial modality list may omit audio. Only an explicit flag can disable a registry default.
         val audio = (modelObj["supports_audio"] as? JsonPrimitive)?.booleanOrNull
-            ?: modalities?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                ?.takeIf { it.isNotEmpty() }?.any { it.equals("audio", ignoreCase = true) }
+            ?: modalities?.any { (it as? JsonPrimitive)?.contentOrNull.equals("audio", ignoreCase = true) }
+                ?.takeIf { it }
         val reasoning = (modelObj["supports_reasoning"] as? JsonPrimitive)?.booleanOrNull
             ?: (modelObj["supported_reasoning_levels"] as? JsonArray)?.isNotEmpty()
         val defaults = ModelRegistry.MODEL_ABILITIES.getData(id)
@@ -87,6 +88,7 @@ internal fun parseOpenAIModels(body: String, authType: OpenAIAuthType = OpenAIAu
             type = type,
             visionFromApi = vision,
             reasoningFromApi = reasoning,
+            audioFromCatalog = audio,
             inputModalities = resolvedInputs,
             abilities = when (reasoning) {
                 true -> if (ModelAbility.REASONING in defaults) defaults else defaults + ModelAbility.REASONING

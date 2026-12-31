@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import kotlinx.serialization.Serializable
+import kotlin.uuid.Uuid
 
 /** A user-visible set of future wake times created by the assistant. */
 @Serializable
@@ -14,7 +15,14 @@ data class HeartbeatSchedulePlan(
     val id: String = "",
     val label: String = "定时提醒",
     val enabled: Boolean = true,
+    val targetScope: String? = null,
+    val targetConversationId: String? = null,
 )
+
+internal fun HeartbeatSchedulePlan.boundConversationId(): Uuid? =
+    if (targetScope == HeartbeatSchedulePlanner.SCOPE_CURRENT_CHAT) {
+        targetConversationId?.let { Uuid.parseOrNull(it) }
+    } else null
 
 internal fun HeartbeatSchedulePlan.inCurrentTimeZone(now: Long): HeartbeatSchedulePlan {
     if (recurrence == null || recurrenceTimeMinutes == null) return this

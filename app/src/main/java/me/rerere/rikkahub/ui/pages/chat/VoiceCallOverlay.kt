@@ -2,8 +2,7 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.core.net.toUri
 import androidx.compose.ui.text.font.FontStyle
-import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.supportsAudioInput
+import me.rerere.rikkahub.data.ai.canSendAudioTo
 import me.rerere.asr.LocalVadAudioRecorder
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.files.FileFolders
@@ -269,9 +268,7 @@ internal fun VoiceCallOverlay(
     var cameraPreviewExpanded by remember(conversation.id) { mutableStateOf(false) }
     val callModel = settings.findModelById(callAssistant.chatModelId ?: settings.chatModelId)
     val callProvider = callModel?.findProvider(settings.providers)
-    val callProviderSupportsAudio = callProvider is ProviderSetting.Google ||
-        (callProvider is ProviderSetting.OpenAI && !callProvider.useResponseApi)
-    val canUseDirectAudioCall = !isHistory && callModel?.supportsAudioInput() == true && callProviderSupportsAudio
+    val canUseDirectAudioCall = !isHistory && callModel?.canSendAudioTo(callProvider) == true
     var directAudioMode by remember(conversation.id, canUseDirectAudioCall) {
         mutableStateOf(canUseDirectAudioCall && settings.getSelectedASRProvider() == null)
     }
