@@ -168,6 +168,24 @@ class MessageFtsManager(private val database: AppDatabase, scope: CoroutineScope
         }
     }
 
+    // Chat search needs every candidate in this window, not the top global matches.
+    internal suspend fun historyNodeIds(id: String, keyword: String): List<String>? = withContext(Dispatchers.IO) {
+        if (keyword.isBlank()) return@withContext emptyList()
+        try {
+            if (pending.get(ALL_CONVERSATIONS) != null || pending.get(id) != null) return@withContext null
+            db.query(
+                "SELECT DISTINCT node_id FROM message_fts WHERE text MATCH jieba_query(?) AND conversation_id = ?",
+                arrayOf(keyword, id),
+            ).use { rows ->
+                buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: android.database.SQLException) {
+            null
+        }
+    }
+
     suspend fun search(keyword: String): List<MessageSearchResult> = withContext(Dispatchers.IO) {
         // Explicit searches catch up when possible. An unfinished index must not expose stale snippets.
         drainPending()

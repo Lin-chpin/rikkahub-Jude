@@ -8,19 +8,24 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,22 +89,75 @@ internal fun ChatImageStack(images: List<UIMessagePart.Image>) {
     }
 
     var previewIndex by remember(urls) { mutableStateOf<Int?>(null) }
-    if (urls.size == 1) {
-        ChatSinglePhoto(urls.first(), onClick = { previewIndex = 0 })
-    } else {
-        ChatLayeredPhotos(urls, onClick = { previewIndex = it })
+    val row = LocalImageQuoteRow.current
+    val session = LocalImageQuoteSession.current
+    val actions = if (session?.enabled == true && row?.enabled == true) {
+        PhotoQuoteActions(row, session)
+    } else null
+    val target = row?.highlightedUrl?.let { urls.indexOf(it) }?.takeIf { it >= 0 }
+    fun openPhoto(index: Int) {
+        val group = actions?.row?.byUrl
+        if (actions != null && group != null && urls.all(group::containsKey)) {
+            actions.session.openPreview(ImagePreviewRequest(urls.map(group::getValue), group.getValue(urls[index])))
+        } else {
+            previewIndex = index
+        }
+    }
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(target) {
+        if (target != null) requester.bringIntoView()
+    }
+    Box(Modifier.bringIntoViewRequester(requester)) {
+        if (urls.size == 1) {
+            ChatSinglePhoto(urls.first(), actions, target != null, onClick = { openPhoto(0) })
+        } else {
+            ChatLayeredPhotos(urls, actions, target, onClick = ::openPhoto)
+        }
     }
     previewIndex?.let { index ->
-        ImagePreviewDialog(images = urls, initialPage = index) { previewIndex = null }
+        ImagePreviewDialog(
+            images = urls,
+            initialPage = index,
+            quoteActionForPage = { page ->
+                actions?.let { owner ->
+                    owner.row.byUrl[urls[page]]?.let { quote ->
+                        {
+                            previewIndex = null
+                            owner.session.onSelect(quote)
+                        }
+                    }
+                }
+            },
+        ) { previewIndex = null }
+    }
+}
+
+internal class PhotoQuoteActions(val row: ImageQuoteRow, val session: ImageQuoteSession) {
+    fun quote(url: String): (() -> Unit)? = row.byUrl[url]?.let { selected ->
+        { session.onSelect(selected) }
     }
 }
 
 @Composable
-private fun ChatSinglePhoto(url: String, onClick: () -> Unit) {
+private fun chatPhotoAvailable(url: String): Boolean? {
+    val quote = LocalImageQuoteRow.current?.byUrl?.get(url) ?: return true
+    val source = rememberImageSource(quote, includeGroup = false) ?: return null
+    return source.file != null
+}
+
+@Composable
+private fun BoxScope.PhotoHighlight() {
+    Box(Modifier.matchParentSize().border(3.dp, MaterialTheme.colorScheme.primary, photoCardShape))
+}
+
+@Composable
+private fun ChatSinglePhoto(url: String, actions: PhotoQuoteActions?, highlighted: Boolean, onClick: () -> Unit) {
     val context = LocalContext.current
     val cachedRatio = remember(url, context) { ChatPhotoAspectRatioCache.getOrRead(context, url) }
     var ratio by remember(url) { mutableFloatStateOf(cachedRatio ?: 1f) }
     var imageLoaded by remember(url) { mutableStateOf(false) }
+    var unavailable by remember(url) { mutableStateOf(false) }
+    val available = chatPhotoAvailable(url)
     val imageAlpha by animateFloatAsState(
         targetValue = if (imageLoaded) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.9f, stiffness = 420f),
@@ -118,9 +176,13 @@ private fun ChatSinglePhoto(url: String, onClick: () -> Unit) {
             modifier = Modifier.size(width, height)
                 .clip(photoCardShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
-                .clickable(onClick = onClick),
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = actions?.quote(url),
+                    onLongClickLabel = stringResource(R.string.image_quote_action),
+                ),
         ) {
-            AsyncImage(
+            if (available == true) AsyncImage(
                 model = chatPhotoRequest(url),
                 contentDescription = stringResource(R.string.chat_message_image_preview),
                 contentScale = ContentScale.Crop,
@@ -131,21 +193,26 @@ private fun ChatSinglePhoto(url: String, onClick: () -> Unit) {
                         ratio = it
                     }
                     imageLoaded = true
+                    unavailable = false
                 },
+                onError = { unavailable = true },
             )
-            if (!imageLoaded) {
+            if (unavailable || available == false) {
+                Text(stringResource(R.string.image_quote_expired), Modifier.align(Alignment.Center))
+            } else if (!imageLoaded) {
                 Box(
                     Modifier.matchParentSize()
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                         .shimmer(isLoading = true),
                 )
             }
+            if (highlighted) PhotoHighlight()
         }
     }
 }
 
 @Composable
-private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
+private fun ChatLayeredPhotos(urls: List<String>, actions: PhotoQuoteActions?, target: Int?, onClick: (Int) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -156,6 +223,7 @@ private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
         mutableFloatStateOf(chatPhotoStackAspectRatio(initialRatio ?: DEFAULT_CHAT_STACK_ASPECT_RATIO))
     }
     var activeIndex by remember(urls) { mutableIntStateOf(0) }
+    LaunchedEffect(target) { if (target != null) activeIndex = target }
     val dragOffset = remember(urls) { Animatable(0f) }
     val dragInputOffset = remember(urls) { AtomicReference(0f) }
     // Release waits for the latest drag write; a restarted gesture commits its photo index before resetting old motion.
@@ -292,7 +360,11 @@ private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
                             CustomAccessibilityAction(nextLabel) { moveTo(activeIndex + 1); true },
                         )
                     }
-                    .clickable(onClick = { onClick(activeIndex) }),
+                    .combinedClickable(
+                        onClick = { onClick(activeIndex) },
+                        onLongClick = actions?.quote(urls[activeIndex]),
+                        onLongClickLabel = stringResource(R.string.image_quote_action),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 for (layer in specs) {
@@ -353,14 +425,17 @@ private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
                                 .clip(photoCardShape)
                                 .background(photoBackground),
                         ) {
-                            if (!loaded) {
+                            val available = chatPhotoAvailable(url)
+                            if (loadedUrls[url] == false || available == false) {
+                                Text(stringResource(R.string.image_quote_expired), Modifier.align(Alignment.Center))
+                            } else if (!loaded) {
                                 Box(
                                     Modifier.matchParentSize()
                                         .background(photoBackground.copy(alpha = 0.55f))
                                         .shimmer(isLoading = true),
                                 )
                             }
-                            AsyncImage(
+                            if (available == true) AsyncImage(
                                 model = chatPhotoRequest(url),
                                 contentDescription = previewLabel.takeIf { isMain },
                                 contentScale = ContentScale.Crop,
@@ -371,9 +446,11 @@ private fun ChatLayeredPhotos(urls: List<String>, onClick: (Int) -> Unit) {
                                         if (url == urls.first()) stackAspect = chatPhotoStackAspectRatio(ratio)
                                     }
                                     loadedUrls[url] = true
-                                }
+                                },
+                                onError = { loadedUrls[url] = false },
                             )
                             Box(Modifier.matchParentSize().border(1.dp, photoBorder, photoCardShape))
+                            if (isMain && target == imageIndex) PhotoHighlight()
                         }
                     }
                 }

@@ -9,6 +9,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.*
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.NextTurnPreparation
 import me.rerere.rikkahub.data.ai.tools.ToolCatalog
 import me.rerere.rikkahub.data.datastore.McpToolLoadingPolicy
 import me.rerere.rikkahub.data.datastore.Settings
@@ -117,6 +118,21 @@ class ToolRuntimeTest {
             assertEquals("", auto.dynamicPrompt())
         }
         assertEquals(2, executions)
+    }
+
+    @Test fun preparedMenusRespectExposureAndDisabledSteps() {
+        val cache = NextTurnPreparation()
+        val first = session().stableMenu(cache)
+        assertTrue("mcp_call" in first)
+        val next = session()
+        assertSame(first, next.stableMenu(cache))
+        assertEquals("", next.dynamicPrompt(cache))
+        next.prepare(false)
+        assertEquals("", next.stableMenu(cache))
+        val native = session(policy = McpToolLoadingPolicy.AUTO)
+        assertEquals("", native.stableMenu(cache))
+        assertEquals(native.dynamicPrompt(), native.dynamicPrompt(cache))
+        assertEquals(0, executions)
     }
 
     @Test fun menuUsesOnlyTheStableSectionAndStopsOnTheFinalStep() {

@@ -1,6 +1,8 @@
 package me.rerere.ai.provider.providers.openai
 
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -18,6 +20,7 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.OpenAIAuthType
+import me.rerere.ai.provider.OpenAICodexCredentials
 import me.rerere.ai.provider.OPENAI_CODEX_BASE_URL
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -32,15 +35,70 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.AudioEncodingException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.wrapPcmAsWav
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 class ResponseApiCodexTest {
+    @Test
+    fun `Codex reuses the connection across shared pool eviction while API keys retain the shared pool`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val url = "http://127.0.0.1:${server.address.port}"
+        val peers = CopyOnWriteArrayList<InetSocketAddress>()
+        val events = (
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n" +
+                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+        ).encodeToByteArray()
+        server.createContext("/responses") { exchange ->
+            peers.add(exchange.remoteAddress)
+            exchange.requestBody.use { it.readBytes() }
+            exchange.responseHeaders.set("Content-Type", "text/event-stream")
+            exchange.sendResponseHeaders(200, events.size.toLong())
+            exchange.responseBody.use { it.write(events) }
+        }
+        val client = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .callTimeout(5, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().url("$url/responses").build())
+            }
+            .build()
+        server.start()
+        try {
+            val api = ResponseAPI(client) { OpenAICodexCredentials("token", "refresh", "account") }
+            val subscription = ProviderSetting.OpenAI(
+                authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION,
+                baseUrl = OPENAI_CODEX_BASE_URL,
+                useResponseApi = true,
+            )
+            val messages = listOf(UIMessage.user("hello"))
+            val params = TextGenerationParams(Model(modelId = "gpt-5.6-sol"), suppressContentLogs = true)
+            api.streamText(subscription, messages, params).toList()
+            client.connectionPool.evictAll()
+            api.generateText(subscription, messages, params)
+            assertEquals(2, peers.size)
+            assertEquals(peers[0], peers[1])
+            assertEquals(0, client.connectionPool.connectionCount())
+
+            val relay = ProviderSetting.OpenAI(baseUrl = url, apiKey = "key", useResponseApi = true)
+            api.streamText(relay, messages, params).toList()
+            assertEquals(1, client.connectionPool.connectionCount())
+        } finally {
+            server.stop(0)
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
     @Test
     fun explicitCatalogDenialOverridesReasoningFamilyInRequest() {
         val api = ResponseAPI(okhttp3.OkHttpClient())

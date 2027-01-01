@@ -1,12 +1,14 @@
 package me.rerere.rikkahub.data.ai.gemini
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import kotlin.uuid.Uuid
 
 private const val MAX_HISTORICAL_IMAGE_CANDIDATES = 32
+private const val RECENT_VISION_IMAGES = 2
 internal const val HISTORICAL_IMAGE_BASE64_BUDGET = 800_000
 private const val MAX_TRANSCRIPT_CHARS = 1_200
 private const val HISTORICAL_IMAGE_OMITTED = "[历史图片已省略]"
@@ -28,7 +30,12 @@ private val multipleVisualReferences = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-internal data class HistoricalImageCandidate(val url: String, val useOcr: Boolean, val needsThumbnail: Boolean)
+internal data class HistoricalImageCandidate(
+    val url: String,
+    val useOcr: Boolean,
+    val needsThumbnail: Boolean,
+    val compact: Boolean = false,
+)
 internal data class HistoricalImagePreview(
     val transcript: String? = null,
     val thumbnailBase64: String? = null,
@@ -87,6 +94,7 @@ internal class HistoricalImageWarmQueue {
         url = incoming.url,
         useOcr = previous?.useOcr == true || incoming.useOcr,
         needsThumbnail = previous?.needsThumbnail == true || incoming.needsThumbnail,
+        compact = incoming.compact,
     )
 }
 
@@ -98,15 +106,53 @@ internal data class HistoricalImageSlot(
     val useOcr: Boolean,
 )
 
+// Count image slots rather than turns or successful cache reads. Late OCR, eviction and
+// intervening text cannot move an older image back into the visual prefix.
+internal fun List<HistoricalImageSlot>.recentVisionSlots(): Set<HistoricalImagePosition> =
+    asReversed().asSequence()
+        .filter { it.image.url.startsWith("file://") }
+        .distinctBy { it.image.url }
+        .take(RECENT_VISION_IMAGES)
+        .map { it.position }
+        .toSet()
+
+private fun String.literalImageText() = replace("{", "&#123;").replace("}", "&#125;")
+
+private fun UIMessage.imageReference(slot: HistoricalImageSlot, transcript: String?): UIMessagePart.Text {
+    val metadata = slot.image.metadata
+    val caption = listOf("description", "alt").firstNotNullOfOrNull { key ->
+        (metadata?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    val ordinal = parts.take(slot.position.part + 1).filterIsInstance<UIMessagePart.Image>()
+        .distinctBy { it.url }.indexOfFirst { it.url == slot.image.url } + 1
+    val sender = if (role == MessageRole.USER) "用户" else "助手"
+    // Search uses sender, source time and image ordinal. Tool IDs exist only after a fresh lookup.
+    val reference = buildString {
+        append("[历史图片 $sender $createdAt 第${ordinal}张]")
+        if (caption != null) {
+            val text = caption.take(256).trimEnd { it.isHighSurrogate() }
+            append(" 图片描述：").append(text.replace("<", "&lt;").replace(">", "&gt;"))
+        }
+        if (transcript != null) append('\n').append(transcript)
+    }
+    return UIMessagePart.Text(reference.literalImageText(), metadata)
+}
+
 internal fun historicalImageCandidates(
     messages: List<UIMessage>,
     protectReferencedImages: Boolean = true,
     locked: Set<HistoricalImageSlotKey> = emptySet(),
     requiredUrls: Set<String> = emptySet(),
+    compactVisionHistory: Boolean = false,
+    preserveImageGenerationCalls: Boolean = false,
 ): List<HistoricalImageCandidate> {
     val candidates = linkedMapOf<String, HistoricalImageCandidate>()
     val supplementUrl = messages.historicalImageSupplementUrl(protectReferencedImages)
-    for (slot in messages.historicalImageSlots(includeBoundaryUserImages = true).asReversed()) {
+    val slots = messages.historicalImageSlots(includeBoundaryUserImages = true, preserveImageGenerationCalls)
+    val boundary = messages.lastUserRequestIndex()
+    val recent = if (compactVisionHistory) slots.filterNot { it.position.message == boundary }.recentVisionSlots() else null
+    for (slot in slots.asReversed()) {
+        if (recent != null && slot.position.message != boundary && slot.position !in recent) continue
         val url = slot.image.url
         if (!url.startsWith("file://")) continue
         if (slot.key in locked && url != supplementUrl) continue
@@ -117,6 +163,7 @@ internal fun historicalImageCandidates(
             url,
             useOcr = (slot.useOcr && slot.key !in locked) || previous?.useOcr == true,
             needsThumbnail = !slot.useOcr || previous?.needsThumbnail == true || url == supplementUrl,
+            compact = compactVisionHistory,
         )
     }
     return candidates.values.toList().asReversed()
@@ -128,9 +175,12 @@ internal fun List<UIMessage>.projectHistoricalImages(
     supplementImageUrl: String? = historicalImageSupplementUrl(protectReferencedImages),
     lockedOutcomes: Map<HistoricalImageSlotKey, LockedHistoricalImageOutcome> = emptyMap(),
     lockedThumbnails: Map<String, String> = emptyMap(),
+    preserveImageGenerationCalls: Boolean = false,
+    compactVisionHistory: Boolean = false,
 ): HistoricalImageProjection {
-    val slots = historicalImageSlots()
+    val slots = historicalImageSlots(preserveImageGenerationCalls = preserveImageGenerationCalls)
     if (slots.isEmpty()) return HistoricalImageProjection(this)
+    val recent = if (compactVisionHistory) slots.recentVisionSlots() else null
     val newlyLocked = mutableMapOf<HistoricalImageSlotKey, LockedHistoricalImageOutcome>()
     var lockedHits = 0
     var budgetOmitted = 0
@@ -146,11 +196,23 @@ internal fun List<UIMessage>.projectHistoricalImages(
 
     // Reserve existing allocations first, even if a restored branch now exceeds the budget.
     var remaining = HISTORICAL_IMAGE_BASE64_BUDGET - slots.sumOf { slot ->
+        if (recent != null && slot.position !in recent) return@sumOf 0
         val lock = lockedOutcomes[slot.key] as? LockedHistoricalImageOutcome.Thumbnail
         if (lock == null) 0 else thumbnail(slot, lock)?.length ?: 0
     }
     for (slot in slots) {
         val preview = previews[slot.image.url]
+        if (recent != null && slot.position !in recent) {
+            val lock = lockedOutcomes[slot.key]?.also { lockedHits++ }
+            val transcript = when (lock) {
+                is LockedHistoricalImageOutcome.Ocr -> lock.transcript
+                null -> preview?.transcript?.takeIf { slot.useOcr && it.isNotBlank() }
+                else -> null
+            }
+            replacements[slot.position] = this[slot.position.message].imageReference(slot, transcript)
+            if (transcript != null) replacedImages++ else omittedImages++
+            continue
+        }
         val outcome = lockedOutcomes[slot.key]?.also { lockedHits++ } ?: newlyLocked.getOrPut(slot.key) {
             val transcript = preview?.transcript?.takeIf { slot.useOcr && it.isNotBlank() }
             val bytes = preview?.thumbnailBase64?.length ?: 0
@@ -171,36 +233,43 @@ internal fun List<UIMessage>.projectHistoricalImages(
                 replacedImages++
                 // Locked OCR can predate this transformer. Keep screenshot text literal even
                 // when it contains a live placeholder such as {{lastUserMessage}}.
-                UIMessagePart.Text(outcome.transcript.replace("{", "&#123;").replace("}", "&#125;"))
+                if (compactVisionHistory) this[slot.position.message].imageReference(slot, outcome.transcript)
+                else UIMessagePart.Text(outcome.transcript.literalImageText())
             }
             is LockedHistoricalImageOutcome.Thumbnail -> thumbnail(slot, outcome)?.let {
-                slot.image.copy(geminiThumbnailBase64 = it)
+                slot.image.copy(historicalThumbnailBase64 = it)
             }
             LockedHistoricalImageOutcome.Omitted -> null
         }
         // If the original was removed too, never upload a different file or overwrite the lock.
-        replacements[slot.position] = part ?: UIMessagePart.Text(HISTORICAL_IMAGE_OMITTED, slot.image.metadata)
-            .also { omittedImages++ }
+        replacements[slot.position] = part ?: run {
+            omittedImages++
+            if (compactVisionHistory) this[slot.position.message].imageReference(slot, null)
+            else UIMessagePart.Text(HISTORICAL_IMAGE_OMITTED, slot.image.metadata)
+        }
     }
+    val changed = replacements.keys.mapTo(mutableSetOf()) { it.message }
     val projected = mapIndexed { messageIndex, message ->
-        val messageReplacements = replacements.filterKeys { it.message == messageIndex }
-        if (messageReplacements.isEmpty()) return@mapIndexed message
+        if (messageIndex !in changed) return@mapIndexed message
         message.copy(
             parts = message.parts.mapIndexed { partIndex, part ->
-                messageReplacements[HistoricalImagePosition(messageIndex, partIndex)] ?: part
+                replacements[HistoricalImagePosition(messageIndex, partIndex)] ?: part
             },
         )
     }.toMutableList()
 
-    val supplement = slots.firstOrNull { it.image.url == supplementImageUrl }
+    val supplement = slots.lastOrNull { it.image.url == supplementImageUrl }
     val supplementThumbnail = supplementImageUrl?.let { previews[it]?.thumbnailBase64 }
         ?.takeIf { it.isNotEmpty() && it.length <= remaining }
     val boundary = lastUserRequestIndex()
     var supplementedImages = 0
-    if (supplement != null && supplementThumbnail != null && boundary >= 0) {
+    val alreadyVisible = compactVisionHistory && replacements.values.any {
+        it is UIMessagePart.Image && it.url == supplementImageUrl
+    }
+    if (supplement != null && supplementThumbnail != null && boundary >= 0 && !alreadyVisible) {
         remaining -= supplementThumbnail.length
         projected[boundary] = projected[boundary].copy(
-            parts = projected[boundary].parts + supplement.image.copy(geminiThumbnailBase64 = supplementThumbnail),
+            parts = projected[boundary].parts + supplement.image.copy(historicalThumbnailBase64 = supplementThumbnail),
         )
         supplementedImages = 1
     }
@@ -218,6 +287,7 @@ internal fun List<UIMessage>.projectHistoricalImages(
 
 internal fun List<UIMessage>.historicalImageSlots(
     includeBoundaryUserImages: Boolean = false,
+    preserveImageGenerationCalls: Boolean = false,
 ): List<HistoricalImageSlot> {
     val boundary = lastUserRequestIndex()
     if (isEmpty()) return emptyList()
@@ -227,9 +297,13 @@ internal fun List<UIMessage>.historicalImageSlots(
             val message = this@historicalImageSlots[messageIndex]
             // Warm current attachments for the next turn without projecting over this request.
             if (messageIndex == boundary && message.role == MessageRole.USER && !includeBoundaryUserImages) continue
-            // Gemini function responses serialize only text. A placeholder would change the tool result.
+            // Images nested in tool results have their own retention and pairing rules.
             message.parts.forEachIndexed { partIndex, part ->
                 if (part is UIMessagePart.Image) {
+                    // Responses replays a generated image by call ID even when its local file has expired.
+                    if (preserveImageGenerationCalls && message.role == MessageRole.ASSISTANT &&
+                        part.openAIImageCallId != null
+                    ) return@forEachIndexed
                     addHistoricalImageSlot(messageIndex, partIndex, part, message)
                 }
             }

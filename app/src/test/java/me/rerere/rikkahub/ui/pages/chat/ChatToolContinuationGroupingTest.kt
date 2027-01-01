@@ -50,6 +50,32 @@ class ChatToolContinuationGroupingTest {
         assertEquals(2, listOf(tool, speech).groupAssistantToolContinuations().size)
     }
 
+    @Test fun toolRowsDoNotCrossMissingOrCompressedHistory() {
+        val model = Uuid.random()
+        val step = MessageNode.of(toolMessage(model, "call", "weather"))
+        val reply = MessageNode.of(UIMessage.assistant("answer").copy(modelId = model))
+        val mixed = Conversation(
+            assistantId = Uuid.random(), messageNodes = listOf(step, reply),
+            compressedMessageNodeIds = setOf(step.id),
+        )
+        val gaps = mixed.historyGaps(showCompressed = true)
+        assertEquals(setOf(reply.id), gaps)
+        assertEquals(2, mixed.messageNodes.groupAssistantToolContinuations(gapsBefore = gaps).size)
+        assertEquals(1, mixed.messageNodes.groupAssistantToolContinuations().size)
+    }
+
+    @Test fun displayedVariantSelectionDoesNotOverwriteMoreRecentLiveChanges() {
+        val first = UIMessage.user("first")
+        val second = UIMessage.user("second")
+        val node = MessageNode(messages = listOf(first, second))
+        val newer = node.copy(messages = node.messages + UIMessage.user("new"), isFavorite = true)
+        val selected = newer.applyDisplayedUpdate(node.copy(selectIndex = 1))
+        assertEquals(newer.copy(selectIndex = 1), selected)
+        val edit = node.copy(messages = node.messages + UIMessage.user("draft"), selectIndex = 2)
+        assertEquals(newer, newer.applyDisplayedUpdate(edit))
+        assertEquals(edit, node.applyDisplayedUpdate(edit))
+    }
+
     @Test fun favoriteJumpFindsTheDisplayedRowOfACompressedGroupedSource() {
         val model = Uuid.random()
         val user = MessageNode.of(UIMessage.user("show the result"))
@@ -207,6 +233,7 @@ class ChatToolContinuationGroupingTest {
                 modelId = firstModel,
                 finishedAt = end,
                 translation = "这是结果",
+                outputTiming = me.rerere.ai.ui.StreamOutputTiming(30, 750),
                 usage = TokenUsage(promptTokens = 200, completionTokens = 30, cachedTokens = 170, cachedTokensReported = true),
             )
         )
@@ -223,6 +250,7 @@ class ChatToolContinuationGroupingTest {
 
         assertEquals(3, display.size)
         assertEquals(listOf(first, second, answer), display[0].sourceNodes)
+        assertEquals(40.0, display[0].node.currentMessage.outputTiming?.tokensPerSecond())
         assertTrue(display[0].showActions)
         assertTrue(display[0].showGenerationSpeed)
         assertEquals(first.id, display[0].node.id)

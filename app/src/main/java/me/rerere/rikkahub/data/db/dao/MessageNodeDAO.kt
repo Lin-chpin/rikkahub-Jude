@@ -19,7 +19,9 @@ interface MessageNodeDAO {
     @Query("SELECT COUNT(*) FROM message_node WHERE conversation_id = :conversationId")
     suspend fun countOfConversation(conversationId: String): Int
 
-    @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId AND id IN (:nodeIds)")
+    // Keep the ownership check, but let SQLite seek the ID primary key even before ANALYZE.
+    // Otherwise each batch can walk every node in this conversation.
+    @Query("SELECT * FROM message_node WHERE +conversation_id = :conversationId AND id IN (:nodeIds)")
     suspend fun getNodesByIds(conversationId: String, nodeIds: List<String>): List<MessageNodeEntity>
 
     @Query("SELECT EXISTS(SELECT 1 FROM message_node WHERE conversation_id = :conversationId AND id = :nodeId)")
@@ -67,10 +69,16 @@ interface MessageNodeDAO {
     suspend fun hasAttachmentReference(encodedName: String, name: String): Boolean
 
     @Query(
-        "SELECT id, node_index AS nodeIndex FROM message_node " +
+        "SELECT id, node_index AS nodeIndex, mcp_reply_task_id AS replyTaskId FROM message_node " +
             "WHERE conversation_id = :conversationId ORDER BY node_index ASC"
     )
     suspend fun getNodeMetaOfConversation(conversationId: String): List<MessageNodeMetaRow>
+
+    @Query("SELECT * FROM message_node INDEXED BY index_message_node_conversation_id_mcp_task_id WHERE conversation_id = :conversationId AND mcp_task_id = :taskId ORDER BY node_index LIMIT 1")
+    suspend fun taskNode(conversationId: String, taskId: String): MessageNodeEntity?
+
+    @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId ORDER BY node_index DESC LIMIT :limit OFFSET :offset")
+    suspend fun latestNodes(conversationId: String, limit: Int, offset: Int): List<MessageNodeEntity>
 
     @Query(
         "SELECT * FROM message_node WHERE conversation_id = :conversationId " +
@@ -117,6 +125,7 @@ interface MessageNodeDAO {
 data class MessageNodeMetaRow(
     val id: String,
     val nodeIndex: Int,
+    val replyTaskId: String? = null,
 )
 
 data class AssistantAlbumMessageRow(

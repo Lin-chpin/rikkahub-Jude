@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers
 
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -38,6 +39,53 @@ class ProviderToolImageTest {
     )
     private val assistant = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(frame, timing))
     private val messages = listOf(UIMessage.user("watch"), assistant)
+
+    @Test
+    fun historicalThumbnailIsSentInsteadOfOriginalAcrossProviders() {
+        val thumbnail = UIMessagePart.Image(data, historicalThumbnailBase64 = "REVG")
+        val history = listOf(UIMessage(role = MessageRole.USER, parts = listOf(thumbnail, UIMessagePart.Image(data))))
+        val expected = listOf("data:image/jpeg;base64,REVG", data)
+        val responses = ResponseAPI(client).buildMessages(history).single().jsonObject.getValue("content").jsonArray
+        assertEquals(expected, responses.map { it.jsonObject.getValue("image_url").jsonPrimitive.content })
+        val chat = ChatCompletionsAPI(client, KeyRoulette.default()).buildChatCompletionRequest(
+            history, params, ProviderSetting.OpenAI(apiKey = "test", baseUrl = "https://example.invalid/v1"),
+        ).getValue("messages").jsonArray.single().jsonObject.getValue("content").jsonArray
+        assertEquals(expected, chat.map { it.jsonObject.getValue("image_url").jsonObject.getValue("url").jsonPrimitive.content })
+
+        val google = GoogleProvider(client).buildCompletionRequestBody(history, params)
+            .getValue("contents").jsonArray.single().jsonObject.getValue("parts").jsonArray
+            .map { it.jsonObject.getValue("inlineData").jsonObject }
+        val claude = ClaudeProvider(client, null).buildMessageRequest(
+            ProviderSetting.Claude(apiKey = "test", promptCaching = false), history, params,
+        ).getValue("messages").jsonArray.single().jsonObject.getValue("content").jsonArray
+            .map { it.jsonObject.getValue("source").jsonObject }
+        for ((parts, mimeKey) in listOf(google to "mimeType", claude to "media_type")) {
+            assertEquals(listOf("REVG", "QUJD"), parts.map { it.getValue("data").jsonPrimitive.content })
+            assertEquals(listOf("image/jpeg", "image/png"), parts.map { it.getValue(mimeKey).jsonPrimitive.content })
+        }
+    }
+
+    @Test
+    fun responsesReplaysImageGenerationByIdWithoutUploadingTheFile() {
+        val image = UIMessagePart.Image(
+            "file:///expired.png", metadata = buildJsonObject { put("openai_image_call_id", "ig_1") },
+        )
+        val item = ResponseAPI(client).buildMessages(
+            listOf(UIMessage(role = MessageRole.ASSISTANT, parts = listOf(image))),
+        ).single().jsonObject
+        assertEquals(buildJsonObject {
+            put("type", "image_generation_call")
+            put("id", "ig_1")
+        }, item)
+        val withoutId = image.copy(
+            metadata = buildJsonObject { put("openai_image_call_id", JsonNull) },
+            historicalThumbnailBase64 = "REVG",
+        )
+        val fallback = ResponseAPI(client).buildMessages(
+            listOf(UIMessage(role = MessageRole.ASSISTANT, parts = listOf(withoutId))),
+        ).single().jsonObject.getValue("content").jsonArray.single().jsonObject
+        assertEquals("data:image/jpeg;base64,REVG", fallback.getValue("image_url").jsonPrimitive.content)
+    }
 
     @Test
     fun googleKeepsParallelFunctionResponsesTogetherBeforeInlineData() {

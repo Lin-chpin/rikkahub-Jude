@@ -10,6 +10,24 @@ import org.junit.Test
 
 class RequestCompositionTest {
     @Test
+    fun countsOnlySerializedAudioBlocksAcrossProtocols() {
+        val examples = listOf(
+            "input" to """{"type":"input_audio","audio_url":"data:audio/wav;base64,AQ=="}""",
+            "messages" to """{"type":"input_audio","input_audio":{"format":"wav","data":"AQ=="}}""",
+            "contents" to """{"inlineData":{"mimeType":"audio/mp4","data":"AQ=="}}""",
+            "contents" to """{"inline_data":{"mime_type":"audio/wav","data":"AQ=="}}""",
+        )
+        for ((key, block) in examples) {
+            val parts = if (key == "contents") "parts" else "content"
+            val body = parse("""{"$key":[{"role":"user","$parts":[$block,{"text":"[语音消息] hi"}]}]}""")
+            val composition = body.requestComposition()
+            assertEquals(bytes(parse(block)), composition.audioBytes)
+            assertEquals(0L, composition.imageBytes)
+            assertEquals(bytes(parse("""{"text":"[语音消息] hi"}""")), composition.historyTextBytes)
+        }
+    }
+
+    @Test
     fun countsGeminiWireSectionsIncludingInlineImageAndFunctionResult() {
         val wire = parse(
             """

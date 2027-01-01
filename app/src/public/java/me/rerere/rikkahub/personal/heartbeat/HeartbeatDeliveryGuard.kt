@@ -50,7 +50,7 @@ class HeartbeatDeliveryGuard(
         activityAtStart: HeartbeatRunActivity,
         expectedAssistantId: String,
         lastMessage: suspend () -> UIMessage? = {
-            conversationRepository.getConversationById(conversationId)?.currentMessages?.lastOrNull()
+            conversationRepository.getLastConversationMessage(conversationId)
         },
     ): HeartbeatDeliveryBlock? {
         if (VoiceCallSessionRegistry.isActive()) return HeartbeatDeliveryBlock.VOICE_CALL_ACTIVE

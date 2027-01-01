@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.mcp.mcpTaskRecord
 import me.rerere.rikkahub.data.mcp.snapshotMcpTaskForFork
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
+import me.rerere.ai.ui.UIMessageAnnotation.McpTaskReplySource
 import me.rerere.rikkahub.data.mcp.mcpTaskSummaryPrompt
 import me.rerere.rikkahub.data.mcp.withMcpTaskRecord
 import me.rerere.rikkahub.data.model.Conversation
@@ -72,6 +73,25 @@ class ConversationCompressionSelectionTest {
         )
 
     @Test
+    fun rollingAndRecoveryCompressionNeverReadTheOriginalPollingReplies() {
+        val replies = List(10) {
+            UIMessage.assistant("发言原文$it").copy(
+                annotations = listOf(McpTaskReplySource(task.taskId, task.serverName)),
+            ).toMessageNode()
+        }
+        val history = base.copy(messageNodes = start.messageNodes + replies + base.messageNodes.last())
+        val selection = history.selectCompressionHistory(1, true)
+        assertEquals(listOf("old", "[后台任务摘要]\n- 进度"), selection.messages.map { it.toText() })
+        assertEquals(start.messageNodes, selection.nodes)
+        val saved = requireNotNull(history.commit(selection))
+        assertEquals(history.messageNodes, saved.messageNodes)
+        val legacy = history.copy(compressedMessageNodeIds = history.messageNodes.dropLast(1).mapTo(mutableSetOf()) { it.id })
+        assertTrue(legacy.selectCompressionHistory(1, false).messages.isEmpty())
+        val withoutNotes = history.withMcpTaskRecord(task.copy(rollingNotes = emptyList()))
+        assertTrue("10 条消息" in withoutNotes.selectCompressionHistory(1, true).messages.last().toText())
+    }
+
+    @Test
     fun archiveOnlyAfterSuccessfulMergeAndNeverProjectTheDetails() {
         val selection = base.selectCompressionHistory(1, true)
         val projected = selection.messages.last()
@@ -109,6 +129,35 @@ class ConversationCompressionSelectionTest {
             assertTrue(selection.nodes.any { it.id == card })
             assertNull(checkNotNull(restored.commit(selection)).mcpTaskSummaryPrompt())
         }
+    }
+
+    @Test
+    fun truncatedUserRegenerationCannotCompressLaterProgressIntoThePrompt() {
+        val point = base.messageNodes.last().currentMessage
+        val history = base.copy(messageNodes = base.messageNodes + UIMessage.assistant("later").toMessageNode())
+        val late = history.withMcpTaskRecord(task.copy(endedAtMs = Long.MAX_VALUE)).truncateAtUser(point.id)
+        val selection = late.selectCompressionHistory(1, true, taskCutoff = point)
+        assertEquals(listOf("old"), selection.messages.map { it.toText() })
+        assertFalse(selection.nodes.any { it.id == card })
+        val saved = checkNotNull(late.commit(selection))
+        assertNull(saved.mcpTaskSummaryPrompt(taskCutoff = point))
+        assertNotNull(saved.standaloneMcpTaskRecord(task.taskId))
+        val earlier = late.withMcpTaskRecord(task.copy(endedAtMs = 2))
+        assertTrue(earlier.selectCompressionHistory(1, true, point).nodes.any { it.id == card })
+    }
+
+    @Test
+    fun historicalForkAndRegenerationCannotUseLaterTaskUpdates() {
+        val point = base.messageNodes.last()
+        val history = base.copy(messageNodes = base.messageNodes + UIMessage.assistant("later").toMessageNode())
+        for (record in listOf(task, task.copy(active = true), task.copy(endedAtMs = Long.MAX_VALUE))) {
+            val updated = history.withMcpTaskRecord(record)
+            assertFalse(updated.forkPrefix(point.currentMessage.id).any { it.id == card })
+            assertNull(updated.mcpTaskSummaryPrompt(0..2))
+        }
+        val earlier = history.withMcpTaskRecord(task.copy(endedAtMs = 2))
+        assertTrue(earlier.forkPrefix(point.currentMessage.id).any { it.id == card })
+        assertTrue("进度" in checkNotNull(earlier.mcpTaskSummaryPrompt(0..2)))
     }
 
     @Test

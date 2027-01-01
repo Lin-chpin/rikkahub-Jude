@@ -1,6 +1,46 @@
 package me.rerere.rikkahub.ui.components.message
 
+import androidx.compose.runtime.compositionLocalOf
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.chatImageQuotes
+import me.rerere.rikkahub.data.model.resolveChatImage
+import kotlin.uuid.Uuid
+
+internal data class ImageQuoteRow(
+    val sourceId: Uuid,
+    val byUrl: Map<String, MessageQuote>,
+    val highlightedUrl: String?,
+    val enabled: Boolean,
+)
+
+internal val LocalImageQuoteRow = compositionLocalOf<ImageQuoteRow?> { null }
+
+// A display row can merge several tool continuations. Keep the real owner of each visible photo.
+internal fun imageQuoteRow(
+    conversation: Conversation,
+    nodes: List<MessageNode>,
+    highlight: MessageQuote?,
+    enabled: Boolean,
+): ImageQuoteRow {
+    val byUrl = buildMap<String, MessageQuote> {
+        for (node in nodes) {
+            val message = node.currentMessage
+            val hasImages = message.parts.any {
+                it is UIMessagePart.Image || it is UIMessagePart.Tool && it.output.any { part -> part is UIMessagePart.Image }
+            }
+            if (!hasImages) continue
+            for (quote in conversation.chatImageQuotes(message.id)) {
+                val url = conversation.resolveChatImage(quote)?.url ?: continue
+                putIfAbsent(url, quote)
+            }
+        }
+    }
+    val target = highlight?.takeIf { source -> nodes.any { it.id == source.sourceNodeId } }
+    return ImageQuoteRow(nodes.first().id, byUrl, target?.let { conversation.resolveChatImage(it)?.url }, enabled)
+}
 
 internal data class MessageImageStack(
     val blockIndex: Int,

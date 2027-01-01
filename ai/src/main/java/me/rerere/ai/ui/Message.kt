@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -20,6 +21,14 @@ import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
+
+// Keep both values from the same stream. Grouped usage can also include earlier tool steps.
+@Serializable
+data class StreamOutputTiming(val tokens: Int, val durationMillis: Long) {
+    fun tokensPerSecond(): Double? = if (tokens > 0 && durationMillis > 0) {
+        tokens * 1000.0 / durationMillis
+    } else null
+}
 
 // 公共消息抽象, 具体的Provider实现会转换为API接口需要的DTO
 @Serializable
@@ -37,6 +46,8 @@ data class UIMessage(
     val voiceCallTranslations: Map<String, String> = emptyMap(),
     val quote: MessageQuote? = null,
     val interruptedBy: String? = null,
+    val imageChoices: List<MessageQuote> = emptyList(),
+    val outputTiming: StreamOutputTiming? = null,
 ) {
     private fun appendChunk(chunk: MessageChunk): UIMessage {
         val choice = chunk.choices.getOrNull(0)
@@ -567,8 +578,12 @@ sealed class UIMessagePart {
     data class Image(
         val url: String,
         override var metadata: JsonObject? = null,
-        @Transient val geminiThumbnailBase64: String? = null,
-    ) : UIMessagePart()
+        @Transient val historicalThumbnailBase64: String? = null,
+    ) : UIMessagePart() {
+        val openAIImageCallId: String?
+            get() = (metadata?.get("openai_image_call_id") as? JsonPrimitive)
+                ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+    }
 
     @Serializable
     @SerialName("video")

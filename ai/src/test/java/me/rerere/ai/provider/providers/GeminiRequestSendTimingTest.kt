@@ -31,7 +31,7 @@ class GeminiRequestSendTimingTest {
 
     private val params = TextGenerationParams(
         model = Model(modelId = "gemini-test"),
-        diagnosticContext = ProviderRequestDiagnosticContext("Normal", 0, 0),
+        diagnosticContext = ProviderRequestDiagnosticContext("Normal", 0, 0, stepId = 71L, startedAtNanos = System.nanoTime()),
     )
 
     @Test
@@ -63,12 +63,14 @@ class GeminiRequestSendTimingTest {
             val fields = timingFields(logs)
             assertEquals("gemini_oauth", fields.getValue("provider").jsonPrimitive.content)
             assertEquals("Normal", fields.getValue("source").jsonPrimitive.content)
+            assertEquals(71L, fields.getValue("step_id").jsonPrimitive.long)
             assertEquals(200L, fields.getValue("status_code").jsonPrimitive.long)
             assertTrue(receivedBytes.get() > 0)
             assertEquals(receivedBytes.get().toLong(), fields.getValue("size_bytes").jsonPrimitive.long)
             val requiredTimings = listOf(
                 "auth_ms", "payload_build_ms", "serialize_ms", "connect_ms", "before_request_headers_ms",
                 "request_body_write_ms", "client_request_body_end_ms", "response_headers_wait_ms",
+                "request_start_ms", "response_headers_ms",
             )
             requiredTimings.forEach { assertTrue(fields.getValue(it).jsonPrimitive.long >= 0) }
             assertTrue(fields.getValue("client_request_body_end_ms").jsonPrimitive.long >=
@@ -101,6 +103,7 @@ class GeminiRequestSendTimingTest {
         assertTrue(fields.getValue("auth_ms").jsonPrimitive.long >= 0)
         assertFalse("serialize_ms" in fields)
         assertFalse("client_request_body_end_ms" in fields)
+        assertFalse("response_headers_ms" in fields)
         assertFalse(logs.contains("private-credential-error"))
     }
 

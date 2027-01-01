@@ -18,6 +18,24 @@ import kotlin.uuid.Uuid
 
 class MessageQuoteTransformerTest {
     @Test
+    fun imageMarkerUsesOnlyCurrentLookupAndDoesNotLeakIntoStreamingText() {
+        val source = MessageQuote(bodySnapshot = "[图片]", image = me.rerere.ai.ui.ImageQuoteRef(
+            partIndex = 1, fingerprint = "photo", ordinal = 2,
+        ))
+        val stream = MessageQuoteStream(conversation, history) {}
+        stream.resolveImage = { if (it == "fresh") source else null }
+        val prefix = stream.project(listOf(UIMessage.assistant("<quote>image:fr"))).single()
+        assertNull(prefix.quote)
+        assertTrue(prefix.parts.isEmpty())
+        val reply = stream.project(listOf(UIMessage.assistant("<quote>image:fresh</quote>\n是木屋"))).single()
+        assertEquals(source, reply.quote)
+        assertEquals("是木屋", (reply.parts.single() as UIMessagePart.Text).text)
+        val fake = stream.project(listOf(UIMessage.assistant("<quote>image:expired</quote>no"))).single()
+        assertNull(fake.quote)
+        assertEquals("no", (fake.parts.single() as UIMessagePart.Text).text)
+    }
+
+    @Test
     fun longConversationMatchesOnlyTheCurrentWindowAndKeepsStreamingBody() {
         val messages = List(2000) { UIMessage.user("entry[$it]") }
         val chat = Conversation(assistantId = Uuid.random(), messageNodes = messages.map { MessageNode.of(it) })

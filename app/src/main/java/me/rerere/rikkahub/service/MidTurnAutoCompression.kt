@@ -29,6 +29,7 @@ internal class MidTurnAutoCompression(
     private val persist: suspend () -> Unit,
     private val compress: suspend (AutoCompressionPlan, AutoCompressConfig?, Int) -> Result<Unit>,
     private val onFailure: (Throwable) -> Unit,
+    private val taskCutoff: UIMessage? = null,
 ) {
     private val continuationBoundary = initialMessages.size -
         if (initialMessages.lastOrNull()?.getTools()?.any { it.canResumeExecution } == true) 1 else 0
@@ -89,7 +90,7 @@ internal class MidTurnAutoCompression(
                     .map(UIMessage::withoutVoiceCallAudioTagsForNormalContext)
                 MidTurnCompressionRefresh(
                     prefix, updated.compressedSummary, version,
-                    updated.voiceCallSummaryPrompt(), updated.mcpTaskSummaryPrompt(),
+                    updated.voiceCallSummaryPrompt(), updated.mcpTaskSummaryPrompt(taskCutoff = taskCutoff),
                 )
             }
         } catch (failure: Throwable) {

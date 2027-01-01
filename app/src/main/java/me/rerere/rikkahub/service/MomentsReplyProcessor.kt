@@ -73,16 +73,22 @@ class MomentsReplyProcessor(
     templateTransformer: TemplateTransformer,
     chatService: ChatService,
     private val appScope: AppScope,
+    private val notifications: MomentsNotifications,
 ) {
     private val overlayReadState = MomentsOverlayReadState()
     private val runGate = MomentsReplyRunGate(chatService::getConversationJobs)
     private val scopeResolver = MomentsReplyScopeResolver(
-        getConversation = conversationRepository::getConversationById,
-        getRecentConversation = { conversationRepository.getRecentConversations(it, limit = 1).firstOrNull() },
+        getConversation = conversationRepository::getInferenceConversation,
+        getRecentConversation = { assistantId ->
+            conversationRepository.getMostRecentConversationId(assistantId)
+                ?.let { conversationRepository.getInferenceConversation(it) }
+                ?.takeIf { it.assistantId == assistantId }
+        },
         getCompatibleConversation = { assistant ->
             conversationRepository.getConversationsOfAssistant(assistant.id).first()
                 .firstOrNull { it.momentScopeId(assistant) == assistant.id }
-                ?.let { conversationRepository.getConversationById(it.id) }
+                ?.let { conversationRepository.getInferenceConversation(it.id) }
+                ?.takeIf { it.assistantId == assistant.id }
         },
     )
     private val generator = MomentsReplyGenerator(
@@ -92,12 +98,17 @@ class MomentsReplyProcessor(
     fun isOverlayVisible(scopeId: Uuid): Boolean = overlayReadState.isVisible(scopeId)
 
     fun shouldNotify(interaction: MomentsInteraction): Boolean =
-        !overlayReadState.hasViewed(interaction.scopeId, interaction.occurredAt)
+        overlayReadState.notifyOrDefer(interaction)
 
     fun setOverlayVisible(scopeId: Uuid, visible: Boolean) {
-        val viewedAt = overlayReadState.changeVisibility(scopeId, visible) ?: return
-        // A reply still committing on close is unread unless it reached the displayed timeline.
-        appScope.launch(Dispatchers.IO) { momentRepository.markViewed(scopeId, viewedAt) }
+        val viewedAt = overlayReadState.changeVisibility(scopeId, visible)
+        if (visible) return
+        val pending = overlayReadState.takeUndisplayed(scopeId)
+        if (pending.isEmpty() && viewedAt == null) return
+        appScope.launch(Dispatchers.IO) {
+            notifications.publish(pending, ::shouldNotify)
+            if (viewedAt != null) momentRepository.markViewed(scopeId, viewedAt)
+        }
     }
 
     internal fun recordDisplayedInteraction(scopeId: Uuid, displayedAt: Long) =
@@ -112,7 +123,7 @@ class MomentsReplyProcessor(
         manual: Boolean,
     ): List<MomentsProcessOutcome>? = withContext(Dispatchers.IO) {
         runGate.tryRun {
-            val latest = conversationRepository.getConversationById(conversation.id) ?: conversation
+            val latest = conversationRepository.getInferenceConversation(conversation.id) ?: conversation
             val scope = MomentsReplyScope(assistant, latest, latest.id)
             if (latest.momentScopeId(assistant) != scopeId) return@tryRun emptyList()
             val now = System.currentTimeMillis()
@@ -126,9 +137,14 @@ class MomentsReplyProcessor(
             } else {
                 momentRepository.getDueUserComments(scopeId, now, BATCH_LIMIT)
             }
-            buildList {
-                moments.forEach { add(processMoment(it, scope) {}) }
-                comments.forEach { add(processComment(it, scopeId, scope) {}) }
+            val results = mutableListOf<MomentsProcessOutcome>()
+            try {
+                moments.forEach { results.add(processMoment(it, scope) {}) }
+                comments.forEach { results.add(processComment(it, scopeId, scope) {}) }
+                results
+            } finally {
+                // Closing the overlay during generation must not lose already committed interactions.
+                notifications.publish(results.mapNotNull { it.interaction }, ::shouldNotify)
             }
         }
     }

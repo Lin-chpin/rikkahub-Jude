@@ -13,6 +13,25 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class CompressionUndoTest {
+    @Test fun partialRollingCompressionPreservesOldCoverageAndUndoOrder() {
+        val old = compress(base(), "first", 1)
+        val loaded = old.copy(
+            hasUnloadedCompressedNodes = true, unloadedCompressedNodeCount = 1,
+            storedNodeOrder = old.messageNodes.map { it.id }, messageNodes = old.messageNodes.drop(1),
+        )
+        val next = checkNotNull(loaded.withCompressionResultIfBaseUnchanged(
+            old.compressedSummary, old.compressedMessageNodeIds, "second",
+            setOf(loaded.messageNodes.first().id), null,
+            expectedSummaryStateJson = old.compressedSummaryStateJson,
+        ))
+        assertEquals(old.messageNodes.take(2).map { it.id }.toSet(), next.compressionContextNodeIds)
+        assertEquals(old.messageNodes.takeLast(1), next.visibleMessageNodes)
+        val restored = next.copy(messageNodes = old.messageNodes, hasUnloadedCompressedNodes = false,
+            unloadedCompressedNodeCount = 0)
+        assertEquals(old.compressedMessageNodeIds, restored.undoLastCompression()?.compressedMessageNodeIds)
+        assertNull(restored.copy(messageNodes = old.messageNodes.reversed()).undoLastCompression())
+    }
+
     private fun node(text: String) = MessageNode.of(UIMessage.user(text))
     private fun base(): Conversation = Conversation(
         assistantId = Uuid.random(),

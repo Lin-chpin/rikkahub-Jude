@@ -1,11 +1,14 @@
 package me.rerere.rikkahub.data.mcp
 
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.McpTaskStepKind
 import me.rerere.ai.ui.McpTaskStepRecord
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
+import me.rerere.ai.ui.UIMessageAnnotation.McpTaskReplySource
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.voice.voiceCallSummaryPrompt
@@ -26,6 +29,14 @@ fun UIMessage.mcpTaskRecord(): McpTaskRecord? {
     return record.copy(active = false, endedAtMs = record.endedAtMs ?: maxOf(record.startedAtMs, lastStep))
 }
 
+// A task card is updated in place. Its position alone cannot date its contents.
+internal fun McpTaskRecord.finishedBefore(point: UIMessage): Boolean {
+    val cutoff = point.createdAt.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
+    val ended = endedAtMs ?: return false
+    return !active && !summaryEdited && ended >= startedAtMs && ended < cutoff &&
+        steps.all { it.timestampMs < cutoff } && rollingNoteTimesMs.all { it < cutoff }
+}
+
 internal fun UIMessage.snapshotMcpTaskForFork(): UIMessage {
     val task = mcpTaskRecord() ?: return this
     if (!task.active) return this
@@ -40,6 +51,9 @@ internal fun UIMessage.snapshotMcpTaskForFork(): UIMessage {
 }
 
 fun UIMessage.isStandaloneMcpTaskRecord() = mcpTaskRecord() != null
+
+internal fun UIMessage.mcpTaskReplySource(): McpTaskReplySource? =
+    annotations.firstNotNullOfOrNull { it as? McpTaskReplySource }
 
 fun Conversation.standaloneMcpTaskRecord(taskId: String): McpTaskRecord? =
     messageNodes.asSequence().mapNotNull { it.currentMessage.mcpTaskRecord() }.firstOrNull { it.taskId == taskId }
@@ -135,7 +149,7 @@ fun McpTaskRecord.compactProgress(): String {
         val notes = rollingNotes.indices.toList().takeLast(8).map { i ->
             rollingNoteTimesMs.getOrElse(i) { startedAtMs } to rollingNotes[i]
         }
-        val speech = steps.filter { it.kind == McpTaskStepKind.AI && !(active && it.isChatReply()) }.takeLast(3)
+        val speech = steps.filter { it.kind == McpTaskStepKind.AI && !it.isChatReply() }.takeLast(3)
         val tools = steps.filter { it.kind == McpTaskStepKind.TOOL }.takeLast(5)
         val actions = (tools + speech).map { it.timestampMs to it.actionTitle() }
         (actions + notes).sortedBy { it.first }.map { it.second }
@@ -145,18 +159,43 @@ fun McpTaskRecord.compactProgress(): String {
     return (listOfNotNull(saved) + takeTailLinesByBudget(lines, maxChars = 1600)).joinToString("\n")
 }
 
+// A reply can be committed without a task note. Count only selected replies in this branch,
+// never infer delivery from inferenceCount (it includes skipped, failed and stale rounds).
+internal fun Conversation.mcpTaskReplyCounts(range: ClosedRange<Int>? = null): Map<String, Int> {
+    val indices = range?.let { it.start..it.endInclusive } ?: messageNodes.indices
+    val visible = indices.asSequence().mapNotNull { messageNodes[it].currentMessage.mcpTaskReplySource()?.taskId }
+    if (!hasUnloadedCompressedNodes || unloadedReplyPositions.isEmpty()) return visible.groupingBy { it }.eachCount()
+    val archived = unloadedReplyPositions.asSequence().filter { (position, _) ->
+        range == null || (position <= range.endInclusive && (range.start == 0 || position > range.start))
+    }.map { it.second }
+    return (visible + archived).groupingBy { it }.eachCount()
+}
+
+internal fun McpTaskRecord.promptProgress(replyCounts: () -> Map<String, Int>): String =
+    compactProgress().ifBlank {
+        val count = replyCounts()[taskId] ?: steps.count { it.isChatReply() }
+        if (count > 0) "- 已向聊天发送 $count 条消息" else ""
+    }
+
 fun Conversation.mcpTaskSummaryPrompt(
     messageRange: ClosedRange<Int>? = null,
     excludeTaskId: String? = null,
+    taskCutoff: UIMessage? = null,
 ): String? {
     val archived = activeCompressedMessageNodeIds
     val indices = messageRange?.let { it.start..it.endInclusive } ?: messageNodes.indices
+    val counts by lazy { mcpTaskReplyCounts(messageRange) }
     val progress = indices.reversed().asSequence()
         .map { messageNodes[it] }.filterNot { it.id in archived }
         .mapNotNull { it.currentMessage.mcpTaskRecord() }
         .filter { excludeTaskId == null || (!it.active && it.taskId != excludeTaskId) }
         .mapNotNull { record ->
-            record.compactProgress().takeIf { it.isNotBlank() }?.let {
+            val point = taskCutoff ?: messageRange?.let { messageNodes.getOrNull(it.endInclusive) }?.currentMessage
+            if (point != null && !record.finishedBefore(point)) {
+                val count = counts[record.taskId] ?: return@mapNotNull null
+                return@mapNotNull "[后台任务摘要] 已向聊天发送 $count 条消息"
+            }
+            record.promptProgress { counts }.takeIf { it.isNotBlank() }?.let {
                 "[后台任务摘要] " + (record.sessionTitle ?: record.serverName).clipAtSafeBoundary(100) + "\n" + it
             }
         }.take(6).toList().asReversed().joinToString("\n\n")

@@ -56,6 +56,7 @@ import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.hugeicons.stroke.WebDesign01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.mcp.mcpTaskReplySource
 import me.rerere.rikkahub.ui.components.ui.RikkaConfirmDialog
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalTTSState
@@ -69,7 +70,7 @@ fun ColumnScope.ChatMessageActionButtons(
     message: UIMessage,
     node: MessageNode,
     onUpdate: (MessageNode) -> Unit,
-    onRegenerate: () -> Unit,
+    onRegenerate: (() -> Unit)?,
     onOpenActionSheet: () -> Unit,
     onTtsSpeak: (String) -> Unit = {},
     onTranslate: ((UIMessage, Locale) -> Unit)? = null,
@@ -103,22 +104,24 @@ fun ColumnScope.ChatMessageActionButtons(
             tint = actionIconColor
         )
 
-        Icon(
-            imageVector = HugeIcons.Refresh03,
-            contentDescription = stringResource(R.string.regenerate),
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable {
-                    if (message.role == MessageRole.USER) {
-                        showRegenerateConfirm = true
-                    } else {
-                        onRegenerate()
+        if (onRegenerate != null && message.mcpTaskReplySource() == null) {
+            Icon(
+                imageVector = HugeIcons.Refresh03,
+                contentDescription = stringResource(R.string.regenerate),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        if (message.role == MessageRole.USER) {
+                            showRegenerateConfirm = true
+                        } else {
+                            onRegenerate()
+                        }
                     }
-                }
-                .padding(15.dp)
-                .size(18.dp),
-            tint = actionIconColor
-        )
+                    .padding(15.dp)
+                    .size(18.dp),
+                tint = actionIconColor
+            )
+        }
 
         if (message.role == MessageRole.ASSISTANT) {
             val tts = LocalTTSState.current
@@ -193,7 +196,7 @@ fun ColumnScope.ChatMessageActionButtons(
         dismissText = stringResource(R.string.cancel),
         onConfirm = {
             showRegenerateConfirm = false
-            onRegenerate()
+            onRegenerate?.invoke()
         },
         onDismiss = { showRegenerateConfirm = false },
         text = { Text(stringResource(R.string.regenerate_confirm_message)) }
@@ -207,7 +210,7 @@ fun ChatMessageActionsSheet(
     onDelete: () -> Unit,
     onEdit: () -> Unit,
     onShare: () -> Unit,
-    onFork: () -> Unit,
+    onFork: (() -> Unit)?,
     onSelectAndCopy: () -> Unit,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
@@ -358,30 +361,31 @@ fun ChatMessageActionsSheet(
                 }
             }
 
-            // Create a Fork
-            Card(
-                onClick = {
-                    onDismissRequest()
-                    onFork()
-                },
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier
-                        .padding(16.dp)
-                        .fillMaxWidth()
+            if (onFork != null) {
+                Card(
+                    onClick = {
+                        onDismissRequest()
+                        onFork()
+                    },
+                    shape = MaterialTheme.shapes.medium,
                 ) {
-                    Icon(
-                        imageVector = HugeIcons.GitFork,
-                        contentDescription = null,
-                        modifier = Modifier.padding(4.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.create_fork),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.GitFork,
+                            contentDescription = null,
+                            modifier = Modifier.padding(4.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.create_fork),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
                 }
             }
 

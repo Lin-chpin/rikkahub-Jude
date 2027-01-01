@@ -52,13 +52,27 @@ internal fun List<UIMessage>.withRuntimeUserContext(text: String?): List<UIMessa
     }
 }
 
-internal fun List<UIMessage>.withRuntimeContextInstruction(text: String?): List<UIMessage> =
-    if (text.isNullOrBlank()) this else this + UIMessage(
+private const val GPT_DEPTH_GUIDANCE = "gpt_depth_guidance"
+
+internal fun List<UIMessage>.withRuntimeContextInstruction(
+    text: String?,
+    depthGuidance: Boolean = false,
+): List<UIMessage> {
+    if (text.isNullOrBlank()) return this
+    val instruction = UIMessage(
         role = MessageRole.SYSTEM,
         parts = listOf(UIMessagePart.Text(
             text = text,
             metadata = buildJsonObject {
                 put(SYSTEM_PROMPT_SECTION_METADATA_KEY, SYSTEM_PROMPT_DYNAMIC_SECTION)
+                if (depthGuidance) put(GPT_DEPTH_GUIDANCE, true)
             },
         )),
     )
+    // 深度提示需要先经过占位符和模板转换。后续的引用协议和运行时指令插在它前面。
+    val last = lastOrNull()
+    val tail = last?.parts?.singleOrNull() as? UIMessagePart.Text
+    return if (last?.role == MessageRole.SYSTEM && tail?.metadata?.containsKey(GPT_DEPTH_GUIDANCE) == true) {
+        toMutableList().apply { add(lastIndex, instruction) }
+    } else this + instruction
+}

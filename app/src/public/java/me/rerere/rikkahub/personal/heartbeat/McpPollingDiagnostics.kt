@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.personal.heartbeat
 
+import android.os.SystemClock
+import android.util.Log
 import kotlinx.serialization.json.*
 import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
 import me.rerere.rikkahub.data.mcp.McpTaskDiagnostics
@@ -157,6 +159,18 @@ internal class PollStats(
     private var lastSessionEndReason: McpSessionEndReason? = null
     private var errorCategory: String? = null
     @Volatile private var conversationTag: String? = null
+
+    fun tickFinished(start: Long) {
+        Log.i("McpPolling", "tick elapsedMs=${SystemClock.elapsedRealtime() - start}")
+    }
+
+    fun workerFinished(start: Long, cancelled: Boolean) {
+        Log.i("McpPolling", "finished trigger=$start elapsedMs=${SystemClock.elapsedRealtime() - start} cancelled=$cancelled")
+    }
+
+    fun inferenceFinished(start: Long, outcome: String) {
+        Log.i("McpPolling", "reclaimed trigger=$start elapsedMs=${SystemClock.elapsedRealtime() - start} outcome=$outcome")
+    }
 
     fun cardUpdated(record: McpTaskRecord, conversationId: Uuid, delivered: Boolean, notificationAction: String) {
         McpPollingDiagnostics.cardUpdated(snapshotKey, conversationId, record)

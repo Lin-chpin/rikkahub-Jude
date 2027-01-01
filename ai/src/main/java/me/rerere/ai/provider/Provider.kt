@@ -78,6 +78,8 @@ data class ProviderRequestDiagnosticContext(
     val source: String,
     val toolCount: Int,
     val mcpToolCount: Int,
+    val stepId: Long? = null,
+    val startedAtNanos: Long? = null,
 )
 
 @Serializable

@@ -113,6 +113,12 @@ import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.data.datastore.withDisplayedAssistant
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.ai.ui.MessageQuote
+import me.rerere.rikkahub.ui.components.message.ImageQuoteSession
+import me.rerere.rikkahub.ui.components.message.ImagePreviewRequest
+import me.rerere.rikkahub.ui.components.message.ImageQuotePreview
+import me.rerere.rikkahub.ui.components.message.LocalImageQuoteSession
+import me.rerere.rikkahub.ui.hooks.ImageReattachment
 import me.rerere.rikkahub.data.model.momentPersonaName
 import me.rerere.rikkahub.data.model.momentScopeId
 import me.rerere.rikkahub.data.model.personaScopeId
@@ -282,7 +288,7 @@ fun ChatPage(
     LaunchedEffect(nodeId, conversation.messageNodes.size) {
         if (!vm.chatListInitialized && conversation.messageNodes.isNotEmpty()) {
             if (nodeId == null) {
-                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                chatListState.requestScrollToItem(Int.MAX_VALUE)
             }
             vm.chatListInitialized = true
         }
@@ -454,30 +460,15 @@ private fun ChatPageContent(
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
     var showCompressedMessages by rememberSaveable(conversation.id) { mutableStateOf(false) }
-    var pendingHistoryToggle by rememberSaveable(conversation.id) { mutableStateOf(false) }
-    val waitingForRoute = jumpToRouteTarget && conversation.needsHistoryForRoute(routeTargetNodeId)
-    LaunchedEffect(conversation.id, pendingHistoryToggle, showCompressedMessages, waitingForRoute,
-        conversation.hasUnloadedCompressedNodes, jumpToRouteTarget, previewMode) {
-        when (historyToggleAction(
-            pendingHistoryToggle, showCompressedMessages || waitingForRoute, conversation.hasUnloadedCompressedNodes,
-            jumpToRouteTarget || previewMode,
-        )) {
-            HistoryToggleAction.LOAD -> {
-                if (!vm.loadCompressedHistory()) {
-                    if (waitingForRoute) {
-                        onRouteJumpHandled()
-                        toaster.show(context.getString(R.string.favorite_page_source_unavailable), type = ToastType.Error)
-                    }
-                    showCompressedMessages = false
-                    pendingHistoryToggle = false
-                }
-            }
-            HistoryToggleAction.SCROLL_TO_LATEST -> {
-                pendingHistoryToggle = false
-                chatListState.requestScrollToItem(Int.MAX_VALUE)
-            }
-            HistoryToggleAction.NONE -> pendingHistoryToggle = false
-        }
+    val archive = remember(
+        conversation.id, conversation.compressedMessageNodeIds, showCompressedMessages,
+    ) {
+        if (showCompressedMessages && conversation.hasCompressedMessages) {
+            ArchivedHistory(conversation, vm::historyNodes)
+        } else null
+    }
+    val displayed by remember(archive, conversation) {
+        androidx.compose.runtime.derivedStateOf { archive?.project(conversation) ?: conversation }
     }
     var summaryEditorVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var voiceCallVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
@@ -560,6 +551,39 @@ private fun ChatPageContent(
     val anonymousQuestionUnread = anonymousQuestionBoxEnabled && rawAnonymousQuestionUnread
     val hazeState = rememberHazeState()
     val glassBackdropState = rememberHazeState()
+    val pendingImageJump = remember(conversation.id) { mutableStateOf<MessageQuote?>(null) }
+    var imagePreview by remember(conversation.id, inputState.isEditing()) { mutableStateOf<ImagePreviewRequest?>(null) }
+    var resumed by remember(conversation.id) { mutableStateOf(0) }
+    LifecycleResumeEffect(conversation.id) {
+        resumed++
+        onPauseOrDispose { }
+    }
+    val imageQuotes = ImageQuoteSession(
+        conversation = displayed,
+        refresh = vm.imageQuoteRefresh + resumed,
+        loadHistory = vm::imageQuoteConversation,
+        pendingJump = pendingImageJump,
+        enabled = !inputState.isEditing() && chatReady,
+        openPreview = { imagePreview = it },
+        onSelect = { inputState.chooseChatImage(it) },
+        onContinue = { quote, question ->
+            val lock = setting.usageReminderState.allLocks()[context.packageName]
+            val locked = setting.usageReminderConfig.lockEnabled && lock?.source == "ai_tool" &&
+                lock.targetPackageName == context.packageName && lock.lockedUntilMillis > System.currentTimeMillis()
+            val canSend = inputState.snapshotDraft() == null && inputState.pendingFileImports == 0 &&
+                loadingJob == null && currentChatModel != null && !inputState.isEditing() && !locked
+            inputState.chooseChatImage(quote, question)
+            // Never include an unrelated draft or its attachments in a one-tap follow-up.
+            if (canSend) vm.sendDraft()
+            chatListState.requestScrollToItem(Int.MAX_VALUE)
+        },
+        onReattach = { quote, question ->
+            inputState.reattachRequest = ImageReattachment(quote, question)
+        },
+    )
+    imagePreview?.let { request ->
+        ImageQuotePreview(request, imageQuotes, onDismiss = { imagePreview = null })
+    }
 
     TTSAutoPlay(
         vm = vm,
@@ -588,6 +612,7 @@ private fun ChatPageContent(
             modifier = Modifier.hazeSource(hazeState).hazeSource(glassBackdropState),
             dimWallpaperForDarkMode = true,
         )
+        CompositionLocalProvider(LocalImageQuoteSession provides imageQuotes) {
         Scaffold(
             topBar = {
                 TopBar(
@@ -602,12 +627,10 @@ private fun ChatPageContent(
                             navigateToChatPage(navController)
                         },
                         onClickMenu = {
-                            pendingHistoryToggle = false
                             previewMode = !previewMode
                         },
                         onToggleCompressedMessages = {
                             showCompressedMessages = !showCompressedMessages
-                            pendingHistoryToggle = !previewMode && !jumpToRouteTarget
                         },
                         onToggleThinkingAndToolCards = {
                             vm.toggleAssistantChatThinkingAndToolCards(assistant.id)
@@ -680,7 +703,7 @@ private fun ChatPageContent(
                         } else {
                             vm.sendDraft()
                             scope.launch {
-                                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                                chatListState.requestScrollToItem(Int.MAX_VALUE)
                             }
                         }
                     },
@@ -695,7 +718,7 @@ private fun ChatPageContent(
                         } else {
                             vm.sendDraft(answer = false)
                             scope.launch {
-                                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                                chatListState.requestScrollToItem(Int.MAX_VALUE)
                             }
                         }
                     },
@@ -786,20 +809,20 @@ private fun ChatPageContent(
             ) {
             ChatList(
                 innerPadding = innerPadding,
-                conversation = conversation.forNormalChatDisplay(routeTargetNodeId),
+                conversation = displayed.forNormalChatDisplay(routeTargetNodeId),
+                live = conversation,
+                archive = archive,
+                historyMatches = vm::historyMatches,
                 state = chatListState,
                 loading = loadingJob != null,
                 processingStatus = processingStatus,
                 previewMode = previewMode,
                 showCompressedMessages = showCompressedMessages,
-                routeJumpNodeId = routeTargetNodeId.takeIf { jumpToRouteTarget && !waitingForRoute },
+                routeJumpNodeId = routeTargetNodeId.takeIf { jumpToRouteTarget },
                 onRouteJumpHandled = onRouteJumpHandled,
                 externalEditorVisible = summaryEditorVisible,
                 onQuote = if (inputState.isEditing()) null else { quote -> inputState.quotedMessage = quote },
-                onRevealCompressed = {
-                    pendingHistoryToggle = false
-                    showCompressedMessages = true
-                },
+                onRevealCompressed = { showCompressedMessages = true },
                 settings = setting,
                 hazeState = hazeState,
                 glassHazeState = glassBackdropState,
@@ -819,7 +842,7 @@ private fun ChatPageContent(
                 },
                 onForkMessage = {
                     scope.launch {
-                        val fork = vm.forkMessage(message = it)
+                        val fork = vm.forkMessage(message = it) ?: return@launch
                         navigateToChatPage(navController, chatId = fork.id)
                     }
                 },
@@ -840,11 +863,7 @@ private fun ChatPageContent(
                     vm.updateConversation { latest ->
                         latest.copy(
                             messageNodes = latest.messageNodes.map { node ->
-                                if (node.id == newNode.id) {
-                                    newNode
-                                } else {
-                                    node
-                                }
+                                if (node.id == newNode.id) node.applyDisplayedUpdate(newNode) else node
                             }
                         )
                     }
@@ -878,7 +897,7 @@ private fun ChatPageContent(
                     vm.handleToolAnswer(toolCallId, answer)
                 },
                 onToggleFavorite = { node ->
-                    vm.toggleMessageFavorite(node)
+                    vm.toggleMessageFavorite(node) { archive?.favoriteChanged(node.id, it) }
                 },
                 onOpenMcpTaskRecord = { openMcpTaskId = it },
                 onOpenVoiceCallRecord = { callId ->
@@ -890,6 +909,7 @@ private fun ChatPageContent(
                 },
             )
             }
+        }
         }
         key(conversation.id, activeCallId, voiceCallHistoryId) {
             VoiceCallOverlay(
@@ -916,7 +936,7 @@ private fun ChatPageContent(
                 onVoiceCallClosed = vm::reportVoiceCallClosed,
                 onMessageSubmitted = {
                     scope.launch {
-                        chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                        chatListState.requestScrollToItem(Int.MAX_VALUE)
                     }
                 }
             )
@@ -1026,7 +1046,7 @@ private fun ChatPageContent(
         )
     }
     openMcpTaskId?.let { taskId ->
-        val record = conversation.standaloneMcpTaskRecord(taskId)
+        val record = conversation.standaloneMcpTaskRecord(taskId) ?: displayed.standaloneMcpTaskRecord(taskId)
         if (record == null) {
             LaunchedEffect(taskId, conversation.hasUnloadedCompressedNodes) {
                 // A reply can outlive its ledger in the visible history after compression.

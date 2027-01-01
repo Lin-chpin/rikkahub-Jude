@@ -28,6 +28,7 @@ class MessageQuoteStream internal constructor(
     private val onPendingQuote: (List<UIMessage>?) -> Unit,
 ) {
     internal var finishing = false
+    internal var resolveImage: ((String) -> MessageQuote?)? = null
     private var resolved: MessageQuote? = null
     private var pending = false
 
@@ -65,9 +66,13 @@ class MessageQuoteStream internal constructor(
             val raw = prefix.substring(OPEN.length, end)
             if (raw.isBlank() || raw.length > MAX_EXCERPT || blankLine.containsMatchIn(raw)) return messages
             val excerpt = raw.trim()
-            quote = resolved?.takeIf { it.excerpt == excerpt }
-                ?: resolveAiQuote(excerpt, history.filterNot { it.id == message.id }, conversation)
-                    .also { resolved = it }
+            quote = if (excerpt.startsWith("image:")) {
+                resolveImage?.invoke(excerpt.removePrefix("image:"))
+            } else {
+                resolved?.takeIf { it.excerpt == excerpt }
+                    ?: resolveAiQuote(excerpt, history.filterNot { it.id == message.id }, conversation)
+                        .also { resolved = it }
+            }
             remove = end + CLOSE.length
             if (prefix.startsWith("\r\n", remove)) remove += 2
             else if (prefix.startsWith("\n", remove)) remove++

@@ -128,20 +128,20 @@ class McpPollingCoordinatorTest {
     }
 
     @Test
-    fun failedBatchRetainsOriginalAgeAndAllStaleKeepsOne() {
+    fun failedBatchRetainsOriginalAgeAndEvenTheLastFrameExpires() {
         val frames = (1..4).map { UIMessagePart.Image("frame$it") }
         queue.accept(yes, frames.take(2), 0)
         val failed = requireNotNull(queue.take(1, true))
-        queue.accept(yes, listOf(frames[2]), 1)
+        queue.accept(yes, listOf(frames[2]), 10_000)
         queue.finishInference(PollResult.FAILED, failed, 20_001)
         assertEquals(2, queue.images)
         assertEquals(listOf(frames[2]), queue.take(20_001, true))
         assertEquals(1, queue.staleImagesDropped)
         queue.accept(yes, frames, 30_000)
-        assertEquals(listOf(frames.last()), queue.take(50_001, true))
-        assertEquals(1, queue.staleImagesDropped)
+        assertNull(queue.take(45_001, true))
+        assertEquals(2, queue.staleImagesDropped)
         queue.accept(yes, frames, 60_000)
-        assertEquals(frames.takeLast(2), queue.take(80_000, true))
+        assertEquals(frames.takeLast(2), queue.take(75_000, true))
         assertEquals(0, queue.staleImagesDropped)
     }
 
@@ -149,10 +149,10 @@ class McpPollingCoordinatorTest {
     fun textsRespectCountAgeAndCharacterLimitsWithoutEmptyInference() {
         val notes = (1..18).map { UIMessagePart.Text("note$it") }
         queue.accept(yes, notes, 0)
-        assertEquals(notes.takeLast(16), queue.take(60_000, true))
+        assertEquals(notes.takeLast(16), queue.take(30_000, true))
         queue.accept(yes, listOf(text), 61_000)
-        assertNull(queue.take(121_001, true))
-        assertEquals(60_000L, queue.lastInference)
+        assertNull(queue.take(91_001, true))
+        assertEquals(30_000L, queue.lastInference)
         queue.accept(yes, listOf(text, UIMessagePart.Text("x" + "y".repeat(8000))), 122_000)
         assertEquals(listOf(UIMessagePart.Text("y".repeat(8000))), queue.take(122_000, true))
     }
@@ -188,7 +188,7 @@ class McpPollingCoordinatorTest {
         assertEquals(67L, queue.inferenceSeconds)
         queue.accept(intervals(-2), emptyList())
         assertEquals(2L, queue.pollSeconds)
-        assertEquals(10L, queue.inferenceSeconds)
+        assertEquals(1L, queue.inferenceSeconds)
     }
 
     @Test
@@ -200,7 +200,7 @@ class McpPollingCoordinatorTest {
             put("open-watch-cinema/bridgeHasMaterial", false)
             put("pollIntervalSec", 2)
             put("open-watch-cinema/pollIntervalSec", 90)
-            put("minInferenceIntervalSec", 1)
+            put("minInferenceIntervalSec", 5)
             put("sessionId", "work")
             put("sessionTitle", "自动任务")
             put("open-watch-cinema/movieTitle", "旧标题")
@@ -215,13 +215,18 @@ class McpPollingCoordinatorTest {
         assertTrue(queue.accept(meta, listOf(text), now))
         assertEquals("generic", queue.protocolFormat)
         assertEquals(2L, queue.backoffPollSec)
-        assertEquals(10L, queue.inferenceSeconds)
+        assertEquals(5L, queue.inferenceSeconds)
         assertEquals("自动任务", queue.session?.title)
         val batch = requireNotNull(queue.take(now, true))
         queue.finishInference(PollResult.PASS, batch, now)
         queue.accept(meta, listOf(text), now + 2000)
-        assertNull(queue.take(now + 9999, true))
-        assertNotNull(queue.take(now + 10000, true))
+        assertNull(queue.take(now + 4999, true))
+        val second = requireNotNull(queue.take(now + 5000, true))
+        queue.finishInference(PollResult.PASS, second, now + 6000)
+        val urgent = UIMessagePart.Text("用户弹幕：现在呢")
+        queue.accept(meta, listOf(urgent), now + 7000)
+        assertNull(queue.take(now + 8999, true))
+        assertEquals(listOf(urgent), queue.take(now + 9000, true))
         queue.accept(no, emptyList(), now + 11000)
         assertFalse(queue.resetIfIdle(now + 11000 + WATCH_IDLE_MS - 1))
         assertTrue(queue.resetIfIdle(now + 11000 + WATCH_IDLE_MS))
@@ -384,10 +389,10 @@ class McpPollingCoordinatorTest {
         assertEquals("inference_skipped_busy", queue.finishInference(result, batch, 100))
         queue.accept(buildJsonObject { put("hasMaterial", false) }, emptyList(), 101)
         assertNull(queue.take(5099, true))
-        assertNull(queue.take(70_000, false))
-        val retry = requireNotNull(queue.take(71_000, true))
+        assertNull(queue.take(20_000, false))
+        val retry = requireNotNull(queue.take(21_000, true))
         assertEquals(listOf(done), retry)
-        queue.finishInference(PollResult.REPLIED.afterCommit(true), retry, 72_000)
+        queue.finishInference(PollResult.REPLIED.afterCommit(true), retry, 22_000)
         assertFalse(queue.hasPendingWork)
         assertNull(queue.take(120_000, true))
     }
@@ -491,11 +496,11 @@ class McpPollingCoordinatorTest {
         assertEquals(16, queue.texts)
         assertEquals(2, queue.images)
 
-        // 90s later: ordinary texts (>60s) are evicted, urgent user danmaku stays intact.
+        // Even the last frame must expire while user input remains available.
         val batch = requireNotNull(queue.takeBatch(90_000, true))
         assertTrue(batch.hasUrgent)
         assertEquals(listOf(danmaku), batch.urgentParts)
-        assertEquals(listOf(frames.last()), batch.normalParts)
+        assertTrue(batch.normalParts.isEmpty())
     }
 
     @Test
@@ -527,6 +532,52 @@ class McpPollingCoordinatorTest {
         val retried = requireNotNull(queue.takeBatch(5_200, true))
         assertEquals(batch.urgentParts, retried.urgentParts)
         assertEquals(batch.normalParts, retried.normalParts)
+    }
+
+    @Test
+    fun failedOverflowCannotSpinWithoutANewTick() {
+        for (comments in listOf(
+            List(35) { UIMessagePart.Text("用户弹幕：$it") },
+            List(2) { UIMessagePart.Text("用户弹幕：$it" + "长".repeat(5000)) },
+        )) {
+            val q = McpPollingCoordinator(0)
+            q.accept(yes, comments, 0)
+            val first = requireNotNull(q.take(0, true))
+            assertTrue(first.size < comments.size)
+            q.finishInference(PollResult.FAILED, first, 1)
+            assertNull(q.take(2, true))
+            assertEquals(comments.size, q.urgentCount)
+            q.accept(yes, emptyList(), 5000)
+            assertEquals(first, q.take(5000, true))
+        }
+    }
+
+    @Test
+    fun overflowAndRepeatedBusyDelaysDoNotDiscardUnansweredMessages() {
+        val comments = List(35) { UIMessagePart.Text("用户弹幕：$it") }
+        queue.accept(yes, comments, 0)
+        repeat(5) {
+            val now = it * 6000L
+            val batch = requireNotNull(queue.takeBatch(now, true))
+            assertEquals(comments.take(32), batch.urgentParts)
+            queue.finishInference(PollResult.BUSY, batch.parts, now)
+        }
+        val batch = requireNotNull(queue.takeBatch(30_000, true))
+        queue.finishInference(PollResult.PASS, batch.parts, 30_001)
+        assertEquals(comments.drop(32), queue.take(33_001, true))
+    }
+
+    @Test
+    fun dispatchedBatchIsNeverReplayedOnLateFailureButFreshUserInputSurvives() {
+        for (result in listOf(PollResult.BUSY, PollResult.FAILED)) {
+            val q = McpPollingCoordinator(0)
+            q.accept(yes, listOf(text), 0)
+            val batch = requireNotNull(q.take(0, true))
+            val user = UIMessagePart.Text("用户发言：请继续")
+            q.accept(yes, listOf(user), 100)
+            q.finishInference(result, batch, 200, sent = true)
+            assertEquals(listOf(user), q.take(5_200, true))
+        }
     }
 
     @Test

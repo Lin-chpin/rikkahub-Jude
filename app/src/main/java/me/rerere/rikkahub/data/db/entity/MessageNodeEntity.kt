@@ -16,7 +16,11 @@ import androidx.room.PrimaryKey
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("conversation_id")]
+    indices = [
+        Index("conversation_id"),
+        Index("conversation_id", "node_index"),
+        Index("conversation_id", "mcp_task_id"),
+    ]
 )
 data class MessageNodeEntity(
     @PrimaryKey
@@ -28,5 +32,9 @@ data class MessageNodeEntity(
     @ColumnInfo("messages")
     val messages: String,  // JSON serialized List<UIMessage>
     @ColumnInfo("select_index")
-    val selectIndex: Int
+    val selectIndex: Int,
+    @ColumnInfo("mcp_task_id")
+    val mcpTaskId: String? = null,
+    @ColumnInfo("mcp_reply_task_id")
+    val mcpReplyTaskId: String? = null,
 )

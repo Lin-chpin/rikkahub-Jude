@@ -19,7 +19,7 @@ class GenerationResponseDiagnostics(
     private val request: GenerationRequestCorrelation,
     private val modelId: String,
 ) {
-    private val stepId = System.nanoTime() and Long.MAX_VALUE
+    internal val stepId = System.nanoTime() and Long.MAX_VALUE
     private val counts = EnumMap<DiagnosticField, Long>(DiagnosticField::class.java)
     private var finishReason: String? = null
     private var toolName: String? = null

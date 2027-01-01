@@ -17,6 +17,8 @@ data class CompressionUndoSnapshot(
     val sourceFingerprints: Map<Uuid, String>,
     val memoryChanges: List<CompressionMemoryUndoChange> = emptyList(),
     val memoryRollbackPending: Boolean = false,
+    val firstDate: String? = null,
+    val lastDate: String? = null,
 )
 
 @Serializable
@@ -48,20 +50,35 @@ val Conversation.canUndoCompression: Boolean
     get() = compressionUndoSnapshot?.let { snapshot ->
         snapshot.memoryRollbackPending || (compressedSummary == snapshot.resultSummary &&
             compressedSummaryStateJson == snapshot.resultStateJson &&
-            activeCompressedMessageNodeIds == snapshot.resultNodeIds)
+            compressionContextNodeIds == snapshot.resultNodeIds)
     } == true
 
 fun Conversation.withCompressionUndoSnapshotFrom(previous: Conversation): Conversation {
     require(id == previous.id)
-    val covered = activeCompressedMessageNodeIds
+    val covered = compressionContextNodeIds
+    val loaded = messageNodes.filter { it.id in covered }
+    val byId = loaded.associateBy { it.id }
+    val old = previous.compressionUndoSnapshot.takeIf { hasUnloadedCompressedNodes }
+    // Reuse fingerprints for unloaded rows. The storage order matters when an active
+    // card between two compressed runs is finally archived.
+    val order = if (hasUnloadedCompressedNodes) {
+        (storedNodeOrder + loaded.map { it.id }).distinct().filter { it in covered }
+    } else loaded.map { it.id }
+    val hashes = order.associateWith { key ->
+        byId[key]?.compressionUndoFingerprint() ?: checkNotNull(old?.sourceFingerprints?.get(key))
+    }
+    check(hashes.keys == covered)
+    val dates = loaded.map { it.currentMessage.createdAt.date.toString() } + listOfNotNull(old?.firstDate, old?.lastDate)
     return copy(compressionUndoSnapshot = CompressionUndoSnapshot(
         previousSummary = previous.compressedSummary,
         previousStateJson = previous.compressedSummaryStateJson,
-        previousNodeIds = previous.activeCompressedMessageNodeIds,
+        previousNodeIds = previous.compressionContextNodeIds,
         resultSummary = compressedSummary,
         resultStateJson = compressedSummaryStateJson,
         resultNodeIds = covered,
-        sourceFingerprints = messageNodes.filter { it.id in covered }.associate { it.id to it.compressionUndoFingerprint() },
+        sourceFingerprints = hashes,
+        firstDate = dates.minOrNull(),
+        lastDate = dates.maxOrNull(),
     ))
 }
 

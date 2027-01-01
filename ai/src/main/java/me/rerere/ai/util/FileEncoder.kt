@@ -128,6 +128,11 @@ internal class ImageFileEncoder(
 }
 
 fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<EncodedImage> = runCatching {
+    // A locked history thumbnail must still work if the original has since been removed.
+    historicalThumbnailBase64?.let { jpeg ->
+        require(jpeg.isNotEmpty()) { "Empty historical image thumbnail" }
+        return@runCatching EncodedImage(if (withPrefix) "data:image/jpeg;base64,$jpeg" else jpeg, "image/jpeg")
+    }
     when {
         this.url.startsWith("file://") -> {
             val filePath =

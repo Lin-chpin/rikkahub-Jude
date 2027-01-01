@@ -9,6 +9,7 @@ import me.rerere.ai.ui.McpTaskStepKind
 import me.rerere.ai.ui.McpTaskStepRecord
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
+import me.rerere.ai.ui.UIMessageAnnotation.McpTaskReplySource
 import me.rerere.rikkahub.data.mcp.standaloneMcpTaskRecord
 import me.rerere.rikkahub.data.mcp.withMcpTaskRecord
 import me.rerere.rikkahub.data.model.Conversation
@@ -20,7 +21,9 @@ import kotlin.uuid.Uuid
 class McpTaskDeliveryTest {
     private val task = McpTaskRecord("task", "server", "demo", startedAtMs = 1)
     private val before = UIMessage.assistant("before")
-    private val reply = UIMessage.assistant("update")
+    private val reply = UIMessage.assistant("update").copy(
+        annotations = listOf(McpTaskReplySource(task.taskId, "demo")),
+    )
     private val base = Conversation(assistantId = Uuid.random(), messageNodes = listOf(before.toMessageNode()))
 
     private suspend fun ConversationSession.commit(
@@ -48,8 +51,30 @@ class McpTaskDeliveryTest {
         val saved = saves.single()
         assertEquals(listOf(before, reply), saved.currentMessages)
         assertTrue(result.replyDelivered)
+        assertFalse(result.continuesReplyGroup)
         assertEquals(task.taskId, saved.standaloneMcpTaskRecord(task.taskId)?.taskId)
         assertEquals(McpTaskStepKind.TOOL, result.record.steps.single().kind)
+    }
+
+    @Test fun onlyConsecutiveRepliesToTheSameTaskUpdateSilently() = runBlocking {
+        val ongoing = base.withMcpTaskRecord(task)
+        suspend fun after(vararg messages: UIMessage, allowed: Boolean = true): McpTaskCommitResult {
+            val chat = ongoing.copy(messageNodes = ongoing.messageNodes + messages.map { it.toMessageNode() })
+            val session = ConversationSession(chat.id, chat, this@runBlocking) {}
+            return requireNotNull(session.commit(allowed = { allowed }) {})
+        }
+        assertTrue(after(reply).continuesReplyGroup)
+        assertFalse(after(reply, UIMessage.user("question"), UIMessage.assistant("answer")).continuesReplyGroup)
+        assertFalse(after(reply, reply.copy(annotations = listOf(McpTaskReplySource("another", "demo")))).continuesReplyGroup)
+        assertFalse(after(reply, allowed = false).continuesReplyGroup)
+        val quiet = ongoing.copy(messageNodes = ongoing.messageNodes + reply.toMessageNode())
+            .withMcpTaskRecord(task.copy(taskId = "other"))
+        val active = ConversationSession(quiet.id, quiet, this) {}
+        assertTrue(requireNotNull(active.commit {}).continuesReplyGroup)
+        val gap = quiet.copy(hasUnloadedCompressedNodes = true, unloadedCompressedNodeCount = 1,
+            unloadedGapsBefore = setOf(quiet.messageNodes.last().id))
+        val interrupted = ConversationSession(gap.id, gap, this) {}
+        assertFalse(requireNotNull(interrupted.commit {}).continuesReplyGroup)
     }
 
     @Test fun firstInsertWaitsForForegroundAndRechecksLiveState() = runBlocking {

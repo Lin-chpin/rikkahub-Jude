@@ -19,21 +19,18 @@ class CompressedHistoryToggleTest {
         assertFalse(partial.copy(hasUnloadedCompressedNodes = false).needsHistoryForRoute(target))
     }
 
-    @Test fun openingWaitsForHydrationAndScrollsOnlyOnce() {
-        assertEquals(HistoryToggleAction.LOAD, historyToggleAction(true, true, true, false))
-        assertEquals(HistoryToggleAction.SCROLL_TO_LATEST, historyToggleAction(true, true, false, false))
-        assertEquals(HistoryToggleAction.NONE, historyToggleAction(false, true, false, false))
+    @Test fun expandingStartsAtTheNewestPageAndAPinnedTargetLoadsItsNeighbors() {
+        val order = List(240) { Uuid.random() }
+        assertEquals(order.takeLast(64), order.historyPage(null))
+        assertEquals(order.subList(48, 112), order.historyPage(order[80]))
+        assertEquals(order.take(32), order.historyPage(order.first()))
+        assertTrue(order.historyPage(Uuid.random()).isEmpty())
     }
 
-    @Test fun closingDuringLoadDoesNotScrollAgainOnLateCompletion() {
-        assertEquals(HistoryToggleAction.SCROLL_TO_LATEST, historyToggleAction(true, false, true, false))
-        assertEquals(HistoryToggleAction.NONE, historyToggleAction(false, false, false, false))
-        assertEquals(HistoryToggleAction.SCROLL_TO_LATEST, historyToggleAction(true, false, false, false))
-    }
-
-    @Test fun favoriteAndSearchTargetsKeepControlOfPosition() {
-        assertEquals(HistoryToggleAction.LOAD, historyToggleAction(false, true, true, true))
-        assertEquals(HistoryToggleAction.NONE, historyToggleAction(true, true, false, true))
-        assertEquals(HistoryToggleAction.NONE, historyToggleAction(false, true, false, false))
+    @Test fun prefetchLoadsOnlyInTheRequestedDirection() {
+        val order = List(240) { Uuid.random() }
+        assertEquals(order.subList(17, 81), order.historyPage(order[80], -1))
+        assertEquals(order.subList(81, 145), order.historyPage(order[81], 1))
+        assertEquals(order.takeLast(1), order.historyPage(order.last(), 1))
     }
 }

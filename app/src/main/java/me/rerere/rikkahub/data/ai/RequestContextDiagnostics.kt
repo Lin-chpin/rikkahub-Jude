@@ -157,14 +157,17 @@ internal class RequestContextDiagnostics(
             Logging.log("VoiceCallRequest", summary)
             writeLog("VoiceCallRequest", summary)
         }
+        // Both comparisons refer to the same wire items. Avoid serializing and hashing each
+        // history entry (including large image fields) again before the HTTP request starts.
+        val stamps = items.map(::stamp)
         val current = Snapshot(
             requestId, source, System.currentTimeMillis(),
             body.filterKeys { it !in setOf("messages", "input", "tools", "instructions", "stream", "stream_options") }
                 .mapValues { it.value.toString().fingerprint() } + mapOf("api" to api.fingerprint(), "provider" to providerHash),
             body["tools"].toString().fingerprint(),
             (body["instructions"].toString() + items.filter { role(it) in setOf("system", "developer") }.joinToString()).fingerprint(),
-            items.map(::stamp),
-            items.filter { role(it) !in setOf("system", "developer") }.map(::stamp),
+            stamps,
+            stamps.filterIndexed { index, _ -> role(items[index]) !in setOf("system", "developer") },
         )
         val baselines = conversations.getOrPut(conversationId) { Baselines() }
         val prefix = "request=$requestId conversation=$conversationId source=$source api=$api"
@@ -244,4 +247,4 @@ private fun isThirdPersonDominant(text: String): Boolean {
 }
 
 private fun String.fingerprint(): String = MessageDigest.getInstance("SHA-256")
-    .digest(toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it.toInt() and 255) }
+    .digest(toByteArray(Charsets.UTF_8)).toHexString(0, 8)

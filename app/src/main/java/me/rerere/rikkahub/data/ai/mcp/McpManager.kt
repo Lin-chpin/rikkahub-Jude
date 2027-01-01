@@ -128,6 +128,11 @@ private fun Throwable.mcpConnectionDiagnostic(): String {
 
 data class McpToolCallResult(val parts: List<UIMessagePart>, val meta: JsonObject?)
 
+// Only successful tool responses reach the inference worker. Never infer an acknowledgement from text.
+internal fun McpToolCallResult.endsCinemaTurn(toolName: String): Boolean =
+    toolName == "cinema_post_message" &&
+        (meta?.get("open-watch-cinema/endTurn") as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
+
 sealed interface McpRefreshResult {
     data class Success(
         val totalTools: Int,
@@ -648,6 +653,7 @@ class McpManager(
         polling: Boolean = false,
         backgroundAssistantId: Uuid? = null,
         activationConversationId: Uuid? = null,
+        beforeSend: () -> Unit = {},
         sessionActive: (Settings) -> Boolean = { true },
     ): McpToolCallResult {
         val result = connection(serverId).call(authorized = {
@@ -658,6 +664,7 @@ class McpManager(
         }) { client ->
             if (!suppressContentLogs) Log.i(TAG, "callTool: $toolName")
             mcpRequest {
+                beforeSend()
                 client.callTool(
                     request = CallToolRequest(params = CallToolRequestParams(name = toolName, arguments = args)),
                     options = RequestOptions(timeout = 300.seconds),

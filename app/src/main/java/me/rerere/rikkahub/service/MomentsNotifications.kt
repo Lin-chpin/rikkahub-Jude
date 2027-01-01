@@ -103,7 +103,14 @@ class MomentsNotifications(private val context: Context) {
         content: () -> String,
     ) {
         runCatching {
-            if (!notificationsAllowed()) return
+            if (!notificationsAllowed()) {
+                Log.i(TAG, "Notification blocked by app permission or settings")
+                return
+            }
+            if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+                Log.i(TAG, "Notification blocked by channel settings")
+                return
+            }
             val notificationId = NOTIFICATION_ID_BASE + scopeId.hashCode()
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.small_icon)
@@ -116,10 +123,11 @@ class MomentsNotifications(private val context: Context) {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setOnlyAlertOnce(false)
-                .setGroup("rikkahub_moments_$tag")
-                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
                 .build()
+            // The tag and ID already replace earlier notifications for this scope.
             manager.notify(tag, notificationId, notification)
+            val filter = context.getSystemService(NotificationManager::class.java)?.currentInterruptionFilter
+            Log.i(TAG, "Submitted post=${tag.startsWith("post:")} interruptionFilter=$filter")
         }.onFailure {
             Log.w(TAG, "Could not send Moments notification (${it.javaClass.simpleName})")
         }

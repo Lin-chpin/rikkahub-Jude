@@ -95,8 +95,8 @@ fun ChatMessageNerdLine(
                 if (finishedAt != null) {
                     val durationMillis = Duration.between(message.createdAt.toJavaLocalDateTime(), finishedAt.toJavaLocalDateTime()).toMillis().coerceAtLeast(0)
                     val seconds = (durationMillis / 1000f).toFixed(1)
-                    if (showGenerationSpeed && usage != null && durationMillis > 0) {
-                        val tps = usage.completionTokens.toFloat() / durationMillis * 1000
+                    val tps = message.outputTiming?.tokensPerSecond()?.toFloat()
+                    if (showGenerationSpeed && tps != null) {
                         StatsItem(
                             icon = {
                                 Icon(

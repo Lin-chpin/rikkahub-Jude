@@ -80,7 +80,12 @@ object ToolPolicy {
         }
     }
 
-    fun allowed(tool: Tool, options: ToolRuntimeOptions): Boolean = when (options.scope) {
+    fun allowed(tool: Tool, options: ToolRuntimeOptions): Boolean = when (tool.name) {
+        SEARCH_CHAT_IMAGES, VIEW_CHAT_IMAGE -> options.scope == ExecutionScope.NORMAL
+        else -> allowedInScope(tool, options)
+    }
+
+    private fun allowedInScope(tool: Tool, options: ToolRuntimeOptions): Boolean = when (options.scope) {
         ExecutionScope.NORMAL -> !options.voiceEnded || tool.name != REQUEST_VOICE_CALL_TOOL_NAME
         ExecutionScope.VOICE_CALL -> tool.name !in options.unavailableInVoice &&
             tool.name !in setOf("generate_image", CHAT_VOICE_REPLY_TOOL_NAME, REQUEST_VOICE_CALL_TOOL_NAME)

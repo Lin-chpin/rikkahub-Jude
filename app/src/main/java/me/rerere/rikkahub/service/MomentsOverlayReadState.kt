@@ -7,6 +7,7 @@ import kotlin.uuid.Uuid
 internal class MomentsOverlayReadState {
     private class ScopeState {
         var openCount = 0
+        val pending = mutableListOf<MomentsInteraction>()
         val viewedAt = MutableStateFlow(0L)
     }
 
@@ -33,7 +34,25 @@ internal class MomentsOverlayReadState {
         val state = scopes[scopeId] ?: return
         if (state.openCount > 0 && displayedAt > state.viewedAt.value) {
             state.viewedAt.value = displayedAt
+            state.pending.removeAll { it.occurredAt <= displayedAt }
         }
+    }
+
+    // Being open does not mean the committed row has reached the timeline yet.
+    @Synchronized
+    fun notifyOrDefer(event: MomentsInteraction): Boolean {
+        val state = scopes[event.scopeId] ?: return true
+        if (state.viewedAt.value >= event.occurredAt) return false
+        if (state.openCount == 0) return true
+        state.pending.add(event)
+        return false
+    }
+
+    @Synchronized
+    fun takeUndisplayed(scopeId: Uuid): List<MomentsInteraction> {
+        val state = scopes[scopeId] ?: return emptyList()
+        if (state.openCount != 0 || state.pending.isEmpty()) return emptyList()
+        return state.pending.toList().also { state.pending.clear() }
     }
 
     @Synchronized

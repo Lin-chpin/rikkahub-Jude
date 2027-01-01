@@ -6,6 +6,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.merge
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation.McpTaskReplySource
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.withResponseUsage
 import me.rerere.rikkahub.data.ai.compressionUsageContextVersion
@@ -36,6 +37,23 @@ class AutoCompressionPolicyTest {
 
     private fun plan(conversation: Conversation, config: AutoCompressConfig?) =
         autoCompressionPlan(conversation, config, budget)
+
+    @Test
+    fun pollingRepliesDoNotConsumeTheChatTokenOrRetainedTurnBudget() {
+        val polling = List(20) {
+            MessageNode.of(UIMessage.assistant("长发言".repeat(500)).copy(
+                annotations = listOf(McpTaskReplySource("task", "demo")),
+            ))
+        }
+        val small = conversation()
+        val withReplies = small.copy(messageNodes = small.messageNodes + polling)
+        assertEquals(currentCompressionContextTokens(small), currentCompressionContextTokens(withReplies))
+        assertNull(plan(withReplies, config))
+        val large = conversation(TokenUsage(promptTokens = 2000))
+        val many = large.copy(messageNodes = large.messageNodes + polling)
+        assertNull(plan(many, config.copy(keepRecentMessages = 2)))
+        assertNull(midTurnCompressionPlan(many, config, budget, executedToolsInStep = emptyList()))
+    }
 
     @Test
     fun `repaired tiny model compresses before reaching its actual capacity`() {
@@ -122,10 +140,10 @@ class AutoCompressionPolicyTest {
         val cleaned = requireNotNull(generated.withCleanedSummary(generated, "edited facts"))
         assertEquals(1000L, currentCompressionContextTokens(cleaned))
         assertNotNull(plan(cleaned, config))
-        // Clearing the summary invalidates retained usage and only requests recovery (not new node compression).
+        // Clearing the summary invalidates retained usage without authorizing archived reads.
         val cleared = generated.copy(compressedSummary = null)
         assertTrue(currentCompressionContextTokens(cleared) < 1000L)
-        assertEquals(false, plan(cleared, config)?.compressVisibleNodes)
+        assertNull(plan(cleared, config))
         val sameSummary = generated.withCompressionResultIfBaseUnchanged(
             expectedSummary = generated.compressedSummary,
             expectedCompressedNodeIds = generated.activeCompressedMessageNodeIds,
@@ -140,13 +158,12 @@ class AutoCompressionPolicyTest {
     }
 
     @Test
-    fun `recovery remains available without enabling new compression`() {
+    fun `missing summary does not enable archived reads`() {
         val base = conversation()
         val hidden = base.messageNodes.first().id
         val recovering = base.copy(compressedMessageNodeIds = setOf(hidden))
         val plan = plan(recovering, config.copy(triggerTokens = null))
-        assertNotNull(plan)
-        assertEquals(false, plan?.compressVisibleNodes)
+        assertNull(plan)
     }
 
     @Test

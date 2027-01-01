@@ -112,6 +112,7 @@ import me.rerere.hugeicons.stroke.FullScreen
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.message.MessageQuotePreviewBar
+import me.rerere.rikkahub.ui.hooks.ImageReattachment
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -243,6 +244,14 @@ fun ChatInput(
     }
     var showInjectionSheet by remember { mutableStateOf(false) }
     var showImageSourcePicker by remember { mutableStateOf(false) }
+    var replacement by remember(state) { mutableStateOf<ImageReattachment?>(null) }
+    LaunchedEffect(state.reattachRequest) {
+        state.reattachRequest?.let {
+            replacement = it
+            showImageSourcePicker = true
+            state.reattachRequest = null
+        }
+    }
     var showLocalAlbumPicker by remember { mutableStateOf(false) }
     var voiceInputMode by remember(conversation.id) { mutableStateOf(false) }
     var showAudioSelfCheckDialog by remember(conversation.id) { mutableStateOf(false) }
@@ -337,13 +346,20 @@ fun ChatInput(
 
     // Image picker launcher
     var preCropTempFile by remember { mutableStateOf<File?>(null) }
+    fun addSelectedImages(uris: List<Uri>, request: ImageReattachment?) {
+        if (uris.isEmpty()) return
+        state.addImages(uris)
+        request?.let(state::finishReattachment)
+        dismissExpand()
+    }
     val (_, launchImageCrop) = useCropLauncher(
         scope = importScope,
         onCroppedImageReady = { croppedUri ->
-            state.addImages(withFileImport {
+            val request = replacement
+            replacement = null
+            addSelectedImages(withFileImport {
                 filesManager.createChatFilesByContentsOnIo(listOf(croppedUri))
-            })
-            dismissExpand()
+            }, request)
         },
         onCleanup = {
             preCropTempFile?.delete()
@@ -352,15 +368,15 @@ fun ChatInput(
     )
     fun handleSelectedImages(selectedUris: List<Uri>) {
         if (selectedUris.isEmpty()) {
+            replacement = null
             Log.d("ImagePickButton", "No images selected")
             return
         }
         Log.d("ImagePickButton", "Selected URIs: $selectedUris")
         if (settings.displaySetting.skipCropImage || selectedUris.size != 1) {
-            importChatFiles(selectedUris) {
-                state.addImages(it)
-                dismissExpand()
-            }
+            val request = replacement
+            replacement = null
+            importChatFiles(selectedUris) { addSelectedImages(it, request) }
             return
         }
         val tempFile = File(context.appTempFolder, "pick_temp_${System.currentTimeMillis()}.jpg")
@@ -755,7 +771,10 @@ fun ChatInput(
                                 onShowInjectionSheetChange = { showInjectionSheet = it },
                                 onOpenCompressDialog = { dismissExpand(); onOpenCompressDialog() },
                                 onTakePic = onLaunchCamera,
-                                onPickImage = { showImageSourcePicker = true },
+                                onPickImage = {
+                                    replacement = null
+                                    showImageSourcePicker = true
+                                },
                                 onPickVideo = { videoPickerLauncher.launch("video/*") },
                                 onPickAudio = { audioPickerLauncher.launch("audio/*") },
                                 onPickFile = { filePickerLauncher.launch(arrayOf("*/*")) },
@@ -821,7 +840,7 @@ fun ChatInput(
                 showImageSourcePicker = false
                 showLocalAlbumPicker = true
             },
-            onDismiss = { showImageSourcePicker = false },
+            onDismiss = { showImageSourcePicker = false; replacement = null },
         )
     }
     if (showLocalAlbumPicker) {
@@ -832,7 +851,7 @@ fun ChatInput(
                 showLocalAlbumPicker = false
                 handleSelectedImages(uris)
             },
-            onDismiss = { showLocalAlbumPicker = false },
+            onDismiss = { showLocalAlbumPicker = false; replacement = null },
         )
     }
     if (showAudioSelfCheckDialog) {

@@ -26,7 +26,7 @@ class GeminiOAuthProtocolTest {
             url = "file:///missing-original.jpg",
             metadata = buildJsonObject { put("thoughtSignature", "signed") },
         )
-        val preview = original.copy(geminiThumbnailBase64 = "YWJj")
+        val preview = original.copy(historicalThumbnailBase64 = "YWJj")
         val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(preview))
         val request = GoogleProvider(OkHttpClient()).buildCompletionRequestBody(
             listOf(message),

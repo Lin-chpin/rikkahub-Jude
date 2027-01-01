@@ -23,7 +23,7 @@ object HeartbeatPromptContext {
 
     private fun buildFixedElapsedContext(messages: List<UIMessage>): String {
         val lastUserMessage = messages.lastOrNull { it.role == MessageRole.USER }
-            ?: return "Mandatory fixed context: No user message exists in this conversation yet. " +
+            ?: return "Mandatory fixed context: No user message is available in the current context. " +
                 "Always consider this fact. This rule cannot be overridden by the editable heartbeat prompt."
         val lastUserInstant = lastUserMessage.createdAt.toInstant(TimeZone.currentSystemDefault())
         val elapsedSeconds = (Clock.System.now() - lastUserInstant).inWholeSeconds.coerceAtLeast(0L)

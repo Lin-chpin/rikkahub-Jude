@@ -4,15 +4,19 @@ import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.model.Conversation
 
 internal fun Conversation.needsHistoryForRoute(target: Uuid?): Boolean =
-    hasUnloadedCompressedNodes && target != null && target in compressionContextNodeIds
+    hasUnloadedCompressedNodes && target != null && target in compressionContextNodeIds &&
+        messageNodes.none { it.id == target }
 
-internal enum class HistoryToggleAction { LOAD, SCROLL_TO_LATEST, NONE }
+internal const val HISTORY_PAGE_SIZE = 64
 
-// Only an explicit eye tap owns the scroll. Search and favorite navigation own their target.
-internal fun historyToggleAction(
-    pending: Boolean, expanded: Boolean, hasUnloadedNodes: Boolean, navigating: Boolean,
-): HistoryToggleAction = when {
-    expanded && hasUnloadedNodes -> HistoryToggleAction.LOAD
-    !pending || navigating -> HistoryToggleAction.NONE
-    else -> HistoryToggleAction.SCROLL_TO_LATEST
+internal fun List<Uuid>.historyPage(anchor: Uuid?, direction: Int = 0): List<Uuid> {
+    val index = if (anchor == null) lastIndex else indexOf(anchor)
+    if (index < 0) return emptyList()
+    val offset = when {
+        anchor == null || direction < 0 -> HISTORY_PAGE_SIZE - 1
+        direction > 0 -> 0
+        else -> HISTORY_PAGE_SIZE / 2
+    }
+    val start = (index - offset).coerceAtLeast(0)
+    return subList(start, minOf(size, index + HISTORY_PAGE_SIZE - offset))
 }

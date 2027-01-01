@@ -24,6 +24,7 @@ import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.images.ChatPhotoAspectRatioCache
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.messagesForGeneration
 import me.rerere.rikkahub.data.model.momentScopeId
 import me.rerere.rikkahub.data.model.momentPersonaName
 import me.rerere.rikkahub.data.model.personaScopeId
@@ -48,14 +49,22 @@ internal fun chatImageUrlsNewestFirst(messages: List<UIMessage>): List<String> =
 }
 
 internal fun chatImageReferenceMessages(
-    conversationMessages: List<UIMessage>,
+    live: Conversation,
+    request: List<UIMessage>,
     toolStepMessages: List<UIMessage>,
 ): List<UIMessage> {
-    val originalIds = conversationMessages.mapTo(hashSetOf()) { it.id }
+    // Regeneration may start in the middle of a chat. An image must be in both
+    // the original request and the still-visible history, or new in this very step.
+    val requestIds = request.mapTo(hashSetOf()) { it.id }
+    val visible = live.messagesForGeneration()
+    val hiddenIds = live.messageNodes.asSequence()
+        .filter { it.id in live.compressedMessageNodeIds }
+        .flatMap { it.messages.asSequence() }.map { it.id }.toHashSet()
     val stepById = toolStepMessages.associateBy { it.id }
-    // The tool step owns fresh output, while the full conversation supplies compressed history.
-    return conversationMessages.map { stepById[it.id] ?: it } +
-        toolStepMessages.filterNot { it.id in originalIds }
+    val history = visible.filter { it.id in requestIds }.map { stepById[it.id] ?: it }
+    return history + toolStepMessages.filter {
+        it.id !in requestIds && it.id !in hiddenIds && it.role == me.rerere.ai.core.MessageRole.ASSISTANT
+    }
 }
 
 class ChatToolFactory(
@@ -74,11 +83,12 @@ class ChatToolFactory(
         voiceCallActive: Boolean = false,
         legacyToolNames: Set<String> = emptySet(),
         backgroundMcp: Boolean = false,
-        readChatMessages: () -> List<UIMessage> = { conversation.currentMessages },
+        imageRecall: ChatImageRecall? = null,
+        readChatMessages: () -> List<UIMessage> = { conversation.messagesForGeneration() },
     ): List<Tool> {
         val tts = settings.getSelectedTTSProvider()
         val options = assistant.localTools.filterNot { it == LocalToolOption.Tts && tts == null }
-        return createTools(
+        val tools = createTools(
             settings, assistant, model, options, settings.usageReminderConfig.lockEnabled, tts != null,
             momentsPostTarget = if (assistant.momentsEnabled) MomentsPostTarget(
                 conversation.momentScopeId(assistant), conversation.id, conversation.momentPersonaName(assistant),
@@ -91,6 +101,7 @@ class ChatToolFactory(
             activationConversationId = conversation.id,
             readChatImageUrls = { chatImageUrlsNewestFirst(readChatMessages()) },
         )
+        return if (imageRecall == null || voiceCallActive || backgroundMcp) tools else tools + imageRecall.tools()
     }
 
     fun createTools(

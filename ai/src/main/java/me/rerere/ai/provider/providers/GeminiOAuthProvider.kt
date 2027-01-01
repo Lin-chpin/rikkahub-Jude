@@ -74,11 +74,8 @@ internal class GeminiOAuthProvider(
 ) {
     private val geminiClient = client.newBuilder()
         .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
-        .eventListenerFactory { call ->
-            val existing = client.eventListenerFactory.create(call)
-            call.request().tag(GeminiRequestSendTiming::class.java)?.let { existing + it } ?: existing
-        }
         .build()
+        .withRequestSendTiming()
 
     suspend fun listModels(): List<Model> = withContext(Dispatchers.IO) {
         val credentials = tokenProvider.getCredentials()
@@ -181,7 +178,7 @@ internal class GeminiOAuthProvider(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): Flow<MessageChunk> = callbackFlow {
-        val timing = GeminiRequestSendTiming(params.model.modelId, params.diagnosticContext?.source)
+        val timing = RequestSendTiming(SendProvider.GEMINI_OAUTH, params)
         val outcome = try {
             val credentials = timing.measure(DiagnosticField.AUTH_MS) { tokenProvider.getCredentials() }
             val requestBody = timing.measure(DiagnosticField.PAYLOAD_BUILD_MS) {
@@ -284,7 +281,7 @@ internal class GeminiOAuthProvider(
         body: RequestBody,
         params: TextGenerationParams,
         flowScope: ProducerScope<MessageChunk>,
-        timing: GeminiRequestSendTiming,
+        timing: RequestSendTiming,
     ): StreamAttempt = suspendCancellableCoroutine { continuation ->
         val terminal = AtomicBoolean(false)
         val diagnostics = params.responseDiagnostics
@@ -302,7 +299,7 @@ internal class GeminiOAuthProvider(
             .withGeminiAntigravityHeaders(accessToken)
             .header("Accept", "text/event-stream")
             .post(body)
-            .tag(GeminiRequestSendTiming::class.java, timing)
+            .tag(RequestSendTiming::class.java, timing)
             .suppressContentLogs(params.suppressContentLogs)
             .build()
         val listener = object : EventSourceListener() {

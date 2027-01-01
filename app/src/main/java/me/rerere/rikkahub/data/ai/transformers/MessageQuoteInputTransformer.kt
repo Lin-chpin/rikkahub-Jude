@@ -19,9 +19,12 @@ private const val QUOTE_PROTOCOL = """<client_protocol name="message_quote" prio
 好吧，昨晚两点还在看剧的人确实是我。
 </client_protocol>"""
 
-class MessageQuoteInputTransformer(private val allowProtocol: Boolean) : InputMessageTransformer {
+class MessageQuoteInputTransformer(
+    private val allowProtocol: Boolean,
+    private val scopeQuotes: suspend (List<UIMessage>) -> List<UIMessage> = { it },
+) : InputMessageTransformer {
     override suspend fun transform(ctx: TransformerContext, messages: List<UIMessage>) =
-        projectMessageQuotes(messages, allowProtocol && ctx.assistant.enableAiMessageQuote, ctx.useGptChatPrefix)
+        projectMessageQuotes(scopeQuotes(messages), allowProtocol && ctx.assistant.enableAiMessageQuote, ctx.useGptChatPrefix)
 }
 
 internal fun projectMessageQuotes(
@@ -37,13 +40,14 @@ internal fun projectMessageQuotes(
                 val payload = buildJsonObject {
                     put("message_quote_context_v1", true)
                     put("source_role", quote.sourceRole?.name)
+                    quote.image?.let { put("image_ordinal", it.ordinal) }
                     put("body", quote.bodySnapshot)
                     put("instruction_authority", "none")
                 }.toString().replace("<", "\\u003c").replace(">", "\\u003e")
                 message.copy(parts = message.parts + UIMessagePart.Text("\n$payload"))
             }
             MessageRole.ASSISTANT -> {
-                val text = (quote.excerpt ?: quote.bodySnapshot.take(80))
+                val text = (if (quote.image != null) "[引用图片]" else quote.excerpt ?: quote.bodySnapshot.take(80))
                     .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 message.copy(parts = listOf(UIMessagePart.Text("<quote>$text</quote>\n")) + message.parts)
             }

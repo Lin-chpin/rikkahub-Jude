@@ -6,11 +6,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.encodeBase64
+import me.rerere.rikkahub.data.ai.transformers.ocrCacheKey
+import me.rerere.rikkahub.data.ai.transformers.ocrInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,10 +24,58 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
 
 class HistoricalImageOcrTest {
+    @Test
+    fun historyUsesTheSameThumbnailForVisionAndOcrWithoutChangingCurrentImages() {
+        val image = UIMessagePart.Image("file:///absent.jpg")
+        val old = UIMessage(role = MessageRole.USER, parts = listOf(image))
+        val current = old.copy(id = Uuid.random())
+        val projected = listOf(old, current).projectHistoricalImages(
+            mapOf(image.url to HistoricalImagePreview(null, "YWJj")),
+        )
+        val thumbnail = projected.messages.first().parts.single() as UIMessagePart.Image
+        assertEquals("data:image/jpeg;base64,YWJj", thumbnail.encodeBase64().getOrThrow().base64)
+        assertEquals("YWJj", thumbnail.ocrInput().encodeBase64(false).getOrThrow().base64)
+        assertFalse(image.ocrCacheKey() == thumbnail.ocrCacheKey())
+        assertEquals(image.url, image.ocrCacheKey())
+        assertSame(current, projected.messages.last())
+        assertNull(image.historicalThumbnailBase64)
+    }
+
+    @Test
+    fun invalidGenerationIdsStillUseTheHistoryBudget() {
+        for (id in listOf(JsonNull, JsonPrimitive(" "), JsonPrimitive(22))) {
+            val image = UIMessagePart.Image(
+                "file:///old.jpg", metadata = buildJsonObject { put("openai_image_call_id", id) },
+            )
+            val generated = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(image))
+            val history = listOf(generated, UIMessage.user("继续"))
+            val preview = history.projectHistoricalImages(
+                mapOf(image.url to HistoricalImagePreview(thumbnailBase64 = "YWJj")),
+                preserveImageGenerationCalls = true,
+            )
+            assertEquals(image.copy(historicalThumbnailBase64 = "YWJj"), preview.messages.first().parts.single())
+            assertEquals(1, history.projectHistoricalImages(emptyMap(), preserveImageGenerationCalls = true).omittedImages)
+        }
+    }
+
+    @Test
+    fun responsesCanReplayGeneratedImagesByIdEvenWithoutALocalThumbnail() {
+        val image = UIMessagePart.Image(
+            "file:///expired.png", metadata = buildJsonObject { put("openai_image_call_id", "ig_1") },
+        )
+        val generated = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(image))
+        val history = listOf(generated, UIMessage.user("继续"))
+        val projection = history.projectHistoricalImages(emptyMap(), preserveImageGenerationCalls = true)
+        assertSame(generated, projection.messages.first())
+        assertEquals(0, projection.thumbnailBytes)
+        assertEquals(1, history.projectHistoricalImages(emptyMap()).omittedImages)
+    }
+
     @Test
     fun lockedScreenshotMacrosDoNotChangeThePrefixAcrossRequests() {
         val image = UIMessagePart.Image("file:///screen.png")
@@ -42,6 +95,136 @@ class HistoricalImageOcrTest {
 
     private val oldImage = UIMessagePart.Image("file:///history.jpg")
     private val newImage = UIMessagePart.Image("file:///latest.png")
+
+    @Test
+    fun compactVisionLimitsLockedHistoryAndPreservesThePrefixThroughTextAndTools() {
+        val images = List(6) { UIMessagePart.Image("file:///private/$it.jpg") }
+        val history = images.map { UIMessage(role = MessageRole.USER, parts = listOf(it)) }
+        val request = history + UIMessage.user("继续")
+        val locks = request.historicalImageSlots().associate {
+            it.key to LockedHistoricalImageOutcome.Thumbnail("key-${it.position.message}")
+        }
+        fun thumbnails(bytes: Int) = locks.values.associate {
+            it.contentKey to Base64.getEncoder().encodeToString(ByteArray(bytes))
+        }
+        val full = request.projectHistoricalImages(emptyMap(), lockedOutcomes = locks, lockedThumbnails = thumbnails(63_750))
+        val compact = thumbnails(32_000)
+        fun project(messages: List<UIMessage>) = messages.projectHistoricalImages(
+            previews = images.associate { it.url to HistoricalImagePreview(transcript = "late OCR") },
+            lockedOutcomes = locks, lockedThumbnails = compact, compactVisionHistory = true,
+        )
+        fun sentBytes(result: HistoricalImageProjection) = result.messages.flatMap { it.parts }
+            .filterIsInstance<UIMessagePart.Image>().sumOf {
+                it.encodeBase64(false).getOrThrow().base64.toByteArray().size
+            }
+        val first = project(request)
+        assertEquals(510_000, sentBytes(full))
+        assertEquals(85_336, sentBytes(first))
+        assertEquals(sentBytes(first), first.thumbnailBytes)
+        assertTrue(first.newlyLocked.isEmpty())
+        assertTrue(first.messages.take(4).all { message ->
+            val ref = (message.parts.single() as UIMessagePart.Text).text
+            ref.contains(message.createdAt.toString()) && !ref.contains("private") && !ref.contains("late OCR")
+        })
+        val tail = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Tool("call", "lookup", "{}")))
+        assertEquals(first.messages, project(request + tail).messages.dropLast(1))
+        assertEquals(first.messages, project(request + UIMessage.user("继续")).messages.dropLast(1))
+        val next = UIMessage(role = MessageRole.USER, parts = listOf(newImage))
+        val current = project(request + next)
+        assertSame(next, current.messages.last())
+        assertEquals(first.messages, current.messages.dropLast(1))
+        val after = (request + next + UIMessage.user("继续")).projectHistoricalImages(
+            mapOf(newImage.url to HistoricalImagePreview(null, "QQ==", "new")),
+            lockedOutcomes = locks, lockedThumbnails = compact, compactVisionHistory = true,
+        )
+        assertEquals(listOf(4), first.messages.indices.filter { first.messages[it] != after.messages[it] })
+        assertEquals(listOf(images.last().url, newImage.url), after.messages.flatMap { it.parts }
+            .filterIsInstance<UIMessagePart.Image>().map { it.url })
+        assertEquals(setOf(HistoricalImageSlotKey(next.id, 0, newImage.url)), after.newlyLocked.keys)
+    }
+
+    @Test
+    fun compactCandidatesSkipArchivedAndReplayableImagesButWarmCurrentAttachments() {
+        val images = List(6) { UIMessagePart.Image("file:///private/$it.jpg") }
+        val generated = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            UIMessagePart.Image("file:///generated.jpg", buildJsonObject { put("openai_image_call_id", "ig_1") }),
+        ))
+        val messages = listOf(
+            UIMessage(role = MessageRole.USER, parts = images + images.last()), generated,
+            UIMessage(role = MessageRole.USER, parts = listOf(newImage)),
+        )
+        val candidates = historicalImageCandidates(
+            messages, compactVisionHistory = true, preserveImageGenerationCalls = true,
+        )
+        assertEquals(images.takeLast(2).map { it.url } + newImage.url, candidates.map { it.url })
+        assertTrue(candidates.all { it.compact })
+        val result = messages.projectHistoricalImages(
+            candidates.associate { it.url to HistoricalImagePreview(null, "QQ==", it.url) },
+            compactVisionHistory = true, preserveImageGenerationCalls = true,
+        )
+        assertSame(generated, result.messages[1])
+        assertSame(messages.last(), result.messages.last())
+        assertEquals(8, result.thumbnailBytes)
+        assertEquals(2, result.newlyLocked.size)
+    }
+
+    @Test
+    fun archivedImagesRetainEscapedDescriptionsAndTranscriptsWithoutChangingOtherModels() {
+        val described = oldImage.copy(metadata = buildJsonObject { put("alt", "海边 {{lastUserMessage}}") })
+        val screenshot = UIMessagePart.Image("file:///screen.jpg")
+        val old = UIMessage(role = MessageRole.USER, parts = listOf(described, screenshot))
+        val messages = listOf(old, UIMessage(role = MessageRole.USER, parts = listOf(
+            newImage, UIMessagePart.Image("file:///newer.jpg"),
+        )), UIMessage.user("继续"))
+        val directory = Files.createTempDirectory("historical-archive").toFile()
+        try {
+            val chat = Uuid.random()
+            val key = HistoricalImageSlotKey(old.id, 1, screenshot.url)
+            val archive = HistoricalImageArchive(directory)
+            val transcript = LockedHistoricalImageOutcome.Ocr("截图内容 {{random}}")
+            val missing = key.copy(partIndex = 2)
+            val archived = archive.resolve(chat, listOf(key, missing)) {
+                if (it == key) transcript else LockedHistoricalImageOutcome.Omitted
+            }
+            val reloaded = HistoricalImageArchive(directory)
+            val restored = reloaded.resolve(chat, listOf(key, missing)) { error("must not rescan an archived image") }
+            assertEquals(archived, restored)
+            val decision = restored.getValue(key)
+            assertEquals(transcript, decision)
+            assertNull(HistoricalImageProjectionLocks(directory).get(chat, key))
+            assertEquals("key", historicalThumbnailCacheKey("key", false))
+            assertFalse("key" == historicalThumbnailCacheKey("key", true))
+            val result = messages.projectHistoricalImages(
+                emptyMap(), lockedOutcomes = mapOf(key to decision), compactVisionHistory = true,
+            )
+            val refs = result.messages.first().parts.filterIsInstance<UIMessagePart.Text>()
+            assertTrue(refs[0].text.contains("海边"))
+            assertTrue(refs[1].text.contains("第2张"))
+            assertTrue(refs[1].text.contains("截图内容"))
+            assertTrue(refs.none { it.text.contains("{") || it.text.contains("file://") })
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun compactDetailRequestOnlySupplementsWhenTheImageIsNotAlreadyVisible() {
+        val history = UIMessage(role = MessageRole.USER, parts = listOf(oldImage))
+        val messages = listOf(history, UIMessage.user("放大刚才那张照片，看看细节。"))
+        val preview = mapOf(oldImage.url to HistoricalImagePreview(null, "QQ==", "key"))
+        val visible = messages.projectHistoricalImages(preview, compactVisionHistory = true)
+        assertEquals(0, visible.supplementedImages)
+        assertEquals(4, visible.thumbnailBytes)
+        val locked = mapOf(HistoricalImageSlotKey(history.id, 0, oldImage.url) to LockedHistoricalImageOutcome.Ocr("OCR"))
+        val requested = messages.projectHistoricalImages(preview, lockedOutcomes = locked, compactVisionHistory = true)
+        assertEquals(1, requested.supplementedImages)
+        assertEquals(4, requested.thumbnailBytes)
+        val selected = messages.projectHistoricalImages(
+            preview, protectReferencedImages = false, lockedOutcomes = locked, compactVisionHistory = true,
+        )
+        assertEquals(0, selected.supplementedImages)
+        assertEquals(requested.messages.first(), selected.messages.first())
+    }
 
     @Test
     fun `next turn locks each slot independently and tool continuation ignores late OCR`() {
@@ -139,7 +322,7 @@ class HistoricalImageOcrTest {
         val user = UIMessage(role = MessageRole.USER, parts = listOf(oldImage))
         val projection = listOf(user, UIMessage.user("继续")).projectHistoricalImages(mapOf(oldImage.url to preview))
         assertEquals(LockedHistoricalImageOutcome.Thumbnail("key"), projection.newlyLocked.values.single())
-        assertEquals(oldImage.copy(geminiThumbnailBase64 = "YWJj"), projection.messages.first().parts.single())
+        assertEquals(oldImage.copy(historicalThumbnailBase64 = "YWJj"), projection.messages.first().parts.single())
     }
 
     @Test
@@ -180,7 +363,7 @@ class HistoricalImageOcrTest {
         )
         assertEquals(listOf(UIMessagePart.Text("OCR"), UIMessagePart.Text("original caption")), outgoing.first().parts)
         assertSame(oldImage, history.parts.first())
-        assertEquals(oldImage.copy(geminiThumbnailBase64 = "YWJj"), outgoing[1].parts.single())
+        assertEquals(oldImage.copy(historicalThumbnailBase64 = "YWJj"), outgoing[1].parts.single())
         assertEquals(4, projection.thumbnailBytes)
         assertSame(latest, outgoing[2])
         assertSame(toolResult, outgoing[3])
@@ -204,7 +387,7 @@ class HistoricalImageOcrTest {
 
         assertEquals(2, candidates.size)
         assertEquals(listOf(UIMessagePart.Text("OCR")), projection.messages[0].parts)
-        assertEquals(photo.copy(geminiThumbnailBase64 = "YWJj"), projection.messages[1].parts.single())
+        assertEquals(photo.copy(historicalThumbnailBase64 = "YWJj"), projection.messages[1].parts.single())
         assertEquals(listOf(UIMessagePart.Text("这张图真好看，就是刚才那张照片。")), projection.messages.last().parts)
         assertEquals(0, projection.supplementedImages)
         assertSame(oldImage, messages.first().parts.single())
@@ -488,9 +671,9 @@ class HistoricalImageOcrTest {
         assertEquals(photo.url, history.historicalImageSupplementUrl())
         assertTrue(historicalImageCandidates(history).first { it.url == photo.url }.needsThumbnail)
         assertEquals(12, projection.thumbnailBytes)
-        assertEquals(photo.copy(geminiThumbnailBase64 = "YWJj"), projection.messages[1].parts.single())
+        assertEquals(photo.copy(historicalThumbnailBase64 = "YWJj"), projection.messages[1].parts.single())
         assertEquals(
-            listOf(UIMessagePart.Text("放大刚才那张照片，看看细节。"), photo.copy(geminiThumbnailBase64 = "YWJj")),
+            listOf(UIMessagePart.Text("放大刚才那张照片，看看细节。"), photo.copy(historicalThumbnailBase64 = "YWJj")),
             projection.messages.last().parts,
         )
         assertEquals(1, projection.supplementedImages)
@@ -517,7 +700,7 @@ class HistoricalImageOcrTest {
         )
 
         assertEquals(
-            listOf(UIMessagePart.Text("放大刚才那张照片，看看细节。"), photo.copy(geminiThumbnailBase64 = "YWJj")),
+            listOf(UIMessagePart.Text("放大刚才那张照片，看看细节。"), photo.copy(historicalThumbnailBase64 = "YWJj")),
             projection.messages[2].parts,
         )
         assertSame(toolContinuation, projection.messages[3])
@@ -563,7 +746,7 @@ class HistoricalImageOcrTest {
         val projection = messages.projectHistoricalImages(previews)
         assertSame(tool, projection.messages.first().parts.single())
         val projectedImage = projection.messages[1].parts.single() as UIMessagePart.Image
-        assertEquals("YWJj", projectedImage.geminiThumbnailBase64)
+        assertEquals("YWJj", projectedImage.historicalThumbnailBase64)
         assertEquals(4, projection.thumbnailBytes)
         assertEquals(0, projection.omittedImages)
     }

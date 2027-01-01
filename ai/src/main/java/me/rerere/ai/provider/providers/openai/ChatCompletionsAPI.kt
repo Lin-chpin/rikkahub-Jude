@@ -35,6 +35,9 @@ import me.rerere.ai.provider.supportsReasoning
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.AssistantTurnProtocol
+import me.rerere.ai.provider.providers.SendProvider
+import me.rerere.ai.provider.providers.prepareGenerationRequest
+import me.rerere.ai.provider.providers.withRequestSendTiming
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.isGeminiOpenAiEndpoint
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
@@ -68,17 +71,14 @@ import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.stringSafe
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
-import me.rerere.common.http.withoutAutomaticReplay
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import me.rerere.common.http.suppressContentLogs
 import me.rerere.common.http.privateRequestFailure
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -88,31 +88,37 @@ import kotlin.time.Clock
 private const val TAG = "ChatCompletionsAPI"
 
 class ChatCompletionsAPI(
-    private val client: OkHttpClient,
+    client: OkHttpClient,
     keyRoulette: KeyRoulette,
     codexTokenProvider: OpenAICodexTokenProvider? = null,
 ) : OpenAIImpl {
+    private val client = client.withRequestSendTiming()
     private val authenticator = OpenAIRequestAuthenticator(keyRoulette, codexTokenProvider)
+
+    private suspend fun prepareRequest(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        stream: Boolean,
+    ) = prepareGenerationRequest(SendProvider.OPENAI_CHAT_COMPLETIONS, params, payload = {
+        buildChatCompletionRequest(messages, params, providerSetting, stream)
+    }) { body ->
+        val builder = Request.Builder()
+            .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
+            .headers(params.customHeaders.toHeaders())
+            .suppressContentLogs(params.suppressContentLogs)
+            .post(body)
+            .apply { if (stream) addHeader("Content-Type", "application/json") }
+            .configureReferHeaders(providerSetting.baseUrl)
+        authenticate { authenticator.authenticate(builder, providerSetting).build() }
+    }
 
     override suspend fun generateText(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): MessageChunk = withContext(Dispatchers.IO) {
-        val requestBody =
-            buildChatCompletionRequest(
-                messages = messages,
-                params = params,
-                providerSetting = providerSetting
-            )
-
-        val requestBuilder = Request.Builder()
-            .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
-            .headers(params.customHeaders.toHeaders())
-            .suppressContentLogs(params.suppressContentLogs)
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()).withoutAutomaticReplay())
-            .configureReferHeaders(providerSetting.baseUrl)
-        val request = authenticator.authenticate(requestBuilder, providerSetting).build()
+        val request = prepareRequest(providerSetting, messages, params, stream = false)
 
         client.newCall(request).await { response ->
             if (!response.isSuccessful) {
@@ -164,24 +170,7 @@ class ChatCompletionsAPI(
     ): Flow<MessageChunk> = callbackFlow {
         val timing = GenerationTimingTrace("chat_completions:${params.model.id}")
         var receivedCharacters = 0
-        val requestBody = buildChatCompletionRequest(
-            messages = messages,
-            params = params,
-            providerSetting = providerSetting,
-            stream = true,
-        )
-
-        val requestBuilder = Request.Builder()
-            .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
-            .headers(params.customHeaders.toHeaders())
-            .suppressContentLogs(params.suppressContentLogs)
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()).withoutAutomaticReplay())
-            .addHeader("Content-Type", "application/json")
-            .configureReferHeaders(providerSetting.baseUrl)
-        val request = authenticator.authenticate(requestBuilder, providerSetting).build()
-
-        // just for debugging response body
-        // println(client.newCall(request).await().body?.string())
+        val request = prepareRequest(providerSetting, messages, params, stream = true)
 
         val completedNormally = AtomicBoolean(false)
         val toolCalls = ChatCompletionToolCalls()

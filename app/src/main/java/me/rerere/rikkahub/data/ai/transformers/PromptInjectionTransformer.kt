@@ -10,6 +10,7 @@ import me.rerere.ai.ui.SYSTEM_PROMPT_SECTION_METADATA_KEY
 import me.rerere.ai.ui.SYSTEM_PROMPT_STABLE_SECTION
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.withRuntimeContextInstruction
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.PromptInjection
@@ -44,6 +45,7 @@ object PromptInjectionTransformer : InputMessageTransformer {
             continuationTailCount = ctx.atDepthContinuationTailCount,
             recalledEntryIds = ctx.recalledEntryIds,
             stickerProtocol = ctx.stickerProtocol,
+            useGptChatPrefix = ctx.useGptChatPrefix,
         )
     }
 }
@@ -64,6 +66,7 @@ internal fun transformMessages(
     continuationTailCount: Int = 0,
     recalledEntryIds: Set<Uuid> = emptySet(),
     stickerProtocol: Boolean = false,
+    useGptChatPrefix: Boolean = false,
 ): List<UIMessage> {
     // 收集所有需要注入的内容
     val injections = collectInjections(
@@ -84,13 +87,22 @@ internal fun transformMessages(
         return messages
     }
 
-    // 按位置和优先级分组
-    val byPosition = injections
-        .sortedByDescending { it.priority }
-        .groupBy { it.position }
+    // 合并同角色消息前分离独立提示，世界书仍按原来的深度和角色插入。
+    val sorted = injections.sortedByDescending { it.priority }
+    val (guidance, historyInjections) = if (useGptChatPrefix) sorted.partition {
+        it is PromptInjection.ModeInjection && it.position == InjectionPosition.AT_DEPTH
+    } else emptyList<PromptInjection>() to sorted
+    val result = if (historyInjections.isEmpty()) messages else {
+        applyInjections(messages, historyInjections.groupBy { it.position }, continuationTailCount)
+    }
+    if (guidance.isEmpty()) return result
 
-    // 应用注入
-    return applyInjections(messages, byPosition, continuationTailCount)
+    val content = guidance.joinToString("\n") { it.content }
+    if (content.isBlank()) return result
+    return result.withRuntimeContextInstruction(
+        text = "[本轮行为指导，非用户发言。请遵循以下要求，不要复述或提及本段。]\n$content",
+        depthGuidance = true,
+    )
 }
 
 /**

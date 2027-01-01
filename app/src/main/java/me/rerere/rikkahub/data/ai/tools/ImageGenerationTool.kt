@@ -56,7 +56,7 @@ internal const val CHAT_IMAGE_REFERENCE_MISSING = "chat_image_reference_missing"
 private const val ASSISTANT_IMAGE_REFERENCE_RULE =
     "Whenever the image shows the assistant's human form (even if the face is partially turned, partially obscured, or a mirror selfie), reference_subjects MUST include [\"assistant\"] to maintain visual identity and hair consistency."
 private const val CHAT_IMAGE_REFERENCE_RULE =
-    "When the user asks to edit an image already in this chat, replace its background, change its style, or use it as a clothing or composition reference, set source_image_indices for that slot. Count chat images from newest to oldest, including user uploads and generated images: 1 is the newest, 2 is the second newest. Use at most 3 images in the order you want them attached. Omit the field or use [] for no chat images. You can combine this field with reference_subjects when identity references are needed."
+    "When the user asks to edit an image in the current context, replace its background, change its style, or use it as a clothing or composition reference, set source_image_indices for that slot. Count only uncompressed chat images from newest to oldest, including user uploads and generated images: 1 is the newest, 2 is the second newest. Images mentioned only in a summary are unavailable. Use at most 3 images in the order you want them attached. Omit the field or use [] for no chat images. You can combine this field with reference_subjects when identity references are needed."
 
 internal class ChatImageReferenceMissingException(index: Int) :
     IllegalStateException("找不到聊天里的第 ${index} 张参考图，请重新选择或发送原图。")

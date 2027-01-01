@@ -1,0 +1,15 @@
+<resources>
+    <string name="image_quote_action">Quote this photo</string>
+    <string name="image_quote_expired">Original photo expired</string>
+    <string name="image_quote_loading">Loading photo…</string>
+    <string name="image_quote_unavailable">Original photo unavailable</string>
+    <string name="image_quote_view">View full size</string>
+    <string name="image_quote_ordinal">Photo %1$d</string>
+    <string name="image_quote_reattach">Reattach photo</string>
+    <string name="image_quote_draft">Quoting photo</string>
+    <string name="image_quote_photo">Photo</string>
+    <string name="image_quote_locate">View original message</string>
+    <string name="image_quote_reviewed">Reviewed 1 photo</string>
+    <string name="image_quote_review_title">Photo review</string>
+    <string name="image_quote_review_detail">The original photo from this conversation was read for this reply.</string>
+</resources>

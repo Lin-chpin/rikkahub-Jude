@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.personal.heartbeat
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.CancellationException
 import me.rerere.rikkahub.data.ai.mcp.McpPollingMeta
 import me.rerere.ai.ui.UIMessagePart
 import java.util.concurrent.ConcurrentHashMap
@@ -18,13 +19,40 @@ internal const val URGENT_TTL_MS = 10 * 60 * 1000L
 internal const val URGENT_DEBOUNCE_SEC = 3L
 private const val BUSY_BACKOFF_MS = 5_000L
 private const val MAX_BUSY_RETRIES = 3
+private const val MAX_QUEUED_USER_MESSAGES = 256
 
 internal data class PollBatch(
     val urgentParts: List<UIMessagePart>,
     val normalParts: List<UIMessagePart>,
+    val queuedElapsedMs: Long = 0L,
 ) {
     val parts: List<UIMessagePart> get() = urgentParts + normalParts
     val hasUrgent: Boolean get() = urgentParts.isNotEmpty()
+}
+
+// The scheduler and the transport race at the last possible point before an external effect.
+internal class PollAttempt(val batch: PollBatch) {
+    private var preempted = false
+    private var committing = false
+    @Volatile var sent = false
+        private set
+
+    @Synchronized fun preempt(): Boolean {
+        if (batch.hasUrgent || sent || committing || preempted) return false
+        preempted = true
+        return true
+    }
+
+    @Synchronized fun beforeSend() {
+        if (preempted) throw CancellationException("Polling batch superseded")
+        sent = true
+    }
+
+    @Synchronized fun beginCommit(): Boolean {
+        if (preempted) return false
+        committing = true
+        return true
+    }
 }
 
 private val urgentUserTextPattern = Regex(
@@ -149,9 +177,12 @@ internal class McpPollingCoordinator(val startedAt: Long) {
     private var lastInferenceFinishedAt: Long? = null
     private var busyBackoffUntil = 0L
     private var retryNeedsTick = false
+    private var ticksAtDispatch = 0
     var staleImagesDropped = 0
         private set
-    private data class BufferedPart(val receivedAtMs: Long, val part: UIMessagePart, val retries: Int = 0)
+    private data class BufferedPart(
+        val receivedAtMs: Long, val part: UIMessagePart, val receivedElapsedMs: Long, val retries: Int = 0,
+    )
     private val urgentPending = ArrayDeque<BufferedPart>()
     private val pending = ArrayDeque<BufferedPart>()
     private var inFlightUrgent = emptyList<BufferedPart>()
@@ -161,7 +192,10 @@ internal class McpPollingCoordinator(val startedAt: Long) {
     val images get() = pending.count { it.part is UIMessagePart.Image }
     val texts get() = pending.size - images
 
-    fun accept(meta: JsonObject?, parts: List<UIMessagePart>, now: Long = System.currentTimeMillis()): Boolean {
+    fun accept(
+        meta: JsonObject?, parts: List<UIMessagePart>, now: Long = System.currentTimeMillis(),
+        elapsedMs: Long = now,
+    ): Boolean {
         failures = 0
         val fields = McpPollingMeta(meta)
         fields.format?.let { protocolFormat = it }
@@ -170,13 +204,14 @@ internal class McpPollingCoordinator(val startedAt: Long) {
             pollConfigured = true
         }
         fields.minInferenceIntervalSec?.let {
-            inferenceSeconds = it.coerceIn(10L, 10800L)
+            inferenceSeconds = it.coerceIn(1L, 10800L)
             inferenceConfigured = true
         }
         if (fields.sessionEnded) {
             reset()
             return false
         }
+        discardStale(now)
         val nextId = fields.sessionId
         // A manual stop or lost binding must outlive repeated ticks from the same room, including ticks without an ID.
         if (stoppedUntilNextSession) {
@@ -211,26 +246,26 @@ internal class McpPollingCoordinator(val startedAt: Long) {
         hasMaterial = !expired(now)
         if (!hasMaterial) return false
         retryNeedsTick = false
-        val previousSize = pending.size + urgentPending.size
+        val previousSize = pending.size
+        val previousUrgent = urgentPending.lastOrNull()
         for (urgentText in fields.urgentTexts) {
-            urgentPending.add(BufferedPart(now, UIMessagePart.Text(urgentText.takeLast(8000))))
+            addUrgent(BufferedPart(now, UIMessagePart.Text(urgentText.takeLast(8000)), elapsedMs))
         }
         for (part in parts) when (part) {
-            is UIMessagePart.Image -> if (part.url.length <= 8_000_000) pending.add(BufferedPart(now, part))
+            is UIMessagePart.Image -> if (part.url.length <= 8_000_000) pending.add(BufferedPart(now, part, elapsedMs))
             is UIMessagePart.Text -> if (part.text.isNotBlank()) {
                 val clipped = part.copy(text = part.text.takeLast(8000))
                 if ((fields.hasUrgentMessage && fields.urgentTexts.isEmpty()) || isUrgentUserText(clipped.text)) {
-                    urgentPending.add(BufferedPart(now, clipped))
+                    addUrgent(BufferedPart(now, clipped, elapsedMs))
                 } else if (pending.none { it.retries > 0 && it.part == clipped }) {
-                    pending.add(BufferedPart(now, clipped))
+                    pending.add(BufferedPart(now, clipped, elapsedMs))
                 }
             }
             else -> Unit
         }
-        if (pending.size + urgentPending.size == previousSize) return false
+        if (pending.size == previousSize && urgentPending.lastOrNull() === previousUrgent) return false
         successfulTicks++
         trim()
-        trimUrgent()
         return true
     }
 
@@ -251,13 +286,22 @@ internal class McpPollingCoordinator(val startedAt: Long) {
         for (i in overflow.sortedDescending()) pending.removeAt(i)
     }
 
-    private fun trimUrgent() {
+    // Bound untrusted bridge payloads even while foreground activity blocks delivery.
+    private fun addUrgent(part: BufferedPart) {
+        while (urgentPending.size >= MAX_QUEUED_USER_MESSAGES) urgentPending.removeFirst()
+        urgentPending.add(part)
+    }
+
+    // Apply the prompt budget per batch, leaving newer user messages queued for the next turn.
+    private fun takeUrgent(): List<BufferedPart> {
         var chars = 0
-        var count = 0
-        for (i in urgentPending.indices.reversed()) {
-            val text = urgentPending[i].part as? UIMessagePart.Text ?: continue
-            chars += text.text.length
-            if (++count > 32 || chars > 8000) urgentPending.removeAt(i)
+        return buildList {
+            while (urgentPending.isNotEmpty() && size < 32) {
+                val text = urgentPending.first().part as UIMessagePart.Text
+                chars += text.text.length
+                if (chars > 8000) break
+                add(urgentPending.removeFirst())
+            }
         }
     }
 
@@ -270,7 +314,17 @@ internal class McpPollingCoordinator(val startedAt: Long) {
         }
     }
 
-    fun finishInference(result: PollResult, batch: List<UIMessagePart>, now: Long = System.currentTimeMillis()): String {
+    fun finishInference(
+        result: PollResult, batch: List<UIMessagePart>, now: Long = System.currentTimeMillis(),
+        sent: Boolean = false,
+    ): String {
+        // A remote call may have succeeded even if the reply or its local commit failed.
+        if (sent && (result == PollResult.BUSY || result == PollResult.FAILED) && ownsBatch(batch)) {
+            inFlightUrgent = emptyList()
+            inFlightNormal = emptyList()
+            busyBackoffUntil = now + BUSY_BACKOFF_MS
+            return if (result == PollResult.BUSY) "inference_skipped_busy" else "inference_failed"
+        }
         val stage = when (result) {
             PollResult.PASS, PollResult.REPLIED -> {
                 lastInferenceFinishedAt = now
@@ -285,21 +339,19 @@ internal class McpPollingCoordinator(val startedAt: Long) {
                     if (item.retries >= MAX_BUSY_RETRIES || !seen.add(item.part)) null
                     else item.copy(retries = item.retries + 1)
                 }
-                val urgent = replay(inFlightUrgent)
-                urgentPending.removeAll { it.part in seen }
+                urgentPending.addAll(0, inFlightUrgent)
                 seen.addAll(urgentPending.map { it.part })
                 val normal = replay(inFlightNormal.filterNot { freshImage && it.part is UIMessagePart.Image })
                 pending.removeAll { it.part in seen }
-                urgentPending.addAll(0, urgent)
                 pending.addAll(0, normal)
-                trimUrgent()
                 trim()
                 busyBackoffUntil = now + BUSY_BACKOFF_MS
                 "inference_skipped_busy"
             }
             PollResult.FAILED -> {
                 // A fast failure must not replay the same inputs on every wake-up between ticks.
-                retryNeedsTick = !hasPendingWork
+                // Overflow already queued at dispatch is not a new tick.
+                retryNeedsTick = !hasPendingWork || successfulTicks == ticksAtDispatch
                 restore(batch)
                 "inference_failed"
             }
@@ -326,31 +378,37 @@ internal class McpPollingCoordinator(val startedAt: Long) {
             lastInferenceFinishedAt?.let { now - it >= cooldownSec * 1000 } != false
     }
 
-    fun takeBatch(now: Long, idle: Boolean): PollBatch? {
-        if (!idle || !ready(now)) return null
-        val newestImage = pending.indexOfLast { it.part is UIMessagePart.Image }
-        staleImagesDropped = 0
+    private fun discardStale(now: Long) {
         for (i in pending.indices.reversed()) {
             val item = pending[i]
             val age = now - item.receivedAtMs
             if (item.part is UIMessagePart.Image) {
-                if (i != newestImage && age > 20_000L) {
+                if (age > 15_000L) {
                     pending.removeAt(i)
                     staleImagesDropped++
                 }
-            } else if (age > (if (item.retries > 0) URGENT_TTL_MS else 60_000L)) pending.removeAt(i)
+            } else if (age > 30_000L) pending.removeAt(i)
         }
         for (i in urgentPending.indices.reversed()) {
             if (now - urgentPending[i].receivedAtMs > URGENT_TTL_MS) urgentPending.removeAt(i)
         }
+    }
+
+    fun takeBatch(now: Long, idle: Boolean): PollBatch? {
+        if (!idle || !ready(now)) return null
+        staleImagesDropped = 0
+        discardStale(now)
         if (!hasPendingWork) return null
         lastInference = now
+        ticksAtDispatch = successfulTicks
         busyBackoffUntil = 0L
-        inFlightUrgent = urgentPending.toList()
+        inFlightUrgent = takeUrgent()
         inFlightNormal = pending.toList()
-        urgentPending.clear()
         pending.clear()
-        return PollBatch(inFlightUrgent.map { it.part }, inFlightNormal.map { it.part })
+        return PollBatch(
+            inFlightUrgent.map { it.part }, inFlightNormal.map { it.part },
+            (inFlightUrgent.firstOrNull() ?: inFlightNormal.first()).receivedElapsedMs,
+        )
     }
 
     fun take(now: Long, idle: Boolean): List<UIMessagePart>? = takeBatch(now, idle)?.parts
@@ -368,6 +426,5 @@ internal class McpPollingCoordinator(val startedAt: Long) {
         inFlightUrgent = emptyList()
         inFlightNormal = emptyList()
         trim()
-        trimUrgent()
     }
 }

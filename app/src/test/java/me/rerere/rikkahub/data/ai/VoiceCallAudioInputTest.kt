@@ -48,25 +48,25 @@ class VoiceCallAudioInputTest {
     }
 
     @Test
-    fun historyOnlyChatRejectionDisablesAudioWithoutStartingInlineTranscript() = runBlocking {
+    fun historyOnlyChatCannotDisableAudioOrStartInlineTranscript() = runBlocking {
         val input = listOf(
             UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Audio("data:audio/wav;base64,AA=="))),
             UIMessage.user("next"),
         )
         var disabled = false
         val fallback = AudioInputFallback("Normal") { disabled = true; true }
+        val rejection = rejected(422)
         val error = runCatching {
             fallback.generate { asText ->
                 assertFalse(asText)
-                notifyDirectAudioRequest(input, null) { url ->
-                    assertNull(url)
-                    fallback.beginDirectRequest()
-                }
-                throw rejected(422)
+                val current = currentAudioMessage(input, "Normal", 0)
+                val projected = projectAudioParts(input, true, current?.id) { _, _ -> "旧转写" }
+                notifyDirectAudioRequest(projected.messages, projected.directUrl) { fallback.beginDirectRequest() }
+                throw rejection
             }
         }.exceptionOrNull()
-        assertTrue(disabled)
-        assertTrue(error is VoiceCallAudioInputException)
+        assertFalse(disabled)
+        assertSame(rejection, error)
     }
 
     @Test
@@ -91,7 +91,9 @@ class VoiceCallAudioInputTest {
         val failure = runCatching {
             fallback.generate { asText ->
                 assertFalse(asText)
-                val messages = projectAudioParts(input, model.canSendAudioTo(provider)) { _, _ -> error("unexpected ASR") }
+                val messages = projectAudioParts(input, model.canSendAudioTo(provider), input.last().id) { _, _ ->
+                    error("unexpected ASR")
+                }.messages
                 assertSame(voice, messages.single().parts.single())
                 notifyDirectAudioRequest(messages, voice.url) { fallback.beginDirectRequest() }
                 events += "audio"
@@ -233,13 +235,13 @@ class VoiceCallAudioInputTest {
             val audio = UIMessagePart.Audio("data:audio/wav;base64,AQ==")
             val input = listOf(UIMessage(role = MessageRole.USER, parts = listOf(audio)))
             val stopped = fallback.generate { asText ->
-                val messages = projectAudioParts(input, !asText) { url, needsTranscript ->
+                val projection = projectAudioParts(input, !asText, input.last().id) { url, needsTranscript ->
                     assertEquals(audio.url, url)
                     assertTrue(needsTranscript)
                     events += "asr"
                     "你好"
                 }
-                val part = messages.single().parts.single()
+                val part = projection.messages.single().parts.single()
                 if (part is UIMessagePart.Audio) {
                     events += "audio"
                     fallback.beginDirectRequest()
@@ -272,7 +274,7 @@ class VoiceCallAudioInputTest {
                         attempts++
                         throw rejected(422)
                     }
-                    projectAudioParts(input, false) { _, _ -> transcript }
+                    projectAudioParts(input, false, input.last().id) { _, _ -> transcript }
                     attempts++
                     throw HttpException("text failed", 422)
                 }

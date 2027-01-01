@@ -8,6 +8,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessageAnnotation.McpTaskRecord
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.buildUserQuote
 import me.rerere.rikkahub.data.model.messagesForGeneration
 import me.rerere.rikkahub.data.model.toMessageNode
 import org.junit.Assert.*
@@ -51,7 +52,7 @@ class McpTaskRecordTest {
 
         val conversation = (1..9).fold(base) { current, index ->
             val record = if (index == 2) saved else task.copy(taskId = "$index", summary = "记录$index")
-            current.withMcpTaskRecord(record)
+            current.withMcpTaskRecord(record.copy(active = false, endedAtMs = 456L))
         }
         val archived = conversation.copy(compressedMessageNodeIds = setOf(conversation.messageNodes[5].id))
         val prompt = requireNotNull(archived.recordSummaryPrompt(1..8))
@@ -147,6 +148,34 @@ class McpTaskRecordTest {
         val long = step.copy(summaryText = "鼓".repeat(121))
         assertEquals("send：" + "鼓".repeat(119) + "…", long.actionTitle())
         assertEquals("- send：" + "鼓".repeat(119) + "…", task.copy(steps = listOf(long)).compactProgress())
+    }
+
+    @Test
+    fun replyOnlyTasksFallBackToCountsAndKeepAnExplicitUserQuote() {
+        fun reply(text: String, owner: String) = UIMessage.assistant(text).copy(
+            annotations = listOf(UIMessageAnnotation.McpTaskReplySource(owner, "server")),
+        ).toMessageNode()
+        val first = reply("完整原文", task.taskId)
+        val second = reply("下一条", task.taskId)
+        val other = reply("其他任务正文", "other")
+        val start = base.withMcpTaskRecord(task)
+        val history = start.copy(messageNodes = start.messageNodes + first + other + second)
+        assertEquals(listOf(message), history.messagesForGeneration())
+        assertEquals("完整原文", history.currentMessages[1].toText())
+        assertTrue("1 条消息" in requireNotNull(history.mcpTaskSummaryPrompt(0..2)))
+        val progress = requireNotNull(history.mcpTaskSummaryPrompt())
+        assertTrue("2 条消息" in progress)
+        assertFalse("完整原文" in progress || "下一条" in progress || "其他任务正文" in progress)
+        val quote = history.buildUserQuote(first.id, first.currentMessage.id)
+        val user = UIMessage.user("解释一下").copy(quote = quote)
+        val quoted = history.copy(messageNodes = history.messageNodes + user.toMessageNode())
+        assertEquals(listOf(message, user), quoted.messagesForGeneration())
+        assertEquals("完整原文", quoted.messagesForGeneration().last().quote?.bodySnapshot)
+        val legacy = task.copy(active = false, steps = listOf(
+            McpTaskStepRecord("1", 100L, McpTaskStepKind.AI, summaryText = "完整原文", deliveredToChat = true),
+        ))
+        val ended = history.withMcpTaskRecord(legacy)
+        assertFalse("完整原文" in requireNotNull(ended.mcpTaskSummaryPrompt(excludeTaskId = "other")))
     }
 
     @Test

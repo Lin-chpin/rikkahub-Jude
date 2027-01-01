@@ -9,6 +9,44 @@ import kotlin.uuid.Uuid
 
 class MomentsOverlayReadStateTest {
     @Test
+    fun closingBeforeDisplayDeliversOnlyUnseenInteractionsOnce() {
+        val scope = Uuid.random()
+        val state = MomentsOverlayReadState()
+        val like = MomentsInteraction(scope, null, "test", MomentsInteractionType.LIKED, 12)
+        val reply = like.copy(type = MomentsInteractionType.REPLIED_TO_COMMENT, occurredAt = 13)
+        state.changeVisibility(scope, true)
+        state.changeVisibility(scope, true)
+        assertFalse(state.notifyOrDefer(like))
+        assertFalse(state.notifyOrDefer(reply))
+        state.recordDisplayed(scope, 12)
+        state.changeVisibility(scope, false)
+        assertTrue(state.takeUndisplayed(scope).isEmpty())
+        state.changeVisibility(scope, false)
+        assertEquals(listOf(reply), state.takeUndisplayed(scope).filter(state::notifyOrDefer))
+        assertTrue(state.takeUndisplayed(scope).isEmpty())
+        assertFalse(state.notifyOrDefer(like))
+        assertTrue(state.notifyOrDefer(reply.copy(occurredAt = 15)))
+    }
+
+    @Test
+    fun likeBeforeFirstRenderSurvivesCloseAndReopen() {
+        val state = MomentsOverlayReadState()
+        val scope = Uuid.random()
+        val like = MomentsInteraction(scope, null, "test", MomentsInteractionType.LIKED, 12)
+        state.changeVisibility(scope, true)
+        assertFalse(state.notifyOrDefer(like))
+        assertTrue(state.notifyOrDefer(like.copy(scopeId = Uuid.random())))
+        assertNull(state.changeVisibility(scope, false))
+        val pending = state.takeUndisplayed(scope)
+        assertEquals(listOf(like), pending)
+        state.changeVisibility(scope, true)
+        assertTrue(pending.filter(state::notifyOrDefer).isEmpty())
+        state.recordDisplayed(scope, 12)
+        state.changeVisibility(scope, false)
+        assertTrue(state.takeUndisplayed(scope).isEmpty())
+    }
+
+    @Test
     fun onlyFinalDismissalMakesScopeInvisibleAndItDoesNotReadLaterReplies() {
         val scope = Uuid.random()
         val other = Uuid.random()

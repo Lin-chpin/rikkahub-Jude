@@ -8,6 +8,23 @@ import org.junit.Test
 
 class RequestContextDiagnosticsTest {
     @Test
+    fun longResponseHistoryKeepsOrderedWireAndHistoryBaselines() {
+        val logs = mutableListOf<String>()
+        val diagnostics = RequestContextDiagnostics { _, line -> logs.add(line) }
+        val history = (1..500).joinToString(",") { """{"role":"user","content":"原文$it"}""" }
+        for (instruction in listOf("A", "B")) {
+            val body = Json.parseToJsonElement(
+                """{"input":[{"role":"developer","content":"$instruction"},$history],"tools":[]}"""
+            ).jsonObject
+            diagnostics.begin("chat", "Normal", "Responses", "provider")
+                .request(body, false, 0, false, null)
+        }
+        assertTrue(logs.any { "wireSharedItems=0 " in it && "historySharedItems=500 " in it })
+        assertTrue(logs.any { "toolsHash=4f53cda18c2baa0c" in it })
+        assertFalse(logs.any { "原文" in it })
+    }
+
+    @Test
     fun `ordinary baseline survives a private heartbeat and usage stays linked`() {
         val logs = mutableListOf<String>()
         val diagnostics = RequestContextDiagnostics { tag, message -> logs.add("$tag $message") }

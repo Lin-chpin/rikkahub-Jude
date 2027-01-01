@@ -14,6 +14,61 @@ import java.nio.file.Files
 
 class DiagnosticLogStoreTest {
     @Test
+    fun requestAndGenerationTimingExportOnlyTypedMeasurementsForTheRightEvent() {
+        val request = setOf(
+            DiagnosticField.REQUEST_START_MS, DiagnosticField.RESPONSE_HEADERS_MS,
+            DiagnosticField.REQUEST_BODY_WRITE_MS, DiagnosticField.RESPONSE_HEADERS_WAIT_MS,
+            DiagnosticField.SIZE_BYTES,
+        )
+        val generation = setOf(
+            DiagnosticField.AUDIO_BYTES, DiagnosticField.FIRST_CHUNK_MS, DiagnosticField.FIRST_EMITTED_TEXT_MS,
+            DiagnosticField.AFTER_FIRST_TOKEN_MS, DiagnosticField.AUDIO_PREPARE_MS,
+            DiagnosticField.AUDIO_HISTORY_HITS, DiagnosticField.AUDIO_HISTORY_MISSES,
+            DiagnosticField.DIRECT_AUDIO_COUNT, DiagnosticField.OUTPUT_TOKENS,
+        )
+        val all = request + generation + DiagnosticField.STEP_ID
+        for ((kind, expected) in listOf(
+            DiagnosticEventKind.REQUEST_SEND_TIMING to request,
+            DiagnosticEventKind.GENERATION_STAGE to generation,
+        )) {
+            val allowed = expected + DiagnosticField.STEP_ID
+            assertEquals(allowed, sanitizeFields(kind, all.associateWith { DiagnosticValue.NumberValue(0) }).keys)
+            assertTrue(sanitizeFields(kind, all.associateWith { DiagnosticValue.NumberValue(-1) }).isEmpty())
+            assertTrue(sanitizeFields(kind, all.associateWith { DiagnosticValue.EnumValue("private") }).isEmpty())
+        }
+    }
+
+    @Test
+    fun requestWritesAndSummarySurviveDiskExportWithTheirCommonStepId() {
+        val root = Files.createTempDirectory("request-timing").toFile()
+        val writer = DiagnosticLogWriter(root)
+        try {
+            for (kind in listOf(DiagnosticEventKind.REQUEST_SEND_TIMING, DiagnosticEventKind.GENERATION_STAGE)) {
+                val fields = sanitizeFields(kind, mapOf(
+                    DiagnosticField.STAGE to DiagnosticValue.EnumValue("generation_summary"),
+                    DiagnosticField.STEP_ID to DiagnosticValue.NumberValue(1234),
+                    DiagnosticField.AUDIO_BYTES to DiagnosticValue.NumberValue(0),
+                    DiagnosticField.REQUEST_BODY_WRITE_MS to DiagnosticValue.NumberValue(650),
+                    DiagnosticField.PROVIDER to DiagnosticValue.EnumValue("openai_responses"),
+                ))
+                writer.append(DiagnosticRecord(sequence = 0, timestampMillis = 1, kind = kind, fields = fields))
+            }
+            writer.flushSync()
+            val rows = writer.readEventsJsonl().trim().lines().map {
+                (Json.parseToJsonElement(it) as JsonObject).getValue("fields") as JsonObject
+            }
+            assertEquals(2, rows.size)
+            assertTrue(rows.all { it["step_id"] == JsonPrimitive(1234L) })
+            assertEquals(JsonPrimitive(650L), rows.first()["request_body_write_ms"])
+            assertEquals(JsonPrimitive("openai_responses"), rows.first()["provider"])
+            assertEquals(JsonPrimitive(0L), rows.last()["audio_bytes"])
+        } finally {
+            writer.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun toolContextOnlyAcceptsKnownCodesInToolExecutionAndGenerationSummary() {
         val codes = mapOf(
             DiagnosticField.TOOL_EXPOSURE_MODE to listOf("native", "compact_proxy", "on_demand"),

@@ -1,0 +1,4 @@
+<resources>
+    <string name="mcp_reply_expand">Show %1$d earlier replies</string>
+    <string name="mcp_reply_collapse">Hide earlier replies</string>
+</resources>

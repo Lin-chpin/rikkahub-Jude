@@ -7,6 +7,7 @@ import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -18,6 +19,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.analytics.FirebaseAnalytics
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -275,6 +278,41 @@ class ChatVM(
         updateChecker.clearDownloadState(context)
     }
 
+    var imageQuoteRefresh by mutableIntStateOf(0)
+        private set
+
+    suspend fun imageQuoteConversation(ownerIds: Set<Uuid>): Conversation? {
+        val live = liveConversation.value.takeIf { it.id == _conversationId } ?: return null
+        if (!live.hasUnloadedCompressedNodes) return live
+        val missing = ownerIds.filter { it in live.compressedMessageNodeIds }
+        if (missing.isEmpty()) return live
+        val fetched = historyNodes(missing)
+        val latest = liveConversation.value.takeIf { it.id == _conversationId } ?: return null
+        val owners = latest.messageNodes.filter { it.id in ownerIds }
+        return latest.copy(messageNodes = owners + fetched.filter { node ->
+            node.id in latest.compressedMessageNodeIds && owners.none { it.id == node.id }
+        })
+    }
+
+    internal suspend fun historyNodes(ids: List<Uuid>): List<MessageNode> = try {
+        conversationRepo.getHistoryNodes(_conversationId, ids)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        chatService.addError(error, _conversationId)
+        emptyList()
+    }
+
+    internal suspend fun historyMatches(query: String): List<HistoryPreview> = withContext(Dispatchers.IO) {
+        val live = liveConversation.value
+        if (!live.hasUnloadedCompressedNodes) return@withContext emptyList()
+        searchArchivedMessages(
+            query, live.compressedMessageNodeIds,
+            search = { conversationRepo.searchHistoryNodeIds(_conversationId, it) },
+            fetch = ::historyNodes,
+        )
+    }
+
     internal fun sendDraft(answer: Boolean = true) = inputState.submitDraft { draft ->
         val id = _conversationId
         handleMessageSend(
@@ -284,7 +322,10 @@ class ChatVM(
             stickers = draft.stickers,
             onInputRejected = {
                 // 持久化失败可能晚于页面销毁，也可能在本次清空输入之前同步回调。
-                Handler(Looper.getMainLooper()).post { chatDrafts.restoreRejected(id, draft) }
+                Handler(Looper.getMainLooper()).post {
+                    chatDrafts.restoreRejected(id, draft)
+                    if (draft.quote?.image != null) imageQuoteRefresh++
+                }
             },
         )
     }
@@ -310,7 +351,7 @@ class ChatVM(
         stickers: List<Sticker> = emptyList(),
         onInputRejected: (() -> Unit)? = null,
     ) {
-        if (stickers.isEmpty() && content.isEmptyInputMessage()) return
+        if (stickers.isEmpty() && content.isEmptyInputMessage() && quote?.image == null) return
         analytics.logEvent("ai_send_message", null)
 
         chatService.sendMessage(
@@ -498,8 +539,13 @@ class ChatVM(
         }
     }
 
-    suspend fun forkMessage(message: UIMessage): Conversation {
-        return chatService.forkConversationAtMessage(_conversationId, message.id)
+    suspend fun forkMessage(message: UIMessage): Conversation? = try {
+        chatService.forkConversationAtMessage(_conversationId, message.id)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        chatService.addError(error, _conversationId)
+        null
     }
 
     fun deleteMessage(message: UIMessage) {
@@ -628,8 +674,8 @@ class ChatVM(
 
     fun generateTitle(conversation: Conversation, force: Boolean = false) {
         viewModelScope.launch {
-            val conversationFull = conversationRepo.getConversationById(conversation.id) ?: return@launch
-            chatService.generateTitle(_conversationId, conversationFull, force)
+            val inference = conversationRepo.getInferenceConversation(conversation.id) ?: return@launch
+            chatService.generateTitle(_conversationId, inference, force)
         }
     }
 
@@ -682,7 +728,7 @@ class ChatVM(
         }
     }
 
-    fun toggleMessageFavorite(node: MessageNode) {
+    fun toggleMessageFavorite(node: MessageNode, onChanged: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             val currentlyFavorited = favoriteRepository.isNodeFavorited(_conversationId, node.id)
             if (currentlyFavorited) {
@@ -698,6 +744,7 @@ class ChatVM(
                 ) ?: return@launch
             }
 
+            onChanged(!currentlyFavorited)
             chatService.updateConversationState(_conversationId) { currentConversation ->
                 currentConversation.copy(
                     messageNodes = currentConversation.messageNodes.map { existingNode ->

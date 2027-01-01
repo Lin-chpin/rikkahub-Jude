@@ -5,6 +5,9 @@ import java.lang.reflect.Proxy
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.McpJson
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -23,6 +26,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.ToolExecutionException
 import me.rerere.rikkahub.data.ai.mcp.*
 import me.rerere.rikkahub.data.datastore.Settings
@@ -374,6 +380,79 @@ class McpBackgroundPollingServiceTest {
         assertEquals(30L, queue.backoffPollSec)
         repeat(20) { queue.failed(pollingErrorCategory(ConnectException())) }
         assertEquals("consecutive_failures", queue.stopReason(2000))
+    }
+
+    @Test
+    fun suspendedTickCannotDelayReclaimOrAnotherEligibleBatch() = runBlocking {
+        val tick = launch { awaitCancellation() }
+        try {
+            val queue = McpPollingCoordinator(0)
+            val meta = buildJsonObject { put("hasMaterial", true); put("minInferenceIntervalSec", 5) }
+            queue.accept(meta, listOf(UIMessagePart.Text("first")), 0)
+            val batch = requireNotNull(queue.take(0, true))
+            queue.accept(meta, listOf(UIMessagePart.Text("next")), 1_000)
+            val worker = async { PollResult.PASS to 2_000L }
+            withTimeout(2_000) { awaitPollingChange(tick, worker, 45_000) }
+            val (result, finished) = worker.await()
+            queue.finishInference(result, batch, finished)
+            withTimeout(2_000) { awaitPollingChange(tick, null, 1L) }
+            assertTrue(tick.isActive)
+            assertEquals(listOf(UIMessagePart.Text("next")), queue.take(7_000, true))
+        } finally {
+            tick.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun preemptionDrainsTheOldRequestAndMergesUrgentInputsWithoutRefreshingFrames() = runBlocking {
+        val queue = McpPollingCoordinator(0)
+        val meta = buildJsonObject { put("hasMaterial", true) }
+        queue.accept(meta, listOf(UIMessagePart.Image("old")), 0)
+        val attempt = PollAttempt(requireNotNull(queue.takeBatch(0, true)))
+        val events = mutableListOf<String>()
+        val worker = async<Pair<PollResult, Long>>(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                events.add("drained")
+            }
+        }
+        val flight = RunningPoll(attempt, 0, worker)
+        try {
+            assertFalse(flight.yieldToUser(queue))
+            val messages = List(2) { UIMessagePart.Text("用户弹幕：$it") }
+            queue.accept(meta, messages.take(1), 16_000)
+            assertTrue(flight.yieldToUser(queue))
+            assertEquals(listOf("drained"), events)
+            assertFalse(attempt.beginCommit())
+            assertTrue(runCatching { attempt.beforeSend() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            queue.accept(meta, messages.drop(1), 16_001)
+            val urgent = requireNotNull(queue.takeBatch(16_002, true))
+            assertEquals(messages, urgent.urgentParts)
+            assertTrue(urgent.normalParts.isEmpty())
+            assertFalse(PollAttempt(urgent).preempt())
+        } finally {
+            worker.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun aSendOrCommitWinningTheRacePreventsCancellationAndReplay() = runBlocking {
+        val meta = buildJsonObject { put("hasMaterial", true) }
+        for (send in listOf(true, false)) {
+            val queue = McpPollingCoordinator(0)
+            queue.accept(meta, listOf(UIMessagePart.Text("first")), 0)
+            val attempt = PollAttempt(requireNotNull(queue.takeBatch(0, true)))
+            val job = CompletableDeferred<Pair<PollResult, Long>>()
+            val flight = RunningPoll(attempt, 0, job)
+            if (send) attempt.beforeSend() else assertTrue(attempt.beginCommit())
+            val urgent = UIMessagePart.Text("用户弹幕：下一条")
+            queue.accept(meta, listOf(urgent), 100)
+            assertFalse(flight.yieldToUser(queue))
+            assertTrue(job.complete(PollResult.PASS to 1000L))
+            queue.finishInference(PollResult.PASS, attempt.batch.parts, 1000, attempt.sent)
+            assertEquals(listOf(urgent), queue.take(4000, true))
+        }
     }
 
     @Test

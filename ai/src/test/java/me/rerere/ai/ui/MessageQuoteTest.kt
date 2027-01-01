@@ -10,6 +10,23 @@ import kotlin.uuid.Uuid
 
 class MessageQuoteTest {
     @Test
+    fun imageQuoteAndChoicesSurviveStorageWithoutCopyingTheSource() {
+        val old = Json.decodeFromString<MessageQuote>("""{"bodySnapshot":"earlier text"}""")
+        assertNull(old.image)
+        val image = old.copy(
+            sourceConversationId = Uuid.random(), sourceNodeId = Uuid.random(),
+            sourceMessageId = Uuid.random(), sourceRole = MessageRole.ASSISTANT,
+            image = ImageQuoteRef(2, 1, "call", "layout", 1, true, "content"),
+        )
+        val message = UIMessage.assistant("reply").copy(quote = image, imageChoices = listOf(image))
+        val encoded = Json.encodeToString(message)
+        assertEquals(message, Json.decodeFromString<UIMessage>(encoded))
+        assertEquals(emptyList<MessageQuote>(), Json.decodeFromString<UIMessage>(
+            Json.encodeToString(UIMessage.user("old")),
+        ).imageChoices)
+    }
+
+    @Test
     fun oldMessagesAndQuotedMessagesRoundTrip() {
         val old = UIMessage.user("reply")
         val original = Json.encodeToString(old)

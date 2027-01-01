@@ -1,0 +1,4 @@
+<resources>
+    <string name="mcp_reply_expand">展开之前的 %1$d 条</string>
+    <string name="mcp_reply_collapse">收起较早发言</string>
+</resources>

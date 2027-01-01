@@ -132,8 +132,8 @@ fun ChatMessage(
     lastMessage: Boolean = false,
     allowActions: Boolean = true,
     showGenerationSpeed: Boolean = true,
-    onFork: () -> Unit,
-    onRegenerate: () -> Unit,
+    onFork: (() -> Unit)?,
+    onRegenerate: (() -> Unit)?,
     onEdit: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
@@ -198,7 +198,8 @@ fun ChatMessage(
         return
     }
     if (hideThinkingAndToolCardsInChat && !loading && message.role == MessageRole.ASSISTANT &&
-        message.quote == null && chatVoiceReply == null && !pendingChatVoiceReply && message.translation == null &&
+        message.quote == null && message.imageChoices.isEmpty() &&
+        chatVoiceReply == null && !pendingChatVoiceReply && message.translation == null &&
         message.annotations.none { it is UIMessageAnnotation.UrlCitation || it is UIMessageAnnotation.StreamOutputStopped } &&
         !message.parts.hasChatDisplayContent(message.annotations, hideThinkingAndToolCards = true)
     ) {
@@ -349,6 +350,9 @@ fun ChatMessage(
             }
         }
 
+        if (message.role == MessageRole.ASSISTANT && message.imageChoices.isNotEmpty()) {
+            ChatImageChoices(message.imageChoices)
+        }
         if (message.role == MessageRole.ASSISTANT && onOpenMcpTaskRecord != null) {
             message.annotations.filterIsInstance<UIMessageAnnotation.McpTaskReplySource>().firstOrNull()?.let { source ->
                 Text(

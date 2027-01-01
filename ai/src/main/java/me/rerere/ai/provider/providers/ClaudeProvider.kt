@@ -56,14 +56,11 @@ import me.rerere.ai.util.streamProviderError
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
-import me.rerere.common.http.withoutAutomaticReplay
 import me.rerere.common.http.jsonPrimitiveOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import me.rerere.common.http.suppressContentLogs
 import me.rerere.common.http.privateRequestFailure
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -74,6 +71,7 @@ private const val TAG = "ClaudeProvider"
 private const val ANTHROPIC_VERSION = "2023-06-01"
 
 class ClaudeProvider(private val client: OkHttpClient, context: Context? = null) : Provider<ProviderSetting.Claude> {
+    private val generationClient = client.withRequestSendTiming()
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
 
     override suspend fun listModels(providerSetting: ProviderSetting.Claude): List<Model> =
@@ -118,24 +116,35 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         error("Claude provider does not support image generation")
     }
 
+    private fun prepareRequest(
+        providerSetting: ProviderSetting.Claude,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        stream: Boolean,
+    ) = prepareGenerationRequest(SendProvider.CLAUDE, params, payload = {
+        buildMessageRequest(providerSetting, messages, params, stream = stream)
+            .also { runCatching { params.onRequestPrepared?.invoke(it) } }
+    }) { body ->
+        val key = authenticate { keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()) }
+        Request.Builder()
+            .url("${providerSetting.baseUrl}/messages")
+            .headers(params.customHeaders.toHeaders())
+            .suppressContentLogs(params.suppressContentLogs)
+            .post(body)
+            .addHeader("x-api-key", key)
+            .addHeader("anthropic-version", ANTHROPIC_VERSION)
+            .apply { if (stream) addHeader("Content-Type", "application/json") }
+            .configureReferHeaders(providerSetting.baseUrl)
+            .build()
+    }
+
     override suspend fun generateText(
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): MessageChunk = withContext(Dispatchers.IO) {
-        val requestBody = buildMessageRequest(providerSetting, messages, params)
-        runCatching { params.onRequestPrepared?.invoke(requestBody) }
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/messages")
-            .headers(params.customHeaders.toHeaders())
-            .suppressContentLogs(params.suppressContentLogs)
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()).withoutAutomaticReplay())
-            .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
-            .addHeader("anthropic-version", ANTHROPIC_VERSION)
-            .configureReferHeaders(providerSetting.baseUrl)
-            .build()
-
-        client.newCall(request).await { response ->
+        val request = prepareRequest(providerSetting, messages, params, stream = false)
+        generationClient.newCall(request).await { response ->
             if (!response.isSuccessful) {
                 if (params.suppressContentLogs) {
                     val failure = privateRequestFailure(null, response.code, response)
@@ -177,18 +186,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): Flow<MessageChunk> = callbackFlow {
-        val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true)
-        runCatching { params.onRequestPrepared?.invoke(requestBody) }
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/messages")
-            .headers(params.customHeaders.toHeaders())
-            .suppressContentLogs(params.suppressContentLogs)
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()).withoutAutomaticReplay())
-            .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
-            .addHeader("anthropic-version", ANTHROPIC_VERSION)
-            .addHeader("Content-Type", "application/json")
-            .configureReferHeaders(providerSetting.baseUrl)
-            .build()
+        val request = prepareRequest(providerSetting, messages, params, stream = true)
 
         val streamBlocks = ClaudeStreamBlocks()
         val listener = object : EventSourceListener() {
@@ -273,7 +271,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
         }
 
-        val eventSource = EventSources.createFactory(client)
+        val eventSource = EventSources.createFactory(generationClient)
             .newEventSource(request, listener)
 
         awaitClose {

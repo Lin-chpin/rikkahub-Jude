@@ -50,11 +50,13 @@ object NotificationUtil {
         conversationId: Uuid,
         senderName: String,
         reply: String,
+        continuesReplyGroup: Boolean,
     ): Boolean = notify(context, CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID, MCP_REPLY_ID, mcpReplyTag(conversationId)) {
         title = senderName.ifBlank { context.getString(R.string.app_name) }
         content = reply
         category = NotificationCompat.CATEGORY_MESSAGE
         useBigTextStyle = true
+        onlyAlertOnce = continuesReplyGroup
         autoCancel = true
         useDefaults = true
         // PendingIntent identity ignores extras, so each conversation needs its own URI.

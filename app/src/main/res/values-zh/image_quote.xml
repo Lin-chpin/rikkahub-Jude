@@ -1,0 +1,15 @@
+<resources>
+    <string name="image_quote_action">引用这张图片</string>
+    <string name="image_quote_expired">原图已失效</string>
+    <string name="image_quote_loading">正在加载图片…</string>
+    <string name="image_quote_unavailable">原图不可用</string>
+    <string name="image_quote_view">查看大图</string>
+    <string name="image_quote_ordinal">第 %1$d 张</string>
+    <string name="image_quote_reattach">重新附图</string>
+    <string name="image_quote_draft">引用图片</string>
+    <string name="image_quote_photo">图片</string>
+    <string name="image_quote_locate">查看原消息</string>
+    <string name="image_quote_reviewed">已回看 1 张图片</string>
+    <string name="image_quote_review_title">回看记录</string>
+    <string name="image_quote_review_detail">本轮已读取当前对话中的这张原图。</string>
+</resources>

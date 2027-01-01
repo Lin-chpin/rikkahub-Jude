@@ -36,6 +36,12 @@ import kotlin.time.Duration.Companion.days
 private const val TAG = "OcrTransformer"
 internal const val OCR_FAILURE_MARKER = "[ERROR, OCR failed]"
 
+internal fun UIMessagePart.Image.ocrInput() = copy(metadata = null)
+
+// A thumbnail can reuse the original's description, but must never replace it for a later retry.
+internal fun UIMessagePart.Image.ocrCacheKey(): String =
+    if (historicalThumbnailBase64 == null) url else "history-thumbnail:$url"
+
 internal enum class OcrFailureStage { CONFIGURATION, REQUEST, RESPONSE, NO_TEXT }
 
 internal class OcrFailureException(
@@ -210,7 +216,9 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
             val startedAt = SystemClock.elapsedRealtime()
             Log.i(TAG, "performOcr: started route=$route provider=${provider.javaClass.simpleName} modelType=${model.type}")
             if (useCache) {
-                runCatching { cache.get(part.url) }.onFailure {
+                runCatching {
+                    cache.get(part.url) ?: if (part.historicalThumbnailBase64 != null) cache.get(part.ocrCacheKey()) else null
+                }.onFailure {
                     Log.w(TAG, "performOcr: cache read failed exception=${it::class.simpleName}")
                 }.getOrNull()?.let { cachedResult ->
                     Log.i(TAG, "performOcr: Using cached image OCR result")
@@ -225,7 +233,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
                     UIMessage.system(settings.ocrPrompt),
                     UIMessage(
                         role = MessageRole.USER,
-                        parts = listOf(UIMessagePart.Image(part.url))
+                        parts = listOf(part.ocrInput())
                     )
                 ),
                 params = TextGenerationParams(
@@ -257,7 +265,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
                 * The image_file_ocr tag contains a description of an image that the user uploaded to you, not the user's prompt.
             """.trimIndent()
 
-            if (useCache) runCatching { cache.put(part.url, ocrResult) }.onFailure {
+            if (useCache) runCatching { cache.put(part.ocrCacheKey(), ocrResult) }.onFailure {
                 Log.w(TAG, "performOcr: cache write failed exception=${it::class.simpleName}")
             }
             return ocrResult

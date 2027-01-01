@@ -13,6 +13,7 @@ internal data class RequestComposition(
     val imageBytes: Long,
     val toolDefinitionBytes: Long,
     val toolResultBytes: Long,
+    val audioBytes: Long = 0L,
 )
 
 internal fun JsonObject.requestComposition(): RequestComposition {
@@ -21,6 +22,7 @@ internal fun JsonObject.requestComposition(): RequestComposition {
         .sumOf { it.jsonUtf8Size() }
     var history = 0L
     var images = 0L
+    var audio = 0L
     var toolResults = 0L
 
     fun countPart(part: JsonElement) {
@@ -31,12 +33,14 @@ internal fun JsonObject.requestComposition(): RequestComposition {
         val block = part as? JsonObject ?: return
         val inlineMedia = (block["inlineData"] ?: block["inline_data"] ?: block["fileData"]
             ?: block["file_data"]) as? JsonObject
+        val mime = inlineMedia?.string("mimeType") ?: inlineMedia?.string("mime_type")
         when {
             block.string("type") in TOOL_RESULT_TYPES || "functionResponse" in block || "function_response" in block ->
                 toolResults += block.jsonUtf8Size()
-            block.string("type") in IMAGE_TYPES ||
-                (inlineMedia?.string("mimeType") ?: inlineMedia?.string("mime_type"))?.startsWith("image/") == true ->
+            block.string("type") in IMAGE_TYPES || mime?.startsWith("image/") == true ->
                 images += block.jsonUtf8Size()
+            block.string("type") in AUDIO_TYPES || mime?.startsWith("audio/") == true ->
+                audio += block.jsonUtf8Size()
             "text" in block || block.string("type") == "thinking" ->
                 history += block.jsonUtf8Size()
         }
@@ -63,6 +67,7 @@ internal fun JsonObject.requestComposition(): RequestComposition {
         systemBytes = system,
         historyTextBytes = history,
         imageBytes = images,
+        audioBytes = audio,
         toolDefinitionBytes = (request["tools"] ?: request["functions"])?.jsonUtf8Size() ?: 0L,
         toolResultBytes = toolResults,
     )
@@ -70,6 +75,7 @@ internal fun JsonObject.requestComposition(): RequestComposition {
 
 private val SYSTEM_ROLES = setOf("system", "developer")
 private val IMAGE_TYPES = setOf("image", "image_url", "input_image", "output_image")
+private val AUDIO_TYPES = setOf("audio", "audio_url", "input_audio")
 private val TOOL_RESULT_TYPES = setOf("tool_result", "function_call_output", "custom_tool_call_output")
 
 private fun JsonObject.string(key: String): String? = (get(key) as? JsonPrimitive)?.contentOrNull

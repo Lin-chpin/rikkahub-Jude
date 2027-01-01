@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.personal.heartbeat
 
+import android.content.Context
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.JsonObject
@@ -14,8 +15,9 @@ import me.rerere.rikkahub.data.mcp.takeTailLinesByBudget
 import me.rerere.rikkahub.data.mcp.mcpTaskSummaryPrompt
 import me.rerere.rikkahub.data.voice.voiceCallSummaryPrompt
 import me.rerere.rikkahub.data.mcp.appendRound
-import me.rerere.rikkahub.data.mcp.compactProgress
-import me.rerere.rikkahub.data.mcp.standaloneMcpTaskRecord
+import me.rerere.rikkahub.data.mcp.mcpTaskReplyCounts
+import me.rerere.rikkahub.data.mcp.mcpTaskReplySource
+import me.rerere.rikkahub.data.mcp.promptProgress
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -28,7 +30,9 @@ import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationHandler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpTool
+import me.rerere.rikkahub.data.ai.mcp.McpToolCallResult
 import me.rerere.rikkahub.data.ai.mcp.availableMcpTools
+import me.rerere.rikkahub.data.ai.mcp.endsCinemaTurn
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.withSearchToolsEnabled
 import me.rerere.rikkahub.data.ai.tools.runtime.ExecutionScope
@@ -40,12 +44,12 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.MemoryScope
-import me.rerere.rikkahub.data.model.messagesForGeneration
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.PollingState
 import me.rerere.rikkahub.data.voice.supportsImageInput
 import me.rerere.rikkahub.service.ChatService
-import me.rerere.rikkahub.service.canReceivePollingReply
 import me.rerere.rikkahub.service.VoiceCallSessionRegistry
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -103,6 +107,30 @@ internal fun formatPollingMaterial(batch: PollBatch, supportsImages: Boolean): L
     }
 }
 
+private const val MAX_RECENT_REPLIES = 3
+private const val MAX_RECENT_REPLY_CHARS = 1200
+
+internal fun Conversation.pollingHistory(taskId: String): List<UIMessage> {
+    val recent = mutableMapOf<Int, UIMessage>()
+    val archived = activeCompressedMessageNodeIds
+    var remaining = MAX_RECENT_REPLY_CHARS
+    // Allocate the budget newest first, then interleave with ordinary turns in their original order.
+    for (index in messageNodes.indices.reversed()) {
+        val node = messageNodes[index]
+        val message = node.currentMessage
+        if (node.id in archived || message.mcpTaskReplySource()?.taskId != taskId) continue
+        val text = message.toText().clipAtSafeBoundary(remaining)
+        if (text.isBlank()) continue
+        recent[index] = message.copy(parts = listOf(UIMessagePart.Text(text)), annotations = emptyList(), quote = null)
+        remaining -= text.length
+        if (remaining == 0 || recent.size == MAX_RECENT_REPLIES) break
+    }
+    return generationNodeIndices(pollingReplyIndices = recent.keys)
+        .map { recent[it] ?: messageNodes[it].currentMessage }
+        .filterNot { msg -> msg.getTools().any { !it.isExecuted } }
+        .toList()
+}
+
 internal class PollingRequest(
     val conversationId: Uuid,
     history: List<UIMessage>,
@@ -120,7 +148,7 @@ internal class PollingRequest(
         }
         appendLine("没有待回应的用户发言时，再优先关注最新画面或最新状态；平淡过渡、没有明显看点或无需干预时保持克制，直接输出 [PASS]，不要每轮都强行发弹幕或重复评价。")
         appendLine("正文回复会直接作为聊天消息发到当前窗口给用户。仅在需要保持静默、不打扰用户时（包括只执行工具）输出 [PASS]。")
-        appendLine("如有新剧情转折、任务阶段结果或报错结论，在回复末尾另附一行 <task_note>不超过160字的简短事实记录</task_note>，即使 [PASS] 也可附加。无新进展则不写。")
+        appendLine("每次向聊天发言时，在回复末尾另附一行 <task_note>不超过160字的简短事实记录</task_note>，概括本轮观察和回应要点，不要照抄发言原文。静默 [PASS] 时仅在有新剧情转折、任务阶段结果或报错结论时附加记录。")
         if (!otherContext.isNullOrBlank()) appendLine(otherContext)
         val recent = takeTailLinesByBudget(progress.orEmpty().lines(), maxChars = 1600)
         if (recent.any { it.isNotBlank() }) append("本场近期进展：\n" + recent.joinToString("\n"))
@@ -150,12 +178,27 @@ private fun extractToolActionPreview(args: JsonObject): String? = previewKeys.fi
 internal fun PollingSession.canUpdateCard(id: Uuid, previous: McpTaskRecord?): Boolean =
     !manuallyEnded && boundConversationId == id && (previous?.active ?: !cardSaved)
 
+internal suspend fun PollingSession.checkedState(
+    id: Uuid,
+    assistantId: Uuid,
+    load: suspend (Uuid, String) -> PollingState?,
+    available: suspend () -> Boolean,
+): PollingState? {
+    currentCoroutineContext().ensureActive()
+    val latest = load(id, taskId) ?: return null
+    if (latest.assistantId != assistantId || !latest.canReceive || !available()) return null
+    currentCoroutineContext().ensureActive()
+    return latest.takeIf { canUpdateCard(id, it.record) }
+}
+
 internal class PollingRound {
     private var usage = TokenUsage()
     private val steps = mutableListOf<McpTaskStepRecord>()
     private val notes = mutableListOf<String>()
     private var explicitPass = false
     var passed = false
+        private set
+    var endedByTool = false
         private set
     val hasRecord get() = replyText != null || usage.totalTokens > 0 || usage.cachedTokens > 0 || steps.isNotEmpty() || notes.isNotEmpty()
 
@@ -168,6 +211,13 @@ internal class PollingRound {
             totalTokens = usage.totalTokens + total,
         )
     }
+
+    suspend fun call(name: String, args: JsonObject, invoke: suspend () -> McpToolCallResult): List<UIMessagePart> =
+        execute(name, args) {
+            val result = invoke()
+            if (result.endsCinemaTurn(name)) endedByTool = true
+            result.parts
+        }
 
     suspend fun execute(name: String, args: JsonObject, invoke: suspend () -> List<UIMessagePart>): List<UIMessagePart> {
         val started = System.currentTimeMillis()
@@ -201,6 +251,11 @@ internal class PollingRound {
     private var replyText: String? = null
 
     fun complete(reply: String) {
+        if (endedByTool) {
+            // The post is already visible in the room. Do not publish pre-tool prose to chat.
+            passed = true
+            return
+        }
         val visible = taskNote.replace(reply) { match ->
             val note = match.groupValues[1].trim().replace(lineBreaks, " ").cardText(160)
             if (note.isNotEmpty()) notes += note
@@ -224,6 +279,7 @@ internal class PollingRound {
 
 internal suspend fun runPollingRound(
     timeoutMs: Long = 180_000L,
+    wakeLock: McpPollingWakeLock? = null,
     infer: suspend () -> PollResult,
     commit: suspend (PollResult?) -> Boolean,
 ): PollResult {
@@ -232,6 +288,7 @@ internal suspend fun runPollingRound(
     try {
         outcome = withTimeoutOrNull(timeoutMs) { infer() }
     } finally {
+        wakeLock?.close()
         // The model deadline must not cancel a first insert waiting for foreground generation.
         // The parent job still owns this wait so manual end and session changes can cancel it.
         delivered = commit(outcome)
@@ -240,6 +297,7 @@ internal suspend fun runPollingRound(
 }
 
 internal class McpPollingInference : KoinComponent {
+    private val context by inject<Context>()
     private val settings by inject<SettingsStore>()
     private val repository by inject<ConversationRepository>()
     private val memoryRepository by inject<MemoryRepository>()
@@ -268,34 +326,57 @@ internal class McpPollingInference : KoinComponent {
 
     suspend fun finish(window: Uuid, taskId: String) = chat.finishMcpTaskRecord(window, taskId)
 
-    suspend fun run(
-        target: PollTarget,
+    private suspend inline fun withInferenceLock(
         id: Uuid,
-        batch: PollBatch,
-        session: PollingSession,
-        stats: PollStats,
         sessionActive: () -> Boolean,
+        infer: (McpPollingWakeLock) -> PollResult,
     ): PollResult {
         if (!BackgroundGenerationGate.tryEnter(id)) return PollResult.BUSY
         try {
-            if (!idle(id)) return PollResult.BUSY
+            if (!idle(id) || !sessionActive()) return PollResult.BUSY
+            return McpPollingWakeLock.acquire(context).use(infer)
+        } catch (_: PollYield) {
+            return PollResult.BUSY
+        } finally {
+            BackgroundGenerationGate.leave(id)
+        }
+    }
+
+    suspend fun run(
+        target: PollTarget,
+        id: Uuid,
+        attempt: PollAttempt,
+        session: PollingSession,
+        stats: PollStats,
+        triggered: Long,
+        sessionActive: () -> Boolean,
+    ): PollResult {
+        val batch = attempt.batch
+        return withInferenceLock(id, sessionActive) { wakeLock ->
+            wakeLock.triggered(triggered, batch.queuedElapsedMs)
+            val conversation = wakeLock.readContext {
+                repository.getPersistedConversationVisibleOnly(id, stats = wakeLock.history)?.first
+            }
+                ?: return PollResult.BUSY
             val state = settings.settingsFlow.value
-            val conversation = repository.getConversationById(id) ?: return PollResult.BUSY
             val assistant = state.assistants.firstOrNull { it.id == conversation.assistantId }
                 ?: return PollResult.BUSY
             if (!target.enabled(state, assistant.id)) return PollResult.BUSY
-            if (!sessionActive() || !session.canUpdateCard(id, conversation.standaloneMcpTaskRecord(session.taskId)) ||
-                !conversation.canReceivePollingReply()
-            ) return PollResult.BUSY
+            // Compressed nodes may hide both the active card and the actual conversation tail.
+            suspend fun current() = session.checkedState(
+                id, assistant.id,
+                load = { window, task -> wakeLock.readGuard { repository.pollingState(window, task) } },
+                available = { idle(id) && sessionActive() && target.enabled(settings.settingsFlow.value, assistant.id) },
+            )
+            val initial = current() ?: return PollResult.BUSY
             val model = state.findModelById(assistant.chatModelId ?: state.chatModelId)
                 ?.withSearchToolsEnabled(state.enableWebSearch && assistant.webSearchEnabled) ?: return PollResult.FAILED
             val material = formatPollingMaterial(batch, model.supportsImageInput())
             if (material.isEmpty()) return PollResult.PASS
-            val history = conversation.messagesForGeneration().filterNot { msg -> msg.getTools().any { !it.isExecuted } }
             val request = PollingRequest(
                 id,
-                history,
-                conversation.standaloneMcpTaskRecord(session.taskId)?.compactProgress(),
+                conversation.pollingHistory(session.taskId),
+                initial.record?.promptProgress { conversation.mcpTaskReplyCounts() },
                 hasUrgentUserInput = batch.hasUrgent,
                 otherContext = listOfNotNull(
                     conversation.voiceCallSummaryPrompt(),
@@ -303,29 +384,25 @@ internal class McpPollingInference : KoinComponent {
                 ).joinToString("\n\n"),
             )
             val round = PollingRound()
-            suspend fun current(): Boolean {
-                currentCoroutineContext().ensureActive()
-                val latest = repository.getConversationById(id) ?: return false
-                return latest.assistantId == assistant.id && latest.canReceivePollingReply() &&
-                    session.canUpdateCard(id, latest.standaloneMcpTaskRecord(session.taskId)) &&
-                    idle(id) && sessionActive() && target.enabled(settings.settingsFlow.value, assistant.id)
-            }
-            return runPollingRound(infer = {
+            runPollingRound(wakeLock = wakeLock, infer = {
                 val memories = loadPollingMemories(assistant) { memoryRepository.getMemories(it) }
                 stats.memoriesLoaded = memories.size
-                val runtimeOptions = target.runtimeOptions { current() }
+                val runtimeOptions = target.runtimeOptions { current() != null }
                 val tools = toolFactory.createPollingTools(state, assistant, model, conversation, runtimeOptions) { server, name, args ->
                     val latest = settings.settingsFlow.value
                     val owner = latest.assistants.firstOrNull { it.id == assistant.id }
                     check(owner != null && pollingInferenceTools(latest, owner, target).any {
                         it.first == server && it.second.name == name
                     })
-                    round.execute(name, args) {
-                        manager.callToolWithMeta(
-                            server, name, args, suppressContentLogs = true, temporaryImages = true,
-                            backgroundAssistantId = assistant.id,
-                            sessionActive = { sessionActive() && target.enabled(it, assistant.id) && !VoiceCallSessionRegistry.isActive() },
-                        ).parts
+                    round.call(name, args) {
+                        wakeLock.measureTool {
+                            manager.callToolWithMeta(
+                                server, name, args, suppressContentLogs = true, temporaryImages = true,
+                                backgroundAssistantId = assistant.id,
+                                beforeSend = attempt::beforeSend,
+                                sessionActive = { sessionActive() && target.enabled(it, assistant.id) && !VoiceCallSessionRegistry.isActive() },
+                            )
+                        }
                     }
                 }
                 var output = emptyList<UIMessage>()
@@ -340,7 +417,13 @@ internal class McpPollingInference : KoinComponent {
                     conversationLorebookIds = conversation.lorebookIds,
                     requestSource = "McpPolling", onStepUsage = round::addUsage,
                     requestMessageParts = material, suppressContentLogs = true,
-                    requestMessagePartsEnabled = { if (!current()) throw PollYield() else true },
+                    requestMessagePartsEnabled = {
+                        if (current() == null) throw PollYield()
+                        wakeLock.modelStarted()
+                        true
+                    },
+                    onBeforeToolsStep = { wakeLock.modelFinished() },
+                    pollingTurnEnded = { round.endedByTool },
                     extraSystemPrompt = me.rerere.rikkahub.service.conversationToolPrompt(assistant),
                     runtimeUserContextPrompt = request.runtimeUserContextPrompt,
                     inputTransformers = listOf(TimeReminderTransformer, PromptInjectionTransformer, PlaceholderTransformer,
@@ -354,7 +437,7 @@ internal class McpPollingInference : KoinComponent {
                 if (round.hasRecord) {
                     val server = state.mcpServers.first { it.id == target.server }
                     val title = session.title?.cardText(128)
-                    val base = conversation.standaloneMcpTaskRecord(session.taskId) ?: McpTaskRecord(
+                    val base = initial.record ?: McpTaskRecord(
                         taskId = session.taskId, serverId = target.server.toString(),
                         serverName = server.commonOptions.name.ifBlank { target.tool }.cardText(128),
                         startedAtMs = session.startedAtMs,
@@ -366,7 +449,7 @@ internal class McpPollingInference : KoinComponent {
                         canUpdate = { session.canUpdateCard(id, it) },
                         canDeliver = {
                             outcome != null && sessionActive() && session.boundConversationId == id &&
-                                target.enabled(settings.settingsFlow.value, assistant.id)
+                                target.enabled(settings.settingsFlow.value, assistant.id) && attempt.beginCommit()
                         },
                     ) { previous, safe ->
                         val record = previous ?: base
@@ -378,17 +461,13 @@ internal class McpPollingInference : KoinComponent {
                         val action = when {
                             reply == null -> "no_reply"
                             !delivered -> "stale"
-                            else -> chat.notifyMcpTaskReply(id, assistant, reply)
+                            else -> chat.notifyMcpTaskReply(id, assistant, reply, saved.continuesReplyGroup)
                         }
                         stats.cardUpdated(saved.record, id, delivered, action)
                     }
                 }
                 delivered
             })
-        } catch (_: PollYield) {
-            return PollResult.BUSY
-        } finally {
-            BackgroundGenerationGate.leave(id)
         }
     }
 }

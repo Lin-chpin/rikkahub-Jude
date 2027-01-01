@@ -248,6 +248,7 @@ object DiagnosticBundleExporter {
             appendLine(contents.diagnosticsSnapshotJson)
             appendLine("=== 3. RECENT CRASHES (crashes.txt) ===")
             appendLine(contents.crashesText.ifEmpty { "(none)" })
+            generationTimingReport(contents.eventsJsonl)?.let { appendLine(it) }
             if (olderErrors.isNotEmpty()) {
                 appendLine("=== 4. OLDER ERRORS ===")
                 // Keep overflow in separate groups so an error burst cannot hide its first cause.
@@ -270,6 +271,7 @@ object DiagnosticBundleExporter {
             zip.writeEntry("events.jsonl", contents.eventsJsonl)
             zip.writeEntry("diagnostics_snapshot.json", contents.diagnosticsSnapshotJson)
             zip.writeEntry("crashes.txt", contents.crashesText)
+            generationTimingReport(contents.eventsJsonl)?.let { zip.writeEntry("generation_timing.txt", it) }
         }
     }
 

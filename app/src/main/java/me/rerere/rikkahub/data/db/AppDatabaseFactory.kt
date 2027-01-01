@@ -13,6 +13,7 @@ import me.rerere.rikkahub.data.db.migrations.Migration_23_24
 import me.rerere.rikkahub.data.db.migrations.Migration_24_25
 import me.rerere.rikkahub.data.db.migrations.Migration_25_26
 import me.rerere.rikkahub.data.db.migrations.Migration_26_27
+import me.rerere.rikkahub.data.db.migrations.Migration_31_32
 import me.rerere.rikkahub.data.db.migrations.Migration_6_7
 
 /** Shared schema, migrations and extensions for the app and staged backup validation. */
@@ -30,6 +31,7 @@ internal object AppDatabaseFactory {
                 Migration_24_25,
                 Migration_25_26,
                 Migration_26_27,
+                Migration_31_32,
             )
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onOpen(db: SupportSQLiteDatabase) {

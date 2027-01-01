@@ -55,7 +55,6 @@ import me.rerere.ai.util.safeProviderIdentifier
 import me.rerere.ai.util.safeFailureDiagnostic
 import me.rerere.ai.util.recordProviderFailure
 import me.rerere.ai.util.configureReferHeaders
-import me.rerere.ai.util.EncodedImage
 import me.rerere.ai.util.encodeAudioBase64
 import me.rerere.ai.util.encodeBase64
 import me.rerere.common.android.recordToolImages
@@ -144,6 +143,7 @@ class GoogleProvider(
     context: Context? = null,
     geminiOAuthTokenProvider: GeminiOAuthTokenProvider? = null,
 ) : Provider<ProviderSetting.Google> {
+    private val generationClient = client.withRequestSendTiming()
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
     private val geminiOAuthProvider = geminiOAuthTokenProvider?.let {
         GeminiOAuthProvider(client, it, this)
@@ -212,6 +212,31 @@ class GoogleProvider(
         }
     }
 
+    private suspend fun prepareRequest(
+        providerSetting: ProviderSetting.Google,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        stream: Boolean,
+    ) = prepareGenerationRequest(SendProvider.GOOGLE, params, payload = {
+        buildCompletionRequestBody(
+            messages,
+            params,
+            officialGoogleEndpoint = providerSetting.isOfficialGoogleEndpoint(),
+        ).also { runCatching { params.onRequestPrepared?.invoke(it) } }
+    }) { body ->
+        val prefix = if (providerSetting.vertexAI) "publishers/google/" else ""
+        val method = if (stream) "streamGenerateContent" else "generateContent"
+        val url = buildUrl(providerSetting, "${prefix}models/${params.model.modelId}:$method")
+        val request = Request.Builder()
+            .url(if (stream) url.newBuilder().addQueryParameter("alt", "sse").build() else url)
+            .headers(params.customHeaders.toHeaders())
+            .suppressContentLogs(params.suppressContentLogs)
+            .post(body)
+            .configureReferHeaders(providerSetting.baseUrl)
+            .build()
+        authenticate { transformRequest(providerSetting, request) }
+    }
+
     override suspend fun generateText(
         providerSetting: ProviderSetting.Google,
         messages: List<UIMessage>,
@@ -221,38 +246,8 @@ class GoogleProvider(
             return subscriptionProvider().generateText(messages, params)
         }
         return withContext(Dispatchers.IO) {
-            val requestBody = buildCompletionRequestBody(
-                messages,
-                params,
-                officialGoogleEndpoint = providerSetting.isOfficialGoogleEndpoint(),
-            )
-            runCatching { params.onRequestPrepared?.invoke(requestBody) }
-
-            val url = buildUrl(
-                providerSetting = providerSetting,
-                path = if (providerSetting.vertexAI) {
-                    "publishers/google/models/${params.model.modelId}:generateContent"
-                } else {
-                    "models/${params.model.modelId}:generateContent"
-                }
-            )
-
-            val request = transformRequest(
-                providerSetting = providerSetting,
-                request = Request.Builder()
-                    .url(url)
-                    .headers(params.customHeaders.toHeaders())
-                    .suppressContentLogs(params.suppressContentLogs)
-                    .post(
-                        json.encodeToString(requestBody)
-                            .toRequestBody("application/json".toMediaType())
-                            .withoutAutomaticReplay()
-                    )
-                    .configureReferHeaders(providerSetting.baseUrl)
-                    .build()
-            )
-
-            client.newCall(request).await { response ->
+            val request = prepareRequest(providerSetting, messages, params, stream = false)
+            generationClient.newCall(request).await { response ->
                 if (!response.isSuccessful) {
                     val failure = response.toHttpException(readFromPeekBody = params.suppressContentLogs)
                     failure.recordProviderFailure("google", params)
@@ -300,34 +295,7 @@ class GoogleProvider(
     ): Flow<MessageChunk> = if (providerSetting.authType == GoogleAuthType.GEMINI_SUBSCRIPTION) {
         subscriptionProvider().streamText(messages, params)
     } else callbackFlow {
-        val requestBody = buildCompletionRequestBody(
-            messages,
-            params,
-            officialGoogleEndpoint = providerSetting.isOfficialGoogleEndpoint(),
-        )
-        runCatching { params.onRequestPrepared?.invoke(requestBody) }
-
-        val url = buildUrl(
-            providerSetting = providerSetting,
-            path = if (providerSetting.vertexAI) {
-                "publishers/google/models/${params.model.modelId}:streamGenerateContent"
-            } else {
-                "models/${params.model.modelId}:streamGenerateContent"
-            }
-        ).newBuilder().addQueryParameter("alt", "sse").build()
-
-        val request = transformRequest(
-            providerSetting = providerSetting,
-            request = Request.Builder()
-                .url(url)
-                .headers(params.customHeaders.toHeaders())
-                .suppressContentLogs(params.suppressContentLogs)
-                .post(
-                    json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()).withoutAutomaticReplay()
-                )
-                .configureReferHeaders(providerSetting.baseUrl)
-                .build()
-        )
+        val request = prepareRequest(providerSetting, messages, params, stream = true)
 
         val terminal = AtomicBoolean(false)
         val diagnostics = params.responseDiagnostics
@@ -440,7 +408,7 @@ class GoogleProvider(
             }
         }
 
-        val eventSource = EventSources.createFactory(client)
+        val eventSource = EventSources.createFactory(generationClient)
                 .newEventSource(request, listener)
 
         awaitClose {
@@ -981,8 +949,7 @@ class GoogleProvider(
         }
 
         is UIMessagePart.Image -> {
-            val encoded = geminiThumbnailBase64?.let { EncodedImage(it, "image/jpeg") }
-                ?: encodeBase64(false).getOrNull()
+            val encoded = encodeBase64(false).getOrNull()
             encoded?.let {
                 buildJsonObject {
                     put("inlineData", buildJsonObject {

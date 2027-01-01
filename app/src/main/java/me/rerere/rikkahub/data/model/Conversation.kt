@@ -15,6 +15,8 @@ import java.time.Instant
 import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.mcp.isStandaloneMcpTaskRecord
 import me.rerere.rikkahub.data.mcp.mcpTaskRecord
+import me.rerere.rikkahub.data.mcp.finishedBefore
+import me.rerere.rikkahub.data.mcp.mcpTaskReplySource
 import me.rerere.rikkahub.data.voice.isStandaloneVoiceCallRecord
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.voiceCallSummaryRecordsForGeneration
@@ -47,6 +49,16 @@ data class Conversation(
     val hasUnloadedCompressedNodes: Boolean = false,
     @Transient
     val unloadedCompressedNodeCount: Int = 0,
+    @Transient
+    val unloadedGapsBefore: Set<Uuid> = emptySet(),
+    @Transient
+    val unloadedReplyPositions: List<Pair<Int, String>> = emptyList(),
+    @Transient
+    val storedNodeOrder: List<Uuid> = emptyList(),
+    @Transient
+    val unloadedTailPosition: Int = 0,
+    @Transient
+    val unloadedLastTurn: UIMessage? = null,
 ) {
     val files: List<Uri>
         get() {
@@ -100,6 +112,20 @@ data class Conversation(
     val hasCompressedMessages: Boolean
         get() = hasUnloadedCompressedNodes || activeCompressedMessageNodeIds.isNotEmpty()
 
+    // A hidden turn still separates two runs of replies from the same task.
+    internal fun gapsBeforeVisibleNodes(showCompressed: Boolean): Set<Uuid> {
+        if (hasUnloadedCompressedNodes) return unloadedGapsBefore
+        if (showCompressed || compressedMessageNodeIds.isEmpty()) return emptySet()
+        val hidden = activeCompressedMessageNodeIds
+        return buildSet {
+            for (index in 1 until messageNodes.size) {
+                if (messageNodes[index - 1].id in hidden && messageNodes[index].id !in hidden) {
+                    add(messageNodes[index].id)
+                }
+            }
+        }
+    }
+
     // Usage stamps must not change when the same archived rows are loaded into memory.
     internal val compressionContextNodeIds: Set<Uuid>
         get() = if (hasUnloadedCompressedNodes) compressedMessageNodeIds else activeCompressedMessageNodeIds
@@ -113,12 +139,7 @@ data class Conversation(
                 return emptySet()
             }
             val existingNodeIds = messageNodes.mapTo(mutableSetOf()) { it.id }
-            val activeIds = compressedMessageNodeIds.filterTo(mutableSetOf()) { it in existingNodeIds }
-            return if (activeIds.size < messageNodes.size) {
-                activeIds
-            } else {
-                activeIds - messageNodes.last().id
-            }
+            return compressedMessageNodeIds.filterTo(mutableSetOf()) { it in existingNodeIds }
         }
 
     fun normalizeCompressionState(): Conversation {
@@ -150,12 +171,6 @@ data class Conversation(
         keepRecentMessages: Int,
         includeVisibleCandidates: Boolean,
     ): List<MessageNode> {
-        val recoveryCandidates = if (compressedSummary.isNullOrBlank()) {
-            val activeIds = activeCompressedMessageNodeIds
-            messageNodes.filter { it.id in activeIds }
-        } else {
-            emptyList()
-        }
         val olderVisibleCandidates = if (includeVisibleCandidates) {
             val retainedStart = (visibleCandidates.size - keepRecentMessages.coerceAtLeast(1)).coerceAtLeast(0)
             // 保留数量是下限；把切点退回用户轮次开头，避免拆开工具调用及其续轮。
@@ -165,7 +180,7 @@ data class Conversation(
         } else {
             emptyList()
         }
-        return recoveryCandidates + olderVisibleCandidates
+        return olderVisibleCandidates.filterNot { it.id in compressedMessageNodeIds }
     }
 
     /**
@@ -190,7 +205,7 @@ data class Conversation(
         if (
             normalized.compressedSummary != expectedSummary ||
             normalized.compressedSummaryStateJson != expectedSummaryStateJson ||
-            normalized.activeCompressedMessageNodeIds != expectedCompressedNodeIds
+            normalized.compressionContextNodeIds != expectedCompressedNodeIds
         ) {
             return null
         }
@@ -216,36 +231,61 @@ data class Conversation(
         return normalized.copy(
             compressedSummary = newSummary,
             compressedSummaryStateJson = newSummaryStateJson,
-            compressedMessageNodeIds = normalized.activeCompressedMessageNodeIds + applicableNodeIds,
+            compressedMessageNodeIds = normalized.compressionContextNodeIds + applicableNodeIds,
             autoCompressConfig = newAutoCompressConfig ?: normalized.autoCompressConfig,
         ).normalizeCompressionState().withCompressionUndoSnapshotFrom(normalized)
     }
 
-    /**
-     * Remaps compression metadata when a visible message prefix is copied into a fork.
-     * A fork created inside compressed history cannot reuse the rolling summary because
-     * that summary may contain messages that occur after the selected fork point.
-     */
-    fun compressionStateForFork(
-        targetNodeId: Uuid,
-        copiedNodeIdsBySourceId: Map<Uuid, Uuid>,
-    ): ConversationForkCompressionState {
-        val activeCompressedNodeIds = activeCompressedMessageNodeIds
-        if (compressedSummary.isNullOrBlank() || targetNodeId in activeCompressedNodeIds) {
-            return ConversationForkCompressionState()
-        }
+    internal fun forkPrefix(messageId: Uuid): List<MessageNode> {
+        val end = messageNodes.indexOfFirst { node -> node.currentMessage.id == messageId }
+        require(end >= 0 && messageNodes[end].id !in compressedMessageNodeIds) { "Unavailable fork point" }
+        val point = messageNodes[end]
+        val historical = end < messageNodes.lastIndex ||
+            (hasUnloadedCompressedNodes && storedNodeOrder.indexOf(point.id) in 0 until storedNodeOrder.lastIndex)
+        return messageNodes.take(end + 1).filter { node ->
+            node.id !in compressedMessageNodeIds && (!historical || node.messages.all {
+                it.mcpTaskRecord()?.finishedBefore(point.currentMessage) != false
+            })
+        }.also { require(it.lastOrNull()?.id == point.id) { "Unavailable fork point" } }
+    }
 
-        val remappedCompressedNodeIds = activeCompressedNodeIds
-            .mapNotNullTo(mutableSetOf()) { copiedNodeIdsBySourceId[it] }
-        if (remappedCompressedNodeIds.isEmpty()) {
-            return ConversationForkCompressionState()
-        }
-
-        return ConversationForkCompressionState(
-            summary = compressedSummary,
-            summaryStateJson = compressedSummaryStateJson,
-            compressedNodeIds = remappedCompressedNodeIds,
+    // This destructive edit runs only after the persistence layer has restored the full order.
+    internal fun truncateAtUser(messageId: Uuid): Conversation {
+        check(!hasUnloadedCompressedNodes)
+        val end = messageNodes.indexOfFirst { it.currentMessage.id == messageId }
+        require(end >= 0 && messageNodes[end].currentMessage.role == MessageRole.USER &&
+            messageNodes[end].id !in compressedMessageNodeIds)
+        val retained = messageNodes.take(end + 1)
+        val ids = retained.mapTo(hashSetOf()) { it.id }
+        val covered = compressedMessageNodeIds.intersect(ids)
+        if (covered == compressedMessageNodeIds) return copy(messageNodes = retained)
+        return copy(
+            messageNodes = retained, compressedMessageNodeIds = covered,
+            compressedSummary = null, compressedSummaryStateJson = null, compressionUndoSnapshot = null,
         )
+    }
+
+    internal fun summaryForRequest(range: ClosedRange<Int>?): String? {
+        if (range == null) return compressedSummary
+        val target = messageNodes.getOrNull(range.endInclusive + 1) ?: return null
+        return compressionStateForFork(target.id).summary
+    }
+
+    fun compressionStateForFork(targetNodeId: Uuid): ConversationForkCompressionState {
+        if (compressedSummary.isNullOrBlank() || targetNodeId in compressedMessageNodeIds ||
+            messageNodes.none { it.id == targetNodeId }
+        ) return ConversationForkCompressionState()
+        // A summary spanning an interleaved later turn would reveal the future in this fork.
+        val order = if (hasUnloadedCompressedNodes) {
+            if (storedNodeOrder.isEmpty()) return ConversationForkCompressionState()
+            val stored = storedNodeOrder.toHashSet()
+            storedNodeOrder + messageNodes.mapNotNull { it.id.takeUnless(stored::contains) }
+        } else messageNodes.map { it.id }
+        val index = order.indexOf(targetNodeId)
+        if (index < 0 || order.drop(index + 1).any { it in compressedMessageNodeIds }) {
+            return ConversationForkCompressionState()
+        }
+        return ConversationForkCompressionState(summary = compressedSummary, summaryStateJson = compressedSummaryStateJson)
     }
 
     fun getMessageNodeByMessage(message: UIMessage): MessageNode? {
@@ -280,7 +320,8 @@ data class Conversation(
             messageNodes = updatedNodes,
             compressedSummary = if (removesCompressedContext) null else compressedSummary,
             compressedSummaryStateJson = if (removesCompressedContext) null else compressedSummaryStateJson,
-            compressedMessageNodeIds = if (removesCompressedContext) emptySet() else compressedMessageNodeIds,
+            compressedMessageNodeIds = if (updatedTargetNode == null) compressedMessageNodeIds - targetNode.id else compressedMessageNodeIds,
+            compressionUndoSnapshot = if (removesCompressedContext) null else compressionUndoSnapshot,
         )
     }
 
@@ -346,7 +387,10 @@ data class Conversation(
         voiceCallSummaryRecordsForGeneration(range).flatMapTo(mutableSetOf()) { it.messageIds }
 
     // Request history, positional writes and regeneration must count exactly the same nodes.
-    internal fun generationNodeIndices(range: ClosedRange<Int>? = null): Sequence<Int> {
+    internal fun generationNodeIndices(
+        range: ClosedRange<Int>? = null,
+        pollingReplyIndices: Set<Int> = emptySet(),
+    ): Sequence<Int> {
         val archived = activeCompressedMessageNodeIds
         val hidden = summarizedVoiceCallMessageIds(range)
         val indices = range?.let { it.start..it.endInclusive } ?: messageNodes.indices
@@ -354,6 +398,7 @@ data class Conversation(
             val node = messageNodes[index]
             node.id !in archived && !node.currentMessage.isStandaloneVoiceCallRecord() &&
                 !node.currentMessage.isStandaloneMcpTaskRecord() &&
+                (node.currentMessage.mcpTaskReplySource() == null || index in pollingReplyIndices) &&
                 (hidden.isEmpty() || node.currentMessage.id.toString() !in hidden)
         }
     }
@@ -424,6 +469,24 @@ data class ConversationForkCompressionState(
 
 fun Conversation.messagesForGeneration(messageRange: ClosedRange<Int>? = null): List<UIMessage> {
     return generationNodeIndices(messageRange).map { messageNodes[it].currentMessage }.toList()
+}
+
+// With a polling reply removed from the tail, an older assistant message could otherwise be
+// continued in place instead of creating a new alternative on the requested node.
+internal fun Conversation.regenerationFollowsPollingReply(range: ClosedRange<Int>?, previous: UIMessage?): Boolean {
+    if (range == null || previous?.role != MessageRole.ASSISTANT) return false
+    for (index in range.endInclusive downTo range.start) {
+        val message = messageNodes[index].currentMessage
+        if (message.id == previous.id) return false
+        if (message.mcpTaskReplySource() != null) return true
+    }
+    return false
+}
+
+internal fun List<MessageNode>.gapsFromStoredIndices(indices: List<Int>): Set<Uuid> = buildSet {
+    for (index in 1 until indices.size) {
+        if (indices[index] > indices[index - 1] + 1) add(this@gapsFromStoredIndices[index].id)
+    }
 }
 
 @Serializable

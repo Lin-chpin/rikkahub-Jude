@@ -1,10 +1,20 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.files.copyWithForkedFiles
 import me.rerere.rikkahub.data.model.messagesForGeneration
+import me.rerere.rikkahub.data.model.regenerationFollowsPollingReply
 import me.rerere.rikkahub.data.voice.voiceCallSummaryPrompt
 import me.rerere.rikkahub.data.voice.withStandaloneVoiceCallSummary
 import org.junit.Assert.assertNull
@@ -66,7 +76,7 @@ class ConversationStreamProjectionTest {
         assertNull(archived.voiceCallSummaryPrompt())
         assertEquals(listOf(question, retry), archived.messagesForGeneration())
         assertEquals(fork.messageNodes, archived.messageNodes)
-        assertEquals(selection.messages, archived.copy(compressedSummary = null).selectCompressionHistory(2, false).messages)
+        assertEquals(emptyList<UIMessage>(), archived.copy(compressedSummary = null).selectCompressionHistory(2, false).messages)
     }
 
     @Test
@@ -92,6 +102,48 @@ class ConversationStreamProjectionTest {
         assertEquals(listOf(keep.currentMessage), saved.messagesForGeneration())
         assertEquals("Call 1: second", saved.voiceCallSummaryPrompt()!!.lines().last())
         assertEquals(saved.messageNodes.takeLast(4), saved.visibleMessageNodes)
+    }
+
+    @Test
+    fun pollingHistorySurvivesAppendingRegenerationForkingAndToolFlush() {
+        val question = UIMessage.user("question")
+        val answer = UIMessage.assistant("answer")
+        val start = listOf(MessageNode.of(question), MessageNode.of(answer))
+        val replies = List(12) {
+            MessageNode.of(UIMessage.assistant("poll $it").copy(
+                annotations = listOf(UIMessageAnnotation.McpTaskReplySource("task", "server")),
+            ))
+        }
+        val base = Conversation.ofId(Uuid.random(), messages = start + replies)
+        val input = base.messagesForGeneration()
+        assertEquals(listOf(question, answer), input)
+        assertNull(base.visibleMessageNodeIndexAt(input.size))
+        val initial = UIMessage.assistant("new")
+        val projection = ConversationStreamProjection()
+        val opened = projection.publish(base, input + initial, 1)
+        assertEquals(base.messageNodes, opened.messageNodes.dropLast(1))
+        assertEquals(base.messageNodes, base.updateCurrentMessages(input + initial).messageNodes.dropLast(1))
+        val tool = UIMessagePart.Tool(toolCallId = "t", toolName = "lookup", input = "{}",
+            output = listOf(UIMessagePart.Text("result")))
+        val finished = initial.copy(parts = listOf(tool))
+        val next = UIMessage.assistant("after tool")
+        val flushed = projection.publish(opened, input + finished + next, 2, force = true)
+        assertEquals(base.messageNodes, flushed.messageNodes.dropLast(2))
+        assertEquals(input + finished + next, flushed.messagesForGeneration())
+        val range = 0 until base.messageNodes.size
+        val retry = UIMessage.assistant("retry")
+        assertEquals(true, flushed.regenerationFollowsPollingReply(range, answer))
+        assertEquals(false, flushed.regenerationFollowsPollingReply(null, answer))
+        assertEquals(false, flushed.regenerationFollowsPollingReply(0 until flushed.messageNodes.lastIndex, finished))
+        val regenerated = ConversationStreamProjection().publish(flushed, flushed.messagesForGeneration(range) + retry, 3)
+        assertEquals(base.messageNodes, regenerated.messageNodes.take(base.messageNodes.size))
+        assertEquals(listOf(finished, retry), regenerated.messageNodes[base.messageNodes.size].messages)
+        assertEquals(next, regenerated.messageNodes.last().currentMessage)
+        val fork = regenerated.copy(messageNodes = regenerated.messageNodes.dropLast(1).map { node ->
+            node.copy(id = Uuid.random(), messages = node.messages.map { it.copyWithForkedFiles { url -> url } })
+        })
+        assertEquals(input + retry, fork.messagesForGeneration())
+        assertEquals(replies.map { it.currentMessage }, fork.currentMessages.drop(2).dropLast(1))
     }
 
     @Test
@@ -161,5 +213,133 @@ class ConversationStreamProjectionTest {
         val updated = projection.publish(opening, listOf(completed), nowNanos = 3, force = true)
 
         assertEquals(listOf(completed), updated.currentMessages)
+    }
+
+    @Test
+    fun stalledLongConversationPublishesOnlyTheLatestSnapshotAtTheOriginalDeadline() =
+        withPendingFrame(List(1000) { UIMessage.user("history $it") }) {
+            val latest = first.copy(parts = listOf(UIMessagePart.Text("First and second")))
+            send(25_000_000L, first.copy(parts = listOf(UIMessagePart.Text("First and"))))
+            send(49_000_000L, latest)
+            assertEquals(history + first, session.state.value.currentMessages)
+            assertEquals(listOf(first), published)
+            assertEquals(listOf(40L), waits)
+
+            expire(atNanos = 56_100_000L)
+
+            assertEquals(history + latest, session.state.value.currentMessages)
+            assertEquals(listOf(first, latest), published)
+
+            val resumed = first.copy(parts = listOf(UIMessagePart.Text("First and second and third")))
+            send(62_100_000L, resumed)
+            assertEquals(listOf(40L, 44L), waits)
+            assertEquals(history + latest, session.state.value.currentMessages)
+            expire(atNanos = 106_100_000L)
+            assertEquals(history + resumed, session.state.value.currentMessages)
+            assertEquals(listOf(first, latest, resumed), published)
+        }
+
+    @Test
+    fun forcedFlushInvalidatesThePendingFrame() = withPendingFrame {
+        val completed = first.copy(parts = listOf(UIMessagePart.Text("Final")))
+        session.updateGenerationState(owner) {
+            projection.publish(it, listOf(completed), nowNanos = 20_000_000L, force = true)
+        }
+        expire()
+        assertEquals(listOf(completed), session.state.value.currentMessages)
+        assertEquals(listOf(first), published)
+    }
+
+    @Test
+    fun nextMessageInvalidatesThePendingFrame() = withPendingFrame {
+        val completed = first.copy(parts = listOf(UIMessagePart.Text("Final")))
+        val next = UIMessage.assistant("Next")
+        send(20_000_000L, completed, next)
+        expire()
+        assertEquals(listOf(completed, next), session.state.value.currentMessages)
+        assertEquals(listOf(first, next), published)
+    }
+
+    @Test
+    fun replacementGenerationCannotBeOverwrittenByThePreviousTimer() = withPendingFrame {
+        val replacement = Job()
+        session.setJob(replacement)
+        val retry = UIMessage.assistant("Retry")
+        ConversationStreamProjection().publishStreaming(scope, session, replacement, listOf(retry))
+        val replaced = session.state.value
+        assertEquals(listOf(retry), replaced.currentMessages)
+        expire()
+        assertSame(replaced, session.state.value)
+        assertEquals(listOf(first), published)
+    }
+
+    @Test
+    fun cancelledGenerationCannotPublishItsPendingFrame() = withPendingFrame {
+        // During cancellation cleanup, the session still points at the inactive generation.
+        val finish = CompletableDeferred<Unit>()
+        CoroutineScope(scope.coroutineContext + owner).launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { finish.await() }
+        }
+        try {
+            owner.cancel()
+            expire()
+            assertSame(owner, session.getJob())
+            assertEquals(listOf(first), session.state.value.currentMessages)
+            assertEquals(listOf(first), published)
+        } finally {
+            finish.complete(Unit)
+            owner.join()
+        }
+    }
+
+    private fun withPendingFrame(
+        history: List<UIMessage> = emptyList(),
+        test: suspend Stream.() -> Unit,
+    ) = runBlocking {
+        val stream = Stream(this, history)
+        try {
+            stream.send(0L, stream.first)
+            stream.send(10_100_000L, stream.first.copy(parts = listOf(UIMessagePart.Text("First a"))))
+            assertEquals(listOf(40L), stream.waits)
+            stream.test()
+        } finally {
+            stream.session.cleanup()
+        }
+    }
+
+    private class Stream(val scope: CoroutineScope, val history: List<UIMessage>) {
+        val first = UIMessage.assistant("First")
+        val owner = Job()
+        val session = Conversation.ofId(Uuid.random(), messages = history.map { MessageNode.of(it) }).let { base ->
+            ConversationSession(base.id, base, scope) {}.apply {
+                replaceState(base)
+                setJob(owner)
+            }
+        }
+        val published = mutableListOf<UIMessage>()
+        val waits = mutableListOf<Long>()
+        private var nowNanos = 0L
+        private var deadline = CompletableDeferred<Unit>()
+        val projection = ConversationStreamProjection(
+            nanoTime = { nowNanos },
+            waitMillis = { millis ->
+                waits += millis
+                deadline.await()
+            },
+        )
+
+        suspend fun send(atNanos: Long, vararg replies: UIMessage) {
+            nowNanos = atNanos
+            projection.publishStreaming(scope, session, owner, history + replies) { published += it }
+            yield()
+        }
+
+        suspend fun expire(atNanos: Long = 50_100_000L) {
+            nowNanos = atNanos
+            val due = deadline
+            deadline = CompletableDeferred()
+            due.complete(Unit)
+            yield()
+        }
     }
 }

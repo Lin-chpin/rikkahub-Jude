@@ -13,6 +13,7 @@ import me.rerere.rikkahub.service.stickerMarker
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.voice.chatVoiceReply
 import me.rerere.rikkahub.data.mcp.isStandaloneMcpTaskRecord
+import me.rerere.rikkahub.data.mcp.mcpTaskReplySource
 import me.rerere.rikkahub.data.voice.voiceCallRecord
 import me.rerere.rikkahub.data.voice.withEditedChatVoiceReplySegments
 import kotlin.uuid.Uuid
@@ -22,10 +23,20 @@ internal data class ChatMessageDisplayItem(
     val sourceNodes: List<MessageNode>,
     val showActions: Boolean,
     val showGenerationSpeed: Boolean,
+    val pollingGroup: Boolean = false,
 )
 
 internal fun List<ChatMessageDisplayItem>.indexOfChatNode(nodeId: Uuid): Int =
     indexOfFirst { item -> item.sourceNodes.any { it.id == nodeId } }
+
+internal fun ChatMessageDisplayItem.pollingQuote(
+    conversation: Conversation,
+    origin: MessageNode,
+    render: (String) -> String = { it },
+): MessageQuote? {
+    if (!pollingGroup || sourceNodes.none { it.id == origin.id }) return null
+    return conversation.buildUserQuote(origin.id, origin.currentMessage.id, render = render)
+}
 
 // A grouped row borrows its first node ID and last message ID. Only real pairs can be located.
 internal fun ChatMessageDisplayItem.buildQuote(
@@ -33,6 +44,7 @@ internal fun ChatMessageDisplayItem.buildQuote(
     segment: String?,
     render: (String) -> String = { it },
 ): MessageQuote? {
+    if (pollingGroup) return null
     if (sourceNodes.size == 1) return conversation.buildUserQuote(node.id, node.currentMessage.id, segment, render)
     val sources = sourceNodes.mapNotNull { source ->
         conversation.buildUserQuote(source.id, source.currentMessage.id, render = render)
@@ -42,12 +54,28 @@ internal fun ChatMessageDisplayItem.buildQuote(
     return target.copy(bodySnapshot = segment ?: sources.joinToString("\n\n") { it.bodySnapshot })
 }
 
-internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessageDisplayItem> {
+internal fun List<MessageNode>.groupAssistantToolContinuations(
+    groupPolling: Boolean = true,
+    gapsBefore: Set<Uuid> = emptySet(),
+): List<ChatMessageDisplayItem> {
     val result = mutableListOf<ChatMessageDisplayItem>()
     var index = 0
     while (index < size) {
         val firstNode = this[index]
         val firstMessage = firstNode.currentMessage
+        val taskId = firstMessage.mcpTaskReplySource()?.taskId
+        if (groupPolling && taskId != null) {
+            val start = index++
+            while (index < size && this[index].id !in gapsBefore &&
+                this[index].currentMessage.mcpTaskReplySource()?.taskId == taskId
+            ) index++
+            // Keep the first row key stable as new replies arrive. Actions always target a real source.
+            result += ChatMessageDisplayItem(
+                firstNode, subList(start, index).toList(),
+                showActions = false, showGenerationSpeed = false, pollingGroup = true,
+            )
+            continue
+        }
         if (!firstMessage.hasAssistantToolStep()) {
             result += ChatMessageDisplayItem(
                 firstNode,
@@ -64,7 +92,7 @@ internal fun List<MessageNode>.groupAssistantToolContinuations(): List<ChatMessa
         while (index < size) {
             val candidate = this[index]
             val message = candidate.currentMessage
-            if (!message.canContinueToolTurn(firstMessage.modelId)) break
+            if (candidate.id in gapsBefore || !message.canContinueToolTurn(firstMessage.modelId)) break
             continuationNodes += candidate
             index++
             if (!message.hasAssistantToolStep()) break
@@ -144,15 +172,16 @@ private fun List<UIMessage>.aggregateUsage(): TokenUsage? {
     )
 }
 
-private fun UIMessage.hasAssistantToolStep(): Boolean =
+internal fun UIMessage.hasAssistantToolStep(): Boolean =
     role == MessageRole.ASSISTANT &&
         modelId != null &&
+        mcpTaskReplySource() == null &&
         !isHeartbeatProactiveMessage() &&
         !isStandaloneMcpTaskRecord() &&
         voiceCallRecord() == null &&
         parts.any { it is UIMessagePart.Tool }
 
-private fun UIMessage.canContinueToolTurn(expectedModelId: kotlin.uuid.Uuid?): Boolean =
+internal fun UIMessage.canContinueToolTurn(expectedModelId: kotlin.uuid.Uuid?): Boolean =
     role == MessageRole.ASSISTANT &&
         modelId == expectedModelId &&
         annotations.none { it is UIMessageAnnotation.McpTaskReplySource } &&
@@ -176,6 +205,18 @@ private fun UIMessage.isToolOnlyAssistantMessage(): Boolean =
                 else -> false
             }
         }
+
+// A detached page can be older than the live node. Only apply a selection or a new edit,
+// never replace the stored variants, translations or favorite state with the display snapshot.
+internal fun MessageNode.applyDisplayedUpdate(update: MessageNode): MessageNode {
+    val selected = update.messages.getOrNull(update.selectIndex) ?: return this
+    val index = messages.indexOfFirst { it.id == selected.id }
+    if (index >= 0) return copy(selectIndex = index)
+    if (update.messages.size != messages.size + 1 || update.selectIndex != messages.size ||
+        messages.indices.any { messages[it].id != update.messages[it].id }
+    ) return this
+    return copy(messages = messages + selected, selectIndex = messages.size)
+}
 
 internal fun resolveGroupedNodeUpdate(
     sourceNodes: List<MessageNode>,

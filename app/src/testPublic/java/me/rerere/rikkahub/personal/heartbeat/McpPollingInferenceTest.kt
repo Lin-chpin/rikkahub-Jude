@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.personal.heartbeat
 
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import io.modelcontextprotocol.kotlin.sdk.types.McpJson
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -11,10 +17,16 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpTool
+import me.rerere.rikkahub.data.ai.mcp.toMcpToolCallResult
+import me.rerere.rikkahub.data.ai.executeGenerationTools
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.runtime.ExecutionScope
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.messagesForGeneration
+import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.data.repository.PollingState
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -52,6 +64,182 @@ class McpPollingInferenceTest {
     private val base = McpTaskRecord("task", "server", "观察", startedAtMs = 0)
 
     @Test
+    fun eachGuardChecksTheLiveOwnerTailAndHiddenCard() = runBlocking {
+        val id = Uuid.random()
+        val owner = Uuid.random()
+        val session = PollingSession(0).apply { bind(id) }
+        val hidden = base.copy(taskId = session.taskId)
+        val active = PollingState(assistantId = owner, canReceive = true, record = hidden)
+        var latest: PollingState? = active.copy(record = null)
+        var available = true
+        var reads = 0
+        suspend fun current() = session.checkedState(id, owner, load = { window, task ->
+            assertEquals(id, window)
+            assertEquals(session.taskId, task)
+            reads++
+            latest
+        }, available = { available })
+
+        assertNotNull(current())
+        session.cardSaved = true
+        assertNull(current())
+        latest = active
+        assertSame(hidden, current()?.record)
+        latest = active.copy(canReceive = false)
+        assertNull(current())
+        latest = active.copy(assistantId = Uuid.random())
+        assertNull(current())
+        latest = active.copy(record = hidden.copy(active = false))
+        assertNull(current())
+        latest = active
+        available = false
+        assertNull(current())
+        available = true
+        latest = null
+        assertNull(current())
+        assertEquals(8, reads)
+    }
+
+    @Test
+    fun oneBatchLeaseCoversReadsAndToolRoundsButEndsBeforeCommit() = runBlocking {
+        var held = false
+        var released = 0
+        var time = 0L
+        val reports = mutableListOf<String>()
+        val result = McpPollingWakeLock(
+            acquire = { assertEquals(210_000L, it); held = true },
+            held = { held },
+            release = { held = false; released++ },
+            elapsed = { time }, uptime = { time / 2 }, report = { reports.add(it) },
+        ).use { lock ->
+            lock.triggered(0, -100)
+            lock.readContext { assertTrue(held); time += 10 }
+            runPollingRound(wakeLock = lock, infer = {
+                repeat(2) {
+                    lock.readGuard { assertTrue(held); time += 2 }
+                    lock.modelStarted()
+                    time += 3
+                    lock.modelFinished()
+                    lock.measureTool { assertTrue(held); time += 2 }
+                }
+                PollResult.REPLIED
+            }) {
+                assertFalse(held)
+                time += 500
+                true
+            }
+        }
+        assertEquals(PollResult.REPLIED, result)
+        assertEquals(1, released)
+        val line = reports.single()
+        assertTrue(line.contains("elapsedMs=24 uptimeMs=12 sleepMs=12"))
+        assertTrue(line.contains("contextMs=10 guardMs=4 guards=2"))
+        assertTrue(line.contains("queuedMs=100"))
+        assertTrue(line.contains("models=2 modelMs=6 tools=2 toolMs=4"))
+        assertTrue(line.contains("acquired=true heldAtEnd=true released=true"))
+    }
+
+    @Test
+    fun cancellationAndFailedInitialReadsReleaseOnlyTheirOwnLease() = runBlocking {
+        val held = mutableSetOf<String>()
+        fun lease(key: String) = McpPollingWakeLock(
+            acquire = { held.add(key) }, held = { key in held }, release = { held.remove(key) },
+            elapsed = { 0L }, uptime = { 0L }, report = {},
+        )
+        var accounted = false
+        val active = launch(start = CoroutineStart.UNDISPATCHED) {
+            lease("active").use { lock ->
+                runPollingRound(wakeLock = lock, infer = { awaitCancellation() }) {
+                    assertNull(it)
+                    assertTrue(held.isEmpty())
+                    accounted = true
+                    false
+                }
+            }
+        }
+        val failed = runCatching {
+            lease("failed").use { lock -> lock.readContext<Unit> { error("read failed") } }
+        }
+        assertTrue(failed.isFailure)
+        assertEquals(setOf("active"), held)
+        active.cancelAndJoin()
+        assertTrue(accounted)
+        assertTrue(held.isEmpty())
+    }
+
+    @Test
+    fun acquisitionAndReleaseFailuresDoNotSuppressAccounting() = runBlocking {
+        for (granted in listOf(false, true)) {
+            var report = ""
+            val lock = McpPollingWakeLock(
+                acquire = { if (!granted) throw SecurityException() },
+                held = { granted }, release = { throw IllegalStateException() },
+                elapsed = { 0L }, uptime = { 0L }, report = { report = it },
+            )
+            val result = runPollingRound(wakeLock = lock, infer = { PollResult.REPLIED }) {
+                assertTrue("acquired=$granted" in report)
+                assertTrue("released=false" in report)
+                true
+            }
+            assertEquals(PollResult.REPLIED, result)
+        }
+    }
+
+    @Test
+    fun successfulCinemaReceiptStopsRemainingCallsAndModelContinuationAfterAccounting() = runBlocking {
+        val post = "cinema_post_message"
+        val raw = """{"content":[{"type":"text","text":"ok"}],"_meta":{"open-watch-cinema/endTurn":true}}"""
+        val args = buildJsonObject { put("message", "hello") }
+        val calls = listOf(post, "second").map {
+            UIMessagePart.Tool(toolCallId = it, toolName = it, input = args.toString())
+        }
+        val round = PollingRound()
+        round.addUsage(TokenUsage(totalTokens = 23))
+        val executed = mutableListOf<String>()
+        val stop = executeGenerationTools(calls, ExecutionScope.MCP_POLLING, { round.endedByTool }) { tool ->
+            executed += tool.toolName
+            round.call(tool.toolName, args) {
+                McpJson.decodeFromString<CallToolResult>(raw).toMcpToolCallResult(true) { error("no disk writes") }
+            }
+        }
+        assertTrue(stop)
+        assertEquals(listOf(post), executed)
+        round.complete("pre-tool text")
+        assertTrue(round.passed)
+        assertNull(round.replyMessage(base, Uuid.random()))
+        val saved = round.appendTo(base)
+        assertEquals(23L, saved.totalTokens)
+        assertEquals(1, saved.toolCallCount)
+        assertTrue(saved.steps.single().succeeded)
+        assertEquals("ok", saved.steps.single().outputText)
+        executed.clear()
+        assertFalse(executeGenerationTools(calls, ExecutionScope.NORMAL, { true }) { executed += it.toolName })
+        assertEquals(listOf(post, "second"), executed)
+    }
+
+    @Test
+    fun errorsAndNonBooleanOrUnrelatedReceiptsCannotEndAPollingTurn() = runBlocking {
+        val post = "cinema_post_message"
+        val raw = """{"content":[],"isError":false,"_meta":{"open-watch-cinema/endTurn":true}}"""
+        for ((name, response) in listOf(
+            post to raw.replace("true", "\"true\""),
+            post to raw.replace("true", "false"),
+            post to raw.replace("open-watch-cinema/", ""),
+            "other" to raw,
+            post to raw.replace("false", "true"),
+        )) {
+            val round = PollingRound()
+            val result = runCatching {
+                round.call(name, buildJsonObject {}) {
+                    McpJson.decodeFromString<CallToolResult>(response).toMcpToolCallResult(true) { error("no disk writes") }
+                }
+            }
+            assertEquals(response.contains("\"isError\":true"), result.isFailure)
+            assertFalse(round.endedByTool)
+        }
+    }
+
+    @Test
     fun pollingExcludesOnlyOwnedStreamAndApprovalToolsAndRechecksSession() = runBlocking {
         val target = PollTarget(Uuid.random(), "tick")
         val other = Uuid.random()
@@ -85,6 +273,35 @@ class McpPollingInferenceTest {
     }
 
     @Test
+    fun pollingKeepsOnlyThreeOwnRepliesInOrderWithoutReplacingLocalHistory() {
+        fun reply(text: String, owner: String = base.taskId) = requireNotNull(
+            PollingRound().apply { complete(text) }.replyMessage(base.copy(taskId = owner), Uuid.random()),
+        )
+        val first = UIMessage.user("first")
+        val another = UIMessage.user("next")
+        val pending = UIMessage.assistant("").copy(parts = listOf(
+            UIMessagePart.Tool(toolCallId = "t", toolName = "waiting", input = "{}"),
+        ))
+        val messages = listOf(
+            first, reply("old"), reply("one"), another, reply("two"), reply("other", "other"), pending, reply("three"),
+        )
+        val conversation = Conversation.ofId(Uuid.random(), messages = messages.map { it.toMessageNode() })
+        val history = conversation.pollingHistory(base.taskId)
+        assertEquals(listOf("first", "one", "next", "two", "three"), history.map { it.toText() })
+        assertEquals(listOf(0, 2, 3, 4, 7).map { messages[it].role }, history.map { it.role })
+        assertEquals(listOf(first, another, pending), conversation.messagesForGeneration())
+        assertEquals(messages, conversation.currentMessages)
+        val archived = conversation.copy(compressedMessageNodeIds = setOf(conversation.messageNodes.last().id))
+        assertEquals(listOf("first", "old", "one", "next", "two"), archived.pollingHistory(base.taskId).map { it.toText() })
+        val large = reply("大".repeat(1197) + "🙂💡")
+        val extended = conversation.copy(messageNodes = conversation.messageNodes + large.toMessageNode())
+        val projected = extended.pollingHistory(base.taskId).drop(2)
+        assertTrue(projected.sumOf { it.toText().length } <= 1200)
+        assertEquals("大".repeat(1197) + "🙂…", projected.last().toText())
+        assertEquals(large, extended.currentMessages.last())
+    }
+
+    @Test
     fun pollingKeepsOriginalConversationAndHistoryWithTemporaryTailInstructions() {
         val id = Uuid.random()
         val history = listOf(UIMessage.user("用户问题"))
@@ -94,6 +311,7 @@ class McpPollingInferenceTest {
         assertFalse(request.messages.any { "阶段一完成" in it.toText() || "task_note" in it.toText() })
         assertTrue("阶段一完成" in request.runtimeUserContextPrompt)
         assertTrue("<task_note>" in request.runtimeUserContextPrompt)
+        assertTrue("不要照抄发言原文" in request.runtimeUserContextPrompt)
         assertTrue("最新画面" in request.runtimeUserContextPrompt && "[PASS]" in request.runtimeUserContextPrompt)
         assertTrue("优先回应" in request.runtimeUserContextPrompt)
         assertTrue("直接作为聊天消息" in request.runtimeUserContextPrompt)

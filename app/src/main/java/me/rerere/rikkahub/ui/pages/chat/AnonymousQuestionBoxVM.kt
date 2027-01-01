@@ -89,7 +89,7 @@ class AnonymousQuestionBoxVM(
             if (_processing.value) return@launch
             _processing.value = true
             try {
-                val generationConversation = conversationRepository.getConversationById(conversation.id) ?: conversation
+                val generationConversation = conversationRepository.getMemoryOwnerConversation(conversation.id) ?: conversation
                 val now = System.currentTimeMillis()
                 repository.getDueQuestions(scopeId, now, AnonymousQuestionRepository.MAX_PROCESSING_ITEMS)
                     .forEach { processQuestion(it, assistant, generationConversation, conversationSystemPrompt) }

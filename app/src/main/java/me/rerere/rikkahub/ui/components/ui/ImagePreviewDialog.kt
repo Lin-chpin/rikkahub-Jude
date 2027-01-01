@@ -76,6 +76,7 @@ fun ImagePreviewDialog(
     headerTitle: ((Int) -> String)? = null,
     onDelete: ((Int) -> Unit)? = null,
     imageKeys: List<String> = images,
+    quoteActionForPage: ((Int) -> (() -> Unit)?)? = null,
     onDismissRequest: () -> Unit,
 ) {
     if (images.isEmpty()) {
@@ -190,6 +191,7 @@ fun ImagePreviewDialog(
                         }
                     },
                     onDelete = onDelete?.let { callback -> { callback(page) } },
+                    onQuote = quoteActionForPage?.invoke(page),
                 )
             }
         }
@@ -297,13 +299,23 @@ private fun ImagePreviewTile(
 }
 
 @Composable
-private fun ImagePreviewActions(isSaving: Boolean, onSave: () -> Unit, onDelete: (() -> Unit)?) {
+private fun ImagePreviewActions(
+    isSaving: Boolean,
+    onSave: () -> Unit,
+    onDelete: (() -> Unit)?,
+    onQuote: (() -> Unit)?,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.Center,
     ) {
         IconButton(onClick = onSave, enabled = !isSaving) {
             Icon(HugeIcons.Download01, stringResource(R.string.image_preview_save), tint = Color.White)
+        }
+        if (onQuote != null) {
+            TextButton(onClick = onQuote) {
+                Text(stringResource(R.string.image_quote_action), color = Color.White)
+            }
         }
         if (onDelete != null) {
             IconButton(onClick = onDelete) {

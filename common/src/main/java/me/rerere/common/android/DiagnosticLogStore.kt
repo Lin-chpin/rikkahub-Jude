@@ -133,6 +133,8 @@ enum class DiagnosticField {
     REQUEST_BODY_WRITE_MS,
     CLIENT_REQUEST_BODY_END_MS,
     RESPONSE_HEADERS_WAIT_MS,
+    REQUEST_START_MS,
+    RESPONSE_HEADERS_MS,
     COUNT,
     SIZE_BYTES,
     MESSAGE_LENGTH,
@@ -149,6 +151,15 @@ enum class DiagnosticField {
     TOOL_COUNT,
     MCP_TOOL_COUNT,
     FIRST_TOKEN_MS,
+    FIRST_CHUNK_MS,
+    FIRST_EMITTED_TEXT_MS,
+    AFTER_FIRST_TOKEN_MS,
+    AUDIO_PREPARE_MS,
+    AUDIO_HISTORY_HITS,
+    AUDIO_HISTORY_MISSES,
+    DIRECT_AUDIO_COUNT,
+    AUDIO_BYTES,
+    OUTPUT_TOKENS,
     SYSTEM_PROMPT_BYTES,
     HISTORY_TEXT_BYTES,
     IMAGE_BYTES,
@@ -487,6 +498,9 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
     )
     DiagnosticEventKind.APP_START -> setOf(DiagnosticField.SOURCE, DiagnosticField.DURATION_MS, DiagnosticField.COUNT)
     DiagnosticEventKind.REQUEST_SEND_TIMING -> setOf(
+        DiagnosticField.STEP_ID,
+        DiagnosticField.REQUEST_START_MS,
+        DiagnosticField.RESPONSE_HEADERS_MS,
         DiagnosticField.PROVIDER,
         DiagnosticField.SOURCE,
         DiagnosticField.MODEL_ID,
@@ -545,6 +559,15 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.SOURCE,
         DiagnosticField.MODEL_ID,
         DiagnosticField.FIRST_TOKEN_MS,
+        DiagnosticField.FIRST_CHUNK_MS,
+        DiagnosticField.FIRST_EMITTED_TEXT_MS,
+        DiagnosticField.AFTER_FIRST_TOKEN_MS,
+        DiagnosticField.AUDIO_PREPARE_MS,
+        DiagnosticField.AUDIO_HISTORY_HITS,
+        DiagnosticField.AUDIO_HISTORY_MISSES,
+        DiagnosticField.DIRECT_AUDIO_COUNT,
+        DiagnosticField.AUDIO_BYTES,
+        DiagnosticField.OUTPUT_TOKENS,
         DiagnosticField.SYSTEM_PROMPT_BYTES,
         DiagnosticField.HISTORY_TEXT_BYTES,
         DiagnosticField.IMAGE_BYTES,
@@ -807,6 +830,16 @@ private fun sanitizeValue(
     DiagnosticField.REQUEST_BODY_WRITE_MS,
     DiagnosticField.CLIENT_REQUEST_BODY_END_MS,
     DiagnosticField.RESPONSE_HEADERS_WAIT_MS,
+    DiagnosticField.REQUEST_START_MS,
+    DiagnosticField.RESPONSE_HEADERS_MS,
+    DiagnosticField.FIRST_CHUNK_MS,
+    DiagnosticField.FIRST_EMITTED_TEXT_MS,
+    DiagnosticField.AFTER_FIRST_TOKEN_MS,
+    DiagnosticField.AUDIO_PREPARE_MS,
+    DiagnosticField.AUDIO_HISTORY_HITS,
+    DiagnosticField.AUDIO_HISTORY_MISSES,
+    DiagnosticField.DIRECT_AUDIO_COUNT,
+    DiagnosticField.AUDIO_BYTES,
     DiagnosticField.COUNT,
     DiagnosticField.SIZE_BYTES,
     DiagnosticField.MESSAGE_LENGTH,
@@ -846,7 +879,7 @@ private fun sanitizeValue(
         ?.takeIf { it in 0..MAX_FIRST_TOKEN_MILLIS }
         ?.let(::JsonPrimitive)
 
-    DiagnosticField.INPUT_TOKENS, DiagnosticField.CACHED_TOKENS -> when (value) {
+    DiagnosticField.INPUT_TOKENS, DiagnosticField.CACHED_TOKENS, DiagnosticField.OUTPUT_TOKENS -> when (value) {
         is DiagnosticValue.NumberValue -> value.value.takeIf { it >= 0 }?.let(::JsonPrimitive)
         DiagnosticValue.NotReported -> JsonPrimitive("未上报")
         else -> null

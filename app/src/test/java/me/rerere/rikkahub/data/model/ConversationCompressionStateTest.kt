@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
@@ -163,7 +164,7 @@ class ConversationCompressionStateTest {
     }
 
     @Test
-    fun missingSummarySelectsOnlyPreviouslyCompressedNodesForRecovery() {
+    fun missingSummaryDoesNotReopenPreviouslyCompressedNodes() {
         val nodes = List(950) { index -> messageNode("Message $index") }
         val compressedNodes = nodes.take(916)
         val conversation = conversationOf(*nodes.toTypedArray()).copy(
@@ -176,11 +177,10 @@ class ConversationCompressionStateTest {
             keepRecentMessages = 32,
             includeVisibleCandidates = false,
         )
-        assertEquals(916, recoveryNodes.size)
-        assertEquals(compressedNodes.map { it.id }.toSet(), recoveryNodes.map { it.id }.toSet())
+        assertTrue(recoveryNodes.isEmpty())
         assertEquals(34, conversation.visibleMessageNodes.size)
         assertEquals(
-            918,
+            2,
             conversation.compressionCandidates(
                 visibleCandidates = nodes.drop(916),
                 keepRecentMessages = 32,
@@ -285,7 +285,7 @@ class ConversationCompressionStateTest {
     }
 
     @Test
-    fun summaryRecoveryPreservesTheVisibleUserTurn() {
+    fun missingSummaryPreservesTheVisibleUserTurn() {
         val hiddenUser = messageNode("old question")
         val hiddenReply = MessageNode.of(UIMessage.assistant("old reply"))
         val user = messageNode("current question")
@@ -295,17 +295,17 @@ class ConversationCompressionStateTest {
         )
 
         assertEquals(
-            listOf(hiddenUser, hiddenReply),
+            emptyList<MessageNode>(),
             conversation.compressionCandidates(conversation.visibleMessageNodes, 1, includeVisibleCandidates = true),
         )
         assertEquals(
-            listOf(hiddenUser, hiddenReply),
+            emptyList<MessageNode>(),
             conversation.compressionCandidates(conversation.visibleMessageNodes, 1, includeVisibleCandidates = false),
         )
     }
 
     @Test
-    fun normalizationKeepsLatestNodeVisibleWhenStoredIdsCoverEveryNode() {
+    fun normalizationKeepsEveryArchivedNodeHidden() {
         val first = messageNode("A")
         val second = messageNode("B")
         val latest = messageNode("C")
@@ -316,8 +316,9 @@ class ConversationCompressionStateTest {
 
         val normalized = conversation.normalizeCompressionState()
 
-        assertEquals(setOf(first.id, second.id), normalized.compressedMessageNodeIds)
-        assertEquals(listOf(latest.id), normalized.visibleMessageNodes.map { it.id })
+        assertEquals(setOf(first.id, second.id, latest.id), normalized.compressedMessageNodeIds)
+        assertTrue(normalized.visibleMessageNodes.isEmpty())
+        assertTrue(normalized.messagesForGeneration().isEmpty())
         assertEquals("full summary", normalized.compressedSummary)
     }
 
@@ -367,7 +368,8 @@ class ConversationCompressionStateTest {
         assertEquals(listOf(before.id, reply.id), updated.messageNodes.map { it.id })
         assertNull(updated.compressedSummary)
         assertNull(updated.compressedSummaryStateJson)
-        assertEquals(emptySet<Uuid>(), updated.compressedMessageNodeIds)
+        assertEquals(setOf(before.id), updated.compressedMessageNodeIds)
+        assertEquals(listOf(reply), updated.visibleMessageNodes)
     }
 
     @Test
@@ -412,54 +414,34 @@ class ConversationCompressionStateTest {
     }
 
     @Test
-    fun visibleForkPointRemapsCompressedNodeIdsAndKeepsSummary() {
+    fun forkSkipsArchivedRowsAndRetainsOnlyASafeSummary() {
         val first = messageNode("A")
-        val second = messageNode("B")
-        val target = messageNode("C")
-        val conversation = conversationOf(first, second, target).copy(
-            compressedSummary = "A and B summary",
-            compressedSummaryStateJson = "state",
-            compressedMessageNodeIds = setOf(first.id, second.id),
+        val middle = messageNode("B")
+        val hidden = messageNode("C")
+        val last = messageNode("D")
+        val full = conversationOf(first, middle, hidden, last).copy(
+            compressedSummary = "A and C", compressedSummaryStateJson = "state",
+            compressedMessageNodeIds = setOf(first.id, hidden.id),
         )
-        val copiedFirstId = Uuid.random()
-        val copiedSecondId = Uuid.random()
-
-        val result = conversation.compressionStateForFork(
-            targetNodeId = target.id,
-            copiedNodeIdsBySourceId = mapOf(
-                first.id to copiedFirstId,
-                second.id to copiedSecondId,
-                target.id to Uuid.random(),
-            ),
-        )
-
-        assertEquals("A and B summary", result.summary)
-        assertEquals("state", result.summaryStateJson)
-        assertEquals(setOf(copiedFirstId, copiedSecondId), result.compressedNodeIds)
-    }
-
-    @Test
-    fun forkInsideCompressedHistoryDropsSummaryThatMayContainLaterMessages() {
-        val first = messageNode("A")
-        val target = messageNode("B")
-        val visible = messageNode("C")
-        val conversation = conversationOf(first, target, visible).copy(
-            compressedSummary = "A and B summary",
-            compressedSummaryStateJson = "state",
-            compressedMessageNodeIds = setOf(first.id, target.id),
-        )
-
-        val result = conversation.compressionStateForFork(
-            targetNodeId = target.id,
-            copiedNodeIdsBySourceId = mapOf(
-                first.id to Uuid.random(),
-                target.id to Uuid.random(),
-            ),
-        )
-
-        assertNull(result.summary)
-        assertNull(result.summaryStateJson)
-        assertEquals(emptySet<Uuid>(), result.compressedNodeIds)
+        val partial = full.copy(messageNodes = listOf(middle, last),
+            storedNodeOrder = full.messageNodes.map { it.id }, hasUnloadedCompressedNodes = true,
+            unloadedCompressedNodeCount = 2)
+        val cut = full.truncateAtUser(middle.currentMessage.id)
+        assertNull(cut.compressedSummary)
+        assertNull(cut.compressedSummaryStateJson)
+        assertEquals(setOf(first.id), cut.compressedMessageNodeIds)
+        for (chat in listOf(full, partial)) {
+            assertNull(chat.summaryForRequest(0 until chat.messageNodes.indexOf(middle)))
+            assertEquals("A and C", chat.summaryForRequest(0 until chat.messageNodes.indexOf(last)))
+            assertTrue(runCatching { chat.forkPrefix(first.currentMessage.id) }.isFailure)
+            assertEquals(listOf(middle), chat.forkPrefix(middle.currentMessage.id))
+            assertNull(chat.compressionStateForFork(middle.id).summary)
+            assertEquals(listOf(middle, last), chat.forkPrefix(last.currentMessage.id))
+            val result = chat.compressionStateForFork(last.id)
+            assertEquals("A and C", result.summary)
+            assertEquals("state", result.summaryStateJson)
+            assertTrue(result.compressedNodeIds.isEmpty())
+        }
     }
 
     private fun conversationOf(vararg nodes: MessageNode) = Conversation(

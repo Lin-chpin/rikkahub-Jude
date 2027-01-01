@@ -5,13 +5,16 @@ import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.JsonObject
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.McpSessionEndReason
 import me.rerere.rikkahub.data.ai.mcp.McpPollingMeta
 import me.rerere.rikkahub.data.mcp.McpTaskControl
 import me.rerere.rikkahub.data.ai.DiagnosticConversationTags
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.mcp.McpToolCallResult
+import me.rerere.rikkahub.data.ai.mcp.McpWindowActivation
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import org.koin.core.context.GlobalContext
@@ -138,6 +141,36 @@ internal class PollingJobs(private val clear: (Uuid, Long) -> Unit) {
     }
 }
 
+private data class PendingTick(
+    val token: Any,
+    val activity: McpWindowActivation?,
+    val started: Long,
+    val job: Deferred<Result<McpToolCallResult?>>,
+)
+
+internal class RunningPoll(
+    val attempt: PollAttempt,
+    val started: Long,
+    val job: Deferred<Pair<PollResult, Long>>,
+) {
+    suspend fun yieldToUser(queue: McpPollingCoordinator): Boolean {
+        if (queue.urgentCount == 0 || job.isCompleted || !attempt.preempt()) return false
+        job.cancelAndJoin()
+        // Keep the original timestamps. A delayed retry must not make an old frame current again.
+        queue.restore(attempt.batch.parts)
+        return true
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun awaitPollingChange(tick: Job?, inference: Job?, waitMs: Long) {
+    select<Unit> {
+        if (tick != null) tick.onJoin { }
+        if (inference != null) inference.onJoin { }
+        onTimeout(waitMs) { }
+    }
+}
+
 internal class McpBackgroundPollingRunner(private val app: Application) {
     private val manager by lazy { GlobalContext.get().get<McpManager>() }
     private val settings by lazy { GlobalContext.get().get<SettingsStore>() }
@@ -252,42 +285,34 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
             stop("bound_window_invalid")
         }
         var nextTick = 0L
-        var running: Deferred<Pair<PollResult, Long>>? = null
-        var batch = emptyList<UIMessagePart>()
+        var tick: PendingTick? = null
+        var running: RunningPoll? = null
 
         while (true) {
             ensureActive()
             checkDeadline()
-            val completed = running
-            if (completed?.isCompleted == true) {
-                val (outcome, finishedAt) = completed.await()
-                stats.event(queue.finishInference(outcome, batch, finishedAt))
-                if (outcome == PollResult.BUSY) setWatching(target, queue.hasMaterial || queue.hasPendingWork)
-                running = null
-                batch = emptyList()
-            }
-            if (SystemClock.elapsedRealtime() >= nextTick) {
-                val token = manager.connectionToken(target.server)
-                val activity = manager.manualToolActivity.value[target.server]
+            val completedTick = tick
+            if (completedTick?.job?.isCompleted == true) {
+                tick = null
+                val activity = completedTick.activity
                 try {
-                    val assistant = inference.pollingAssistant(target, id) ?: stop("bound_window_invalid")
-                    val result = withTimeoutOrNull((queue.deadline - System.currentTimeMillis()).coerceAtMost(45000L)) {
-                        manager.callToolWithMeta(target.server, target.tool, JsonObject(emptyMap()),
-                            suppressContentLogs = true, temporaryImages = true, polling = true,
-                            backgroundAssistantId = assistant, sessionActive = { sessionActive() })
-                    } ?: throw java.net.SocketTimeoutException()
+                    val result = completedTick.job.await().getOrThrow() ?: stop("bound_window_invalid")
                     checkDeadline()
                     if (McpPollingMeta(result.meta).sessionEnded) stop("window_unbound", McpSessionEndReason.MCP_SESSION_ENDED)
                     val previous = queue.session
-                    val has = queue.accept(result.meta, result.parts, System.currentTimeMillis())
+                    val has = queue.accept(result.meta, result.parts, System.currentTimeMillis(), SystemClock.elapsedRealtime())
                     queue.session?.bind(id)
                     if (previous != null && previous !== queue.session) {
-                        closePollingSession(previous, running, inference::finish)
+                        closePollingSession(previous, running?.job, inference::finish)
                         running = null
-                        batch = emptyList()
                         stats.event("watch_session_reset", endReason = McpSessionEndReason.SESSION_SWITCHED)
                     }
                     stats.event(if (has) "tick_buffered" else "tick_skipped", has = has, meta = result.meta != null)
+                    val active = running
+                    if (active?.yieldToUser(queue) == true) {
+                        stats.inferenceFinished(active.started, "preempted")
+                        running = null
+                    }
                 } catch (error: Exception) {
                     ensureActive()
                     queue.failed(pollingErrorCategory(error))
@@ -296,7 +321,7 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
                         withContext(Dispatchers.Main.immediate) {
                             if (activity != null && manager.manualToolActivity.value[target.server] == activity &&
                                 activity.conversationId == id) {
-                                pauses.pause(target.server, token, activity.sequence)
+                                pauses.pause(target.server, completedTick.token, activity.sequence)
                                 binding.stop("consecutive_failures")
                             } else {
                                 // A successful manual call superseded this failing request.
@@ -306,20 +331,50 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
                         if (binding.stopReason != null) stop("consecutive_failures")
                     }
                 }
+                stats.tickFinished(completedTick.started)
                 checkDeadline()
                 setWatching(target, queue.hasMaterial || queue.hasPendingWork)
                 nextTick = SystemClock.elapsedRealtime() + queue.backoffPollSec * 1000
             }
-            if (running == null && queue.ready(System.currentTimeMillis())) {
+            val completed = running
+            if (completed?.job?.isCompleted == true) {
+                val (outcome, finishedAt) = completed.job.await()
+                stats.event(queue.finishInference(outcome, completed.attempt.batch.parts, finishedAt, completed.attempt.sent))
+                stats.inferenceFinished(completed.started, outcome.name)
+                setWatching(target, queue.hasMaterial || queue.hasPendingWork)
+                running = null
+            }
+            // Only the network call runs independently. This loop remains the sole owner of queue transitions.
+            if (tick == null && SystemClock.elapsedRealtime() >= nextTick) {
+                tick = PendingTick(
+                    manager.connectionToken(target.server), manager.manualToolActivity.value[target.server],
+                    SystemClock.elapsedRealtime(), async {
+                        try {
+                            val assistant = inference.pollingAssistant(target, id) ?: return@async Result.success(null)
+                            val result = withTimeoutOrNull((queue.deadline - System.currentTimeMillis()).coerceAtMost(45000L)) {
+                                manager.callToolWithMeta(target.server, target.tool, JsonObject(emptyMap()),
+                                    suppressContentLogs = true, temporaryImages = true, polling = true,
+                                    backgroundAssistantId = assistant, sessionActive = { sessionActive() })
+                            } ?: throw java.net.SocketTimeoutException()
+                            Result.success(result)
+                        } catch (error: Exception) {
+                            ensureActive()
+                            Result.failure(error)
+                        }
+                    },
+                )
+            }
+            if (running == null && tick?.job?.isCompleted != true && queue.ready(System.currentTimeMillis())) {
                 val session = queue.session ?: continue
                 if (inference.validateBoundConversation(target, id) == null) stop("bound_window_invalid")
                 if (inference.idle(id) && sessionActive()) {
                     val taken = queue.takeBatch(System.currentTimeMillis(), true) ?: continue
-                    batch = taken.parts
+                    val attempt = PollAttempt(taken)
+                    val started = SystemClock.elapsedRealtime()
                     stats.event("inference_triggered", conversationId = id, urgent = taken.hasUrgent)
-                    running = async {
+                    val request = async {
                         val outcome = try {
-                            inference.run(target, id, taken, session, stats) {
+                            inference.run(target, id, attempt, session, stats, started) {
                                 queue.session === session && sessionActive()
                             }
                         } catch (error: Exception) {
@@ -328,9 +383,12 @@ internal class McpBackgroundPollingRunner(private val app: Application) {
                         }
                         outcome to System.currentTimeMillis()
                     }
+                    request.invokeOnCompletion { stats.workerFinished(started, it != null) }
+                    running = RunningPoll(attempt, started, request)
                 }
             }
-            delay(minOf(queue.deadline - System.currentTimeMillis(), (nextTick - SystemClock.elapsedRealtime()).coerceIn(100L, 1000L)))
+            val waitMs = if (tick != null) 1_000L else (nextTick - SystemClock.elapsedRealtime()).coerceIn(0L, 1_000L)
+            awaitPollingChange(tick?.job, running?.job, minOf(queue.deadline - System.currentTimeMillis(), waitMs))
         }
     }
 }

@@ -31,6 +31,9 @@ import me.rerere.rikkahub.data.ai.ToolExecutionException
 import me.rerere.rikkahub.data.ai.guardImageReferenceSubjects
 import me.rerere.rikkahub.data.ai.toolExecutionFailure
 import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.messagesForGeneration
 import me.rerere.ai.util.HttpException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,6 +45,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.uuid.Uuid
 
 class ImageGenerationToolTest {
     @get:Rule
@@ -234,7 +238,8 @@ class ImageGenerationToolTest {
     }
 
     @Test
-    fun newestToolStepWinsOnTheSameAssistantMessageWhileCompressedImagesRemainAvailable() {
+    fun newestToolStepWinsWithoutReintroducingExpandedCompressedImages() {
+        val archived = MessageNode.of(UIMessage.user("").copy(parts = listOf(UIMessagePart.Image("archived.png"))))
         val older = UIMessage.user("").copy(parts = listOf(UIMessagePart.Image("older.png")))
         val generated = UIMessagePart.Tool(
             "generate", IMAGE_GENERATION_TOOL_NAME, "{}", listOf(UIMessagePart.Image("generated.png")),
@@ -242,11 +247,38 @@ class ImageGenerationToolTest {
         val assistant = UIMessage.assistant("").copy(parts = listOf(generated))
         val newest = UIMessagePart.Tool("mcp", "other_tool", "{}", listOf(UIMessagePart.Image("newest.png")))
         val toolStep = listOf(assistant.copy(parts = listOf(generated, newest)))
+        val expanded = Conversation(
+            assistantId = Uuid.random(),
+            messageNodes = listOf(archived, MessageNode.of(older), MessageNode.of(assistant)),
+            compressedMessageNodeIds = setOf(archived.id),
+            compressedSummary = "Earlier image",
+        )
 
         assertEquals(
             listOf("newest.png", "generated.png", "older.png"),
-            chatImageUrlsNewestFirst(chatImageReferenceMessages(listOf(older, assistant), toolStep)),
+            chatImageUrlsNewestFirst(chatImageReferenceMessages(expanded, listOf(older, assistant), toolStep)),
         )
+    }
+
+    @Test
+    fun regenerationDoesNotSeeLaterImagesOrReopenNewlyCompressedSteps() {
+        fun image(name: String) = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Image(name)))
+        val previous = image("before")
+        val nowHidden = MessageNode.of(image("hidden"))
+        val after = image("after")
+        val step = image("step")
+        val live = Conversation(
+            assistantId = Uuid.random(),
+            messageNodes = listOf(MessageNode.of(previous), nowHidden, MessageNode.of(after)),
+            compressedMessageNodeIds = setOf(nowHidden.id),
+        )
+        val initial = listOf(previous, nowHidden.currentMessage)
+        assertEquals(listOf("step", "before"), chatImageUrlsNewestFirst(
+            chatImageReferenceMessages(live, initial, initial + step),
+        ))
+        assertEquals(listOf("before"), chatImageUrlsNewestFirst(
+            chatImageReferenceMessages(live, listOf(previous), listOf(nowHidden.currentMessage)),
+        ))
     }
 
     @Test

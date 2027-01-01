@@ -8,6 +8,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.ToolExecutionException
+import me.rerere.rikkahub.data.ai.NextTurnPreparation
 import me.rerere.rikkahub.data.ai.mcp.*
 import me.rerere.rikkahub.data.ai.toolExecutionFailure
 import me.rerere.rikkahub.data.ai.tools.*
@@ -17,6 +18,10 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.TimeoutException
 
 private const val APPROVAL_TARGET = "rikka_mcp_approval_target"
+
+internal data class ToolMenuKey(val compact: Boolean, val entries: List<Entry>) {
+    data class Entry(val meta: McpMeta, val description: String, val schema: String)
+}
 
 internal class ToolRuntimeSession(
     plan: ToolCatalogPlan,
@@ -43,9 +48,27 @@ internal class ToolRuntimeSession(
     }
 
     fun exposedTools() = if (enabled) adapter.exposedTools() else emptyList()
-    fun systemPrompt() = if (enabled) adapter.systemPrompt() else ""
-    fun stableMenu() = if (adapter is CompactJsonProxyExposure) systemPrompt() else ""
-    fun dynamicPrompt() = if (adapter is CompactJsonProxyExposure) "" else systemPrompt()
+    // Only the rendered menu is reusable. Execution, approval and tool visibility stay live.
+    private val menuKey by lazy {
+        val compact = adapter is CompactJsonProxyExposure
+        ToolMenuKey(compact, registry.tools.mapNotNull { descriptor ->
+            val meta = descriptor.mcpMeta ?: return@mapNotNull null
+            ToolMenuKey.Entry(
+                meta,
+                if (compact) descriptor.tool.description else "",
+                if (compact) (descriptor.validationSchema ?: descriptor.inputSchema).toString() else "",
+            )
+        })
+    }
+
+    fun systemPrompt(cache: NextTurnPreparation? = null): String {
+        if (!enabled) return ""
+        return cache?.toolPrompt(menuKey, adapter::systemPrompt) ?: adapter.systemPrompt()
+    }
+    fun stableMenu(cache: NextTurnPreparation? = null) =
+        if (adapter is CompactJsonProxyExposure) systemPrompt(cache) else ""
+    fun dynamicPrompt(cache: NextTurnPreparation? = null) =
+        if (adapter is CompactJsonProxyExposure) "" else systemPrompt(cache)
     fun requiresApproval(name: String, input: String) = enabled && runtime.resolveApproval(name, input)
     fun pendingApproval(call: UIMessagePart.Tool) = runtime.pendingApproval(call)
     fun describeForUi(name: String, input: String) = runtime.describeForUi(name, input)

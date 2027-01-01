@@ -8,6 +8,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.compressionUsageContextVersion
+import me.rerere.rikkahub.data.mcp.mcpTaskReplySource
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.data.model.Conversation
@@ -130,13 +131,11 @@ internal fun autoCompressionPlan(
     chatModelSafetyTriggerTokens: Int? = null,
     fixedOverheadTokens: Long = 0L,
 ): AutoCompressionPlan? {
-    val needsRecovery = conversation.compressedSummary.isNullOrBlank() &&
-        conversation.compressionContextNodeIds.isNotEmpty()
     val keep = config?.keepRecentMessages?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_KEEP_RECENT
     val threshold = effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)
-    val triggered = conversation.visibleMessageNodes.size > keep &&
+    val triggered = conversation.visibleMessageNodes.count { it.currentMessage.mcpTaskReplySource() == null } > keep &&
         currentCompressionContextTokens(conversation, fixedOverheadTokens) >= threshold
-    if (!triggered && !needsRecovery) return null
+    if (!triggered) return null
     return AutoCompressionPlan(keep, compressVisibleNodes = triggered)
 }
 
@@ -207,7 +206,9 @@ internal fun currentCompressionContextTokens(
     conversation: Conversation,
     fixedOverheadTokens: Long = 0L,
 ): Long {
-    val messages = conversation.visibleMessageNodes.map { it.currentMessage }
+    val messages = conversation.visibleMessageNodes.mapNotNull {
+        it.currentMessage.takeIf { message -> message.mcpTaskReplySource() == null }
+    }
     val contextVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.compressionContextNodeIds)
     val lastUsageIndex = messages.indexOfLast { message ->
         val usage = message.usage
@@ -240,11 +241,12 @@ internal fun midTurnCompressionPlan(
     executedToolsInStep: List<UIMessagePart.Tool>,
     fixedOverheadTokens: Long = 0L,
 ): AutoCompressionPlan? {
-    val visibleCount = conversation.visibleMessageNodes.size
+    val visible = conversation.visibleMessageNodes.filter { it.currentMessage.mcpTaskReplySource() == null }
+    val visibleCount = visible.size
     if (visibleCount <= 2) return null
     val keep = (config?.keepRecentMessages?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_KEEP_RECENT).coerceAtLeast(2)
     val contextVersion = compressionUsageContextVersion(conversation.compressedSummary, conversation.compressionContextNodeIds)
-    val latest = conversation.visibleMessageNodes.lastOrNull()?.currentMessage
+    val latest = visible.lastOrNull()?.currentMessage
     val latestUsage = latest?.usage
     // A matching usage snapshot precedes this step's in-place tool outputs. Fallback estimation
     // already reads the completed parts, so adding them a second time would overestimate.

@@ -49,6 +49,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledIconButton
@@ -84,6 +85,10 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalContext
 import me.rerere.ai.ui.MessageQuote
+import me.rerere.rikkahub.data.model.resolveChatImage
+import me.rerere.rikkahub.ui.components.message.LocalImageQuoteRow
+import me.rerere.rikkahub.ui.components.message.LocalImageQuoteSession
+import me.rerere.rikkahub.ui.components.message.imageQuoteRow
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.replaceRegexes
 import androidx.compose.ui.platform.LocalDensity
@@ -116,8 +121,10 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.data.mcp.mcpTaskRecord
+import me.rerere.rikkahub.data.mcp.mcpTaskReplySource
 import me.rerere.rikkahub.ui.components.message.mcpTaskTitle
 import me.rerere.rikkahub.ui.components.message.ChatMessage
+import me.rerere.rikkahub.ui.components.message.McpReplyBubble
 import androidx.compose.ui.draw.clipToBounds
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlass
 import me.rerere.rikkahub.ui.theme.LocalLiquidGlassHaze
@@ -151,18 +158,46 @@ private object SearchTargetBringIntoViewSpec : BringIntoViewSpec {
         offset + size / 2f - containerSize / 2f
 }
 
+private data class HistoryJump(val id: Uuid, val source: MessageQuote? = null)
+
 private data class ActiveMessageSearch(
     val nodeId: Uuid,
     val markdownTarget: MarkdownSearchTarget,
 )
 
 internal fun List<MessageNode>.chatTaskRows(selecting: Boolean = false, targetId: Uuid? = null): List<MessageNode> =
-    if (selecting) this else filterNot { it.id != targetId && it.currentMessage.mcpTaskRecord()?.active == true }
+    projectTaskRows(selecting, targetId, emptySet()).nodes
+
+internal data class ChatTaskRows(val nodes: List<MessageNode>, val gapsBefore: Set<Uuid>)
+
+internal fun List<MessageNode>.projectTaskRows(
+    selecting: Boolean,
+    targetId: Uuid?,
+    gapsBefore: Set<Uuid>,
+): ChatTaskRows {
+    if (selecting) return ChatTaskRows(this, gapsBefore)
+    val visibleGaps = mutableSetOf<Uuid>()
+    var pendingGap = false
+    val rows = filter { node ->
+        // The first node after an archived exchange may itself be a hidden, active ledger.
+        if (node.id in gapsBefore) pendingGap = true
+        val show = node.id == targetId || node.currentMessage.mcpTaskRecord()?.active != true
+        if (show && pendingGap) {
+            visibleGaps.add(node.id)
+            pendingGap = false
+        }
+        show
+    }
+    return ChatTaskRows(rows, visibleGaps)
+}
 
 @Composable
-fun ChatList(
+internal fun ChatList(
     innerPadding: PaddingValues,
     conversation: Conversation,
+    live: Conversation = conversation,
+    archive: ArchivedHistory? = null,
+    historyMatches: suspend (String) -> List<HistoryPreview> = { emptyList() },
     state: LazyListState,
     loading: Boolean,
     processingStatus: String? = null,
@@ -204,29 +239,75 @@ fun ChatList(
     var pendingJumpNodeId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
     var activeMessageSearch by remember(conversation.id) { mutableStateOf<ActiveMessageSearch?>(null) }
     var highlightedNodeId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
+    val imageSession = LocalImageQuoteSession.current
+    val imageJump = imageSession?.pendingJump?.value
+    var locatingImage by remember(conversation.id) { mutableStateOf<MessageQuote?>(null) }
+    var requested by remember(conversation.id) { mutableStateOf<HistoryJump?>(null) }
+    fun jumpTo(id: Uuid, source: MessageQuote? = null) {
+        keyboard?.hide()
+        pendingJumpNodeId = null
+        highlightedNodeId = null
+        locatingImage = null
+        activeMessageSearch = null
+        if (id in live.compressionContextNodeIds) onRevealCompressed()
+        requested = HistoryJump(id, source)
+    }
 
     LaunchedEffect(previewMode) {
         if (previewMode) {
             pendingJumpNodeId = null
             activeMessageSearch = null
+            requested = null
         }
     }
-
+    LaunchedEffect(imageJump) {
+        val quote = imageJump ?: return@LaunchedEffect
+        val target = quote.sourceNodeId
+        if (target != null) jumpTo(target, quote)
+        else Toast.makeText(context, R.string.quote_unavailable, Toast.LENGTH_SHORT).show()
+        imageSession?.pendingJump?.value = null
+    }
     LaunchedEffect(routeJumpNodeId, previewMode) {
         val nodeId = routeJumpNodeId ?: return@LaunchedEffect
-        if (previewMode) {
-            onExitPreview()
-        } else {
-            keyboard?.hide()
-            activeMessageSearch = null
-            if (nodeId in conversation.activeCompressedMessageNodeIds) onRevealCompressed()
-            pendingJumpNodeId = nodeId
+        if (previewMode) onExitPreview() else jumpTo(nodeId)
+    }
+    val jump = requested
+    LaunchedEffect(archive, jump, showCompressedMessages, previewMode, routeJumpNodeId) {
+        if (jump == null) {
+            if (archive?.empty == true && routeJumpNodeId == null && !previewMode) archive.load(live)
+            return@LaunchedEffect
         }
+        if (jump.id in live.compressionContextNodeIds) {
+            if (!showCompressedMessages) {
+                requested = null
+                if (jump.id == routeJumpNodeId) onRouteJumpHandled()
+                return@LaunchedEffect
+            }
+            if (archive != null && conversation.needsHistoryForRoute(jump.id)) archive.load(live, jump.id)
+        }
+        val quote = jump.source
+        if (quote != null) {
+            val shown = archive?.project(live) ?: live
+            val source = shown.messageNodes.firstOrNull { it.id == jump.id }
+            if (source == null || quote.sourceConversationId != shown.id ||
+                source.currentMessage.id != quote.sourceMessageId ||
+                (quote.image != null && shown.resolveChatImage(quote) == null)
+            ) {
+                Toast.makeText(context, R.string.quote_unavailable, Toast.LENGTH_SHORT).show()
+                requested = null
+                return@LaunchedEffect
+            }
+            if (quote.image != null) locatingImage = quote
+            if (source.currentMessage.mcpTaskReplySource() != null) highlightedNodeId = source.id
+        }
+        pendingJumpNodeId = jump.id
+        requested = null
     }
     LaunchedEffect(highlightedNodeId) {
         if (highlightedNodeId != null) {
             delay(2400)
             highlightedNodeId = null
+            locatingImage = null
         }
     }
 
@@ -241,12 +322,15 @@ fun ChatList(
             ChatListPreview(
                 innerPadding = innerPadding,
                 conversation = conversation,
+                live = live,
+                archive = archive.takeIf { previewMode && requested == null },
+                historyMatches = historyMatches,
                 showCompressedMessages = showCompressedMessages,
                 settings = settings,
                 hazeState = hazeState,
                 onJumpToMessage = { nodeId, searchQuery ->
                     Log.i(HISTORY_SEARCH_TAG, "select node=$nodeId queryLength=${searchQuery.length} showCompressed=$showCompressedMessages")
-                    pendingJumpNodeId = nodeId
+                    jumpTo(nodeId)
                     activeMessageSearch = searchQuery.takeIf { it.isNotBlank() }?.let {
                         ActiveMessageSearch(nodeId, MarkdownSearchTarget(it))
                     }
@@ -263,11 +347,17 @@ fun ChatList(
                 processingStatus = processingStatus,
                 showCompressedMessages = showCompressedMessages,
                 pendingJumpNodeId = pendingJumpNodeId,
+                live = live,
+                archive = archive.takeIf { requested == null && !previewMode && routeJumpNodeId == null },
                 routeJumpNodeId = routeJumpNodeId,
                 highlightedNodeId = highlightedNodeId,
+                highlightedImage = locatingImage?.takeIf { it.sourceNodeId == highlightedNodeId },
                 activeMessageSearch = activeMessageSearch,
                 onJumpHandled = { nodeId, found ->
                     if (pendingJumpNodeId == nodeId) pendingJumpNodeId = null
+                    if (locatingImage?.sourceNodeId == nodeId) {
+                        if (found == true) highlightedNodeId = nodeId else locatingImage = null
+                    }
                     if (routeJumpNodeId == nodeId) {
                         when (found) {
                             true -> highlightedNodeId = nodeId
@@ -289,17 +379,9 @@ fun ChatList(
                 onEdit = onEdit,
                 onQuote = onQuote,
                 onLocateQuote = { quote ->
-                    val source = conversation.messageNodes.firstOrNull { it.id == quote.sourceNodeId }
-                    if (source == null || quote.sourceConversationId != conversation.id ||
-                        source.currentMessage.id != quote.sourceMessageId
-                    ) {
-                        Toast.makeText(context, R.string.quote_unavailable, Toast.LENGTH_SHORT).show()
-                    } else {
-                        keyboard?.hide()
-                        activeMessageSearch = null
-                        if (source.id in conversation.activeCompressedMessageNodeIds) onRevealCompressed()
-                        pendingJumpNodeId = source.id
-                    }
+                    val source = quote.sourceNodeId
+                    if (source != null && quote.sourceConversationId == conversation.id) jumpTo(source, quote)
+                    else Toast.makeText(context, R.string.quote_unavailable, Toast.LENGTH_SHORT).show()
                 },
                 onForkMessage = onForkMessage,
                 onDelete = onDelete,
@@ -332,8 +414,11 @@ private fun ChatListNormal(
     processingStatus: String? = null,
     showCompressedMessages: Boolean,
     pendingJumpNodeId: Uuid?,
+    live: Conversation,
+    archive: ArchivedHistory?,
     routeJumpNodeId: Uuid?,
     highlightedNodeId: Uuid?,
+    highlightedImage: MessageQuote?,
     activeMessageSearch: ActiveMessageSearch?,
     onJumpHandled: (Uuid, Boolean?) -> Unit,
     externalEditorVisible: Boolean,
@@ -442,25 +527,40 @@ private fun ChatListNormal(
     }
     val history = if (showCompressedMessages) conversation.messageNodes else conversation.visibleMessageNodes
     val targetId = pendingJumpNodeId ?: routeJumpNodeId ?: highlightedNodeId
-    val displayedMessageNodes = remember(history, selecting, targetId) {
-        history.chatTaskRows(selecting, targetId)
+    val historyGaps = remember(
+        conversation.messageNodes, conversation.compressedMessageNodeIds, conversation.unloadedGapsBefore,
+        conversation.hasUnloadedCompressedNodes, showCompressedMessages,
+    ) { conversation.historyGaps(showCompressedMessages) }
+    val (displayedMessageNodes, gapsBefore) = remember(history, selecting, targetId, historyGaps) {
+        history.projectTaskRows(selecting, targetId, historyGaps)
     }
-    val displayItems = remember(displayedMessageNodes) {
-        displayedMessageNodes.groupAssistantToolContinuations()
+    val displayItems = remember(displayedMessageNodes, selecting, gapsBefore) {
+        displayedMessageNodes.groupAssistantToolContinuations(groupPolling = !selecting, gapsBefore = gapsBefore)
+    }
+    val latestRows by rememberUpdatedState(displayItems)
+    val latestLive by rememberUpdatedState(live)
+    LaunchedEffect(archive, state, pendingJumpNodeId, selecting) {
+        if (archive == null || pendingJumpNodeId != null || selecting) return@LaunchedEffect
+        snapshotFlow {
+            val visible = state.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty() || archive.empty) return@snapshotFlow null
+            val keys = visible.mapNotNull { it.key as? Uuid }
+            val nearby = latestRows.nearVisibleRows(keys) { it.node.id }
+            archive.boundary(nearby.flatMap { row -> row.sourceNodes.map { it.id } })
+        }.collect { edge ->
+            if (edge != null) archive.load(latestLive, edge.anchor, edge.direction)
+        }
     }
     val lastMessageNodeId = displayedMessageNodes.lastOrNull { it.currentMessage.mcpTaskRecord() == null }?.id
 
     val jumpIndex = pendingJumpNodeId?.let(displayItems::indexOfChatNode) ?: -1
     val jumpRowId = displayItems.getOrNull(jumpIndex)?.node?.id
-    val waitingForExpandedHistory = jumpIndex < 0 && !showCompressedMessages &&
-        pendingJumpNodeId?.let { it in conversation.activeCompressedMessageNodeIds } == true
     val keepJumpPosition by rememberUpdatedState(
         routeJumpNodeId != null || pendingJumpNodeId != null || highlightedNodeId != null,
     )
     // Streaming can change the row contents while the target remains at the same position.
-    LaunchedEffect(pendingJumpNodeId, jumpIndex, jumpRowId, waitingForExpandedHistory) {
+    LaunchedEffect(pendingJumpNodeId, jumpIndex, jumpRowId) {
         val nodeId = pendingJumpNodeId ?: return@LaunchedEffect
-        if (waitingForExpandedHistory) return@LaunchedEffect
         val searchTarget = activeMessageSearch?.takeIf { it.nodeId == nodeId }?.markdownTarget
         try {
             Log.d(HISTORY_SEARCH_TAG, "jump start node=$nodeId index=$jumpIndex count=${displayItems.size} queryLength=${searchTarget?.query?.length ?: 0}")
@@ -552,7 +652,7 @@ private fun ChatListNormal(
                     }
                     ListSelectableItem(
                         key = node.id,
-                        modifier = if (highlightedNodeId != null &&
+                        modifier = if (highlightedNodeId != null && highlightedImage == null &&
                             displayItem.sourceNodes.any { it.id == highlightedNodeId }
                         ) {
                             val shape = MaterialTheme.shapes.medium
@@ -571,74 +671,106 @@ private fun ChatListNormal(
                         selectedKeys = selectedItems,
                         enabled = selecting,
                     ) {
+                        val images = remember(displayItem.sourceNodes, highlightedImage, selecting, onQuote == null) {
+                            imageQuoteRow(conversation, displayItem.sourceNodes, highlightedImage, !selecting && onQuote != null)
+                        }
                         CompositionLocalProvider(
+                            LocalImageQuoteRow provides images,
                             LocalMarkdownSearchTarget provides activeMessageSearch
                                 ?.takeIf { target -> displayItem.sourceNodes.any { it.id == target.nodeId } }
                                 ?.markdownTarget,
                             LocalLiquidGlassHaze provides glassHazeState,
                         ) {
-                            ChatMessage(
-                                node = node,
-                                onLocateQuote = onLocateQuote,
-                                onQuote = onQuote?.takeUnless { selecting }?.let { submit ->
-                                    { segment ->
-                                        displayItem.buildQuote(conversation, segment) { text ->
-                                            if (node.role == me.rerere.ai.core.MessageRole.USER) {
-                                                text.replaceRegexes(assistant, AssistantAffectScope.USER, visual = true)
-                                            } else {
-                                                text.replaceRegexes(
-                                                    assistant, AssistantAffectScope.ASSISTANT,
-                                                    visual = true, lorebooks = settings.lorebooks,
-                                                )
-                                            }
-                                        }?.let(submit)
-                                    }
-                                },
-                                model = node.currentMessage.modelId?.let(modelById::get),
-                                assistant = assistant,
-                                hideThinkingAndToolCardsInChat = assistant?.hideChatThinkingAndToolCards == true,
-                                loading = loading && displayItem.sourceNodes.any { it.id == lastMessageNodeId },
-                                allowActions = displayItem.showActions,
-                                showGenerationSpeed = displayItem.showGenerationSpeed,
-                                onRegenerate = {
-                                    onRegenerate(displayItem.sourceNodes.first().currentMessage)
-                                },
-                                onEdit = {
-                                    onEdit(displayItem.sourceNodes.last().currentMessage)
-                                },
-                                onFork = {
-                                    onForkMessage(displayItem.sourceNodes.last().currentMessage)
-                                },
-                                onDelete = {
-                                    displayItem.sourceNodes.forEach { onDelete(it.currentMessage) }
-                                },
-                                onShare = {
-                                    selecting = true  // 使用 CoroutineScope 延迟状态更新
-                                    selectedItems.clear()
-                                    selectedItems.addAll(
-                                        displayItems.take(index + 1)
-                                            .flatMap { it.sourceNodes }
-                                            .map { it.id }
-                                    )
-                                },
-                                onUpdate = { updatedNode ->
-                                    onUpdateMessage(resolveGroupedNodeUpdate(displayItem.sourceNodes, updatedNode))
-                                },
-                                onUpdateTtsMessage = onUpdateTtsMessage,
-                                isFavorite = node.isFavorite,
-                                onToggleFavorite = {
-                                    onToggleFavorite?.invoke(resolveGroupedFavoriteTarget(displayItem.sourceNodes))
-                                },
-                                onTranslate = onTranslate,
-                                onClearTranslation = onClearTranslation,
-                                onTranslateChatVoiceSegment = onTranslateChatVoiceSegment,
-                                onClearChatVoiceSegmentTranslation = onClearChatVoiceSegmentTranslation,
-                                onToolApproval = onToolApproval,
-                                onToolAnswer = onToolAnswer,
-                                onOpenVoiceCallRecord = onOpenVoiceCallRecord,
-                                onOpenMcpTaskRecord = onOpenMcpTaskRecord,
-                                lastMessage = displayItem.sourceNodes.any { it.id == lastMessageNodeId },
-                            )
+                            val renderMessage: @Composable (ChatMessageDisplayItem, () -> Unit) -> Unit = { row, close ->
+                                val source = row.node
+                                val archived = row.sourceNodes.any { it.id in conversation.compressedMessageNodeIds }
+                                ChatMessage(
+                                    node = source,
+                                    onLocateQuote = onLocateQuote,
+                                    onQuote = onQuote?.takeUnless { selecting }?.let { submit ->
+                                        { segment ->
+                                            row.buildQuote(conversation, segment) { text ->
+                                                if (source.role == me.rerere.ai.core.MessageRole.USER) {
+                                                    text.replaceRegexes(assistant, AssistantAffectScope.USER, visual = true)
+                                                } else {
+                                                    text.replaceRegexes(
+                                                        assistant, AssistantAffectScope.ASSISTANT,
+                                                        visual = true, lorebooks = settings.lorebooks,
+                                                    )
+                                                }
+                                            }?.let { close(); submit(it) }
+                                        }
+                                    },
+                                    model = source.currentMessage.modelId?.let(modelById::get),
+                                    assistant = assistant,
+                                    hideThinkingAndToolCardsInChat = assistant?.hideChatThinkingAndToolCards == true,
+                                    loading = loading && row.sourceNodes.any { it.id == lastMessageNodeId },
+                                    allowActions = row.showActions,
+                                    showGenerationSpeed = row.showGenerationSpeed,
+                                    onRegenerate = if (archived) null else ({
+                                        onRegenerate(row.sourceNodes.first().currentMessage)
+                                    }),
+                                    onEdit = {
+                                        close()
+                                        onEdit(row.sourceNodes.last().currentMessage)
+                                    },
+                                    onFork = if (archived) null else ({
+                                        close()
+                                        onForkMessage(row.sourceNodes.last().currentMessage)
+                                    }),
+                                    onDelete = {
+                                        close()
+                                        row.sourceNodes.forEach { onDelete(it.currentMessage) }
+                                    },
+                                    onShare = {
+                                        selecting = true  // 使用 CoroutineScope 延迟状态更新
+                                        selectedItems.clear()
+                                        selectedItems.addAll(
+                                            displayItems.take(index + 1).flatMap { it.sourceNodes }
+                                                .takeWhile { it.id != row.sourceNodes.last().id }
+                                                .map { it.id } + row.sourceNodes.last().id
+                                        )
+                                    },
+                                    onUpdate = { updatedNode ->
+                                        onUpdateMessage(resolveGroupedNodeUpdate(row.sourceNodes, updatedNode))
+                                    },
+                                    onUpdateTtsMessage = onUpdateTtsMessage,
+                                    isFavorite = source.isFavorite,
+                                    onToggleFavorite = {
+                                        onToggleFavorite?.invoke(resolveGroupedFavoriteTarget(row.sourceNodes))
+                                    },
+                                    onTranslate = onTranslate,
+                                    onClearTranslation = onClearTranslation,
+                                    onTranslateChatVoiceSegment = onTranslateChatVoiceSegment,
+                                    onClearChatVoiceSegmentTranslation = onClearChatVoiceSegmentTranslation,
+                                    onToolApproval = onToolApproval,
+                                    onToolAnswer = onToolAnswer,
+                                    onOpenVoiceCallRecord = onOpenVoiceCallRecord,
+                                    onOpenMcpTaskRecord = onOpenMcpTaskRecord,
+                                    lastMessage = row.sourceNodes.any { it.id == lastMessageNodeId },
+                                )
+                            }
+                            if (displayItem.pollingGroup) {
+                                McpReplyBubble(
+                                    nodes = displayItem.sourceNodes,
+                                    assistant = assistant,
+                                    model = displayItem.sourceNodes.last().currentMessage.modelId?.let(modelById::get),
+                                    targetId = targetId ?: activeMessageSearch?.nodeId,
+                                    onQuote = onQuote?.let { submit ->
+                                        { origin ->
+                                            displayItem.pollingQuote(conversation, origin) { text ->
+                                                text.replaceRegexes(assistant, AssistantAffectScope.ASSISTANT,
+                                                    visual = true, lorebooks = settings.lorebooks)
+                                            }?.let(submit)
+                                        }
+                                    },
+                                    onOpenLedger = onOpenMcpTaskRecord,
+                                ) { origin, close ->
+                                    renderMessage(ChatMessageDisplayItem(origin, listOf(origin), true, false), close)
+                                }
+                            } else {
+                                renderMessage(displayItem) {}
+                            }
                         }
                     }
                 }
@@ -826,9 +958,6 @@ private fun ChatListNormal(
     }
 }
 
-/**
- * 提取包含搜索词的文本片段，确保匹配词在开头可见
- */
 @Composable
 private fun CompressedSummaryCard(
     summary: String,
@@ -868,30 +997,6 @@ private fun CompressedSummaryCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-private fun extractMatchingSnippet(
-    text: String,
-    query: String
-): String {
-    if (query.isBlank()) {
-        return text
-    }
-
-    val matchIndex = text.indexOf(query, ignoreCase = true)
-    if (matchIndex == -1) {
-        return text
-    }
-
-    // 直接从匹配词开始显示，确保匹配词在最前面
-    val snippet = text.substring(matchIndex)
-
-    // 只在前面有内容时添加省略号
-    return if (matchIndex > 0) {
-        "...$snippet"
-    } else {
-        snippet
     }
 }
 
@@ -938,6 +1043,9 @@ private fun buildHighlightedText(
 private fun ChatListPreview(
     innerPadding: PaddingValues,
     conversation: Conversation,
+    live: Conversation,
+    archive: ArchivedHistory?,
+    historyMatches: suspend (String) -> List<HistoryPreview>,
     showCompressedMessages: Boolean,
     settings: Settings,
     hazeState: HazeState,
@@ -946,20 +1054,34 @@ private fun ChatListPreview(
 ) {
     val liquidGlass = LocalLiquidGlass.current.enabled
     var searchQuery by remember { mutableStateOf("") }
-    val messageNodes = remember(
-        conversation.messageNodes,
-        conversation.compressedMessageNodeIds,
-        showCompressedMessages
-    ) {
-        val history = if (showCompressedMessages) conversation.messageNodes else conversation.visibleMessageNodes
-        history.chatTaskRows()
+    val list = rememberLazyListState()
+    val searchArchive = showCompressedMessages && live.hasUnloadedCompressedNodes
+    var matches by remember(searchQuery, live.id, live.compressedMessageNodeIds, searchArchive) {
+        mutableStateOf(emptyList<HistoryPreview>())
+    }
+    LaunchedEffect(searchQuery, live.id, live.compressedMessageNodeIds, searchArchive) {
+        if (searchArchive && searchQuery.isNotBlank()) {
+            delay(250)
+            matches = historyMatches(searchQuery)
+        }
     }
 
-    // Keep search results tied to message identity; the normal list resolves its current index after switching back.
-    val filteredMessages = remember(messageNodes, searchQuery) {
-        messageNodes.filter { node ->
-            searchQuery.isBlank() || (node.currentMessage.mcpTaskRecord()?.mcpTaskTitle() ?: node.currentMessage.toText())
-                .contains(searchQuery, ignoreCase = true)
+    val filteredMessages = remember(conversation.messageNodes, live.messageNodes, live.compressedMessageNodeIds,
+        matches, searchQuery, showCompressedMessages, searchArchive) {
+        live.historyPreviews(conversation, searchQuery, showCompressedMessages, matches)
+    }
+    val currentPreviews by rememberUpdatedState(filteredMessages)
+    val currentLive by rememberUpdatedState(live)
+    LaunchedEffect(archive, searchQuery) {
+        if (archive == null || searchQuery.isNotBlank()) return@LaunchedEffect
+        if (archive.empty) archive.load(currentLive)
+        snapshotFlow {
+            val visible = list.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) return@snapshotFlow null
+            val keys = visible.mapNotNull { it.key as? Uuid }
+            archive.boundary(currentPreviews.nearVisibleRows(keys) { it.id }.map { it.id })
+        }.collect { edge ->
+            if (edge != null) archive.load(currentLive, edge.anchor, edge.direction)
         }
     }
 
@@ -1006,6 +1128,7 @@ private fun ChatListPreview(
 
         // 消息预览
         LazyColumn(
+            state = list,
             contentPadding = PaddingValues(16.dp) + PaddingValues(bottom = 32.dp + if (liquidGlass) 0.dp else innerPadding.calculateBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -1016,8 +1139,7 @@ private fun ChatListPreview(
                 items = filteredMessages,
                 key = { node -> node.id },
             ) { node ->
-                val message = node.currentMessage
-                val isUser = message.role == me.rerere.ai.core.MessageRole.USER
+                val isUser = node.user
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1042,14 +1164,9 @@ private fun ChatListPreview(
                         ) {
                             val highlightColor = MaterialTheme.colorScheme.tertiaryContainer
                             val highlightTextColor = MaterialTheme.colorScheme.onTertiaryContainer
-                            val highlightedText = remember(searchQuery, message, highlightColor, highlightTextColor) {
-                                val fullText = message.mcpTaskRecord()?.mcpTaskTitle() ?: message.toText().trim().ifBlank { "[...]" }
-                                val messageText = extractMatchingSnippet(
-                                    text = fullText,
-                                    query = searchQuery
-                                )
+                            val highlightedText = remember(searchQuery, node, highlightColor, highlightTextColor) {
                                 buildHighlightedText(
-                                    text = messageText,
+                                    text = node.text,
                                     query = searchQuery,
                                     highlightColor = highlightColor,
                                     highlightTextColor = highlightTextColor,

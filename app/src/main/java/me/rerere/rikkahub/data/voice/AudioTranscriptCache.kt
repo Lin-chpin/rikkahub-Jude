@@ -3,15 +3,18 @@ package me.rerere.rikkahub.data.voice
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -32,9 +35,11 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
+import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import okhttp3.OkHttpClient
 import java.io.File
+import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
@@ -54,8 +59,7 @@ sealed interface AudioTranscriptState {
 
 /**
  * Persists audio transcripts keyed by file SHA-256 under filesDir/audio_transcripts_v1.
- * Background transcription runs immediately after sending, prioritizing configured ASR first
- * and falling back to an audio-capable model (compression model, then chat model).
+ * Current recordings may use a fallback model. Automatic history backfill only uses configured ASR.
  */
 object AudioTranscriptCache {
     private const val TAG = "AudioTranscriptCache"
@@ -66,7 +70,8 @@ object AudioTranscriptCache {
 
     private val memoryCache = ConcurrentHashMap<String, AudioTranscriptRecord>()
     private val awaitingInline = ConcurrentHashMap.newKeySet<String>()
-    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<AudioTranscriptRecord?>>()
+    private val historySlots = Semaphore(2)
     private val uriToHash = ConcurrentHashMap<String, String>()
 
     @Volatile
@@ -74,18 +79,19 @@ object AudioTranscriptCache {
 
     private fun getStore(context: Context): PerKeyFileCacheStore<String, AudioTranscriptRecord> {
         return store ?: synchronized(this) {
-            store ?: PerKeyFileCacheStore(
-                dir = context.applicationContext.filesDir.resolve(CACHE_DIR_NAME),
-                keyCodec = Base64JsonKeyCodec(serializer<String>()),
-                valueSerializer = AudioTranscriptRecord.serializer(),
-            ).also { store = it }
+            store ?: transcriptStore(context.applicationContext.filesDir).also { store = it }
         }
     }
 
+    internal fun transcriptStore(filesDir: File) = PerKeyFileCacheStore(
+        dir = filesDir.resolve(CACHE_DIR_NAME),
+        keyCodec = Base64JsonKeyCodec(serializer<String>()),
+        valueSerializer = AudioTranscriptRecord.serializer(),
+    )
+
     private fun resolveFile(uriString: String): File? {
-        if (!uriString.startsWith("file://")) return null
-        val path = uriString.toUri().path ?: return null
-        return File(path).takeIf { it.isFile && it.length() > 0L }
+        if (!uriString.startsWith("file:")) return null
+        return runCatching { File(URI.create(uriString)).takeIf { it.isFile && it.length() > 0L } }.getOrNull()
     }
 
     private fun sha256(file: File): String? = runCatching {
@@ -101,7 +107,11 @@ object AudioTranscriptCache {
         digest.digest().joinToString("") { "%02x".format(it) }
     }.getOrNull()
 
-    fun getTranscriptSync(context: Context?, uriString: String): String? {
+    fun getTranscriptSync(context: Context?, uriString: String): String? = readTranscript(uriString) { hash ->
+        context?.let { getStore(it).loadEntry(hash)?.value }
+    }
+
+    internal fun readTranscript(uriString: String, load: (String) -> AudioTranscriptRecord?): String? {
         memoryCache[uriString]?.let { return it.text }
         val file = resolveFile(uriString) ?: return null
         val hash = uriToHash[uriString] ?: sha256(file)?.also { uriToHash[uriString] = it } ?: return null
@@ -109,8 +119,7 @@ object AudioTranscriptCache {
             memoryCache[uriString] = it
             return it.text
         }
-        val ctx = context ?: return null
-        val loaded = runCatching { getStore(ctx).loadEntry(hash)?.value }.getOrNull()
+        val loaded = runCatching { load(hash) }.getOrNull()
             ?.takeIf { it.text.isNotBlank() } ?: return null
         memoryCache[hash] = loaded
         memoryCache[uriString] = loaded
@@ -171,33 +180,98 @@ object AudioTranscriptCache {
         appScope: CoroutineScope,
     ) {
         if (getTranscriptSync(context, uriString) != null) return
-        if (uriString in awaitingInline) return
-        if (!inFlight.add(uriString)) return
-        _states.update { it + (uriString to AudioTranscriptState.Pending) }
         val appCtx = context.applicationContext
-        appScope.launch(Dispatchers.IO) {
-            try {
-                val result = transcribeNow(appCtx, uriString, settings, assistant, providers, httpClient)
-                if (result != null) {
-                    _states.update { it + (uriString to AudioTranscriptState.Ready(result.text, result.source)) }
-                } else {
-                    _states.update { it + (uriString to AudioTranscriptState.Failed("未配置可用转写服务或识别失败")) }
-                }
-            } catch (cancelled: CancellationException) {
-                _states.update { it + (uriString to AudioTranscriptState.Idle) }
-                throw cancelled
-            } catch (error: Throwable) {
-                Log.w(TAG, "Background transcript failed cause=${error::class.simpleName}")
-                _states.update { it + (uriString to AudioTranscriptState.Failed("转写失败，点击重试")) }
-            } finally {
-                inFlight.remove(uriString)
+        scheduleTranscript(uriString, appScope, history = false) {
+            transcribeNow(appCtx, uriString, settings, assistant, providers, httpClient)
+        }
+    }
+
+    internal fun isUploadedRecording(filesDir: File, uriString: String): Boolean {
+        val file = resolveFile(uriString) ?: return false
+        return runCatching {
+            val target = file.canonicalFile
+            target.parentFile == filesDir.resolve(FileFolders.UPLOAD).canonicalFile &&
+                target.extension.lowercase() in setOf("wav", "mp3", "m4a", "mp4", "ogg", "opus", "flac", "aac", "webm", "amr")
+        }.getOrDefault(false)
+    }
+
+    internal fun enqueueHistory(
+        context: Context,
+        uriString: String,
+        settings: Settings,
+        providers: ProviderManager,
+        httpClient: OkHttpClient,
+        appScope: CoroutineScope,
+        latestSettings: () -> Settings?,
+    ) {
+        val asr = settings.getSelectedASRProvider() ?: return
+        val appCtx = context.applicationContext
+        if (!isUploadedRecording(appCtx.filesDir, uriString)) return
+        scheduleTranscript(uriString, appScope, history = true) {
+            historySlots.withPermit {
+                // A queued recording must not follow a provider change or fall back to a chat model.
+                if (latestSettings()?.getSelectedASRProvider() != asr) return@withPermit null
+                transcribeNow(appCtx, uriString, settings, null, providers, httpClient, asrOnly = true)
             }
         }
     }
 
-    /**
-     * Used only when a pure-text model must consume a voice message that has no cached transcript yet.
-     */
+    private fun canSchedule(uriString: String, history: Boolean): Boolean {
+        if (uriString in awaitingInline) return false
+        return when (getState(uriString)) {
+            AudioTranscriptState.Idle -> true
+            is AudioTranscriptState.Failed -> !history
+            else -> false
+        }
+    }
+
+    internal fun scheduleTranscript(
+        uriString: String,
+        appScope: CoroutineScope,
+        history: Boolean,
+        transcribe: suspend () -> AudioTranscriptRecord?,
+    ): Job? {
+        if (!canSchedule(uriString, history)) return null
+        // The disk lookup already resolved this digest, including aliases and conversation copies.
+        val key = uriToHash[uriString] ?: uriString
+        val pending = CompletableDeferred<AudioTranscriptRecord?>()
+        if (inFlight.putIfAbsent(key, pending) != null) return null
+        if (!canSchedule(uriString, history)) {
+            pending.complete(null)
+            inFlight.remove(key, pending)
+            return null
+        }
+        _states.update { it + (uriString to AudioTranscriptState.Pending) }
+        val job = appScope.launch(Dispatchers.IO) {
+            try {
+                val result = transcribe()
+                val next = result?.let { AudioTranscriptState.Ready(it.text, it.source) }
+                    ?: AudioTranscriptState.Failed("未配置可用转写服务或识别失败")
+                finishPending(uriString, next)
+                pending.complete(result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Log.w(TAG, "Background transcript failed cause=${error::class.simpleName}")
+                finishPending(uriString, AudioTranscriptState.Failed("转写失败，点击重试"))
+            }
+        }
+        // Cancellation can happen before the coroutine body starts.
+        job.invokeOnCompletion {
+            finishPending(uriString, AudioTranscriptState.Idle)
+            pending.complete(null)
+            inFlight.remove(key, pending)
+        }
+        return job
+    }
+
+    private fun finishPending(uriString: String, next: AudioTranscriptState) {
+        _states.update { current ->
+            if (current[uriString] is AudioTranscriptState.Pending) current + (uriString to next) else current
+        }
+    }
+
+    /** Only the current input may wait for a transcript, including a rejected call's single retry. */
     suspend fun transcribeWithTimeout(
         context: Context,
         uriString: String,
@@ -209,25 +283,35 @@ object AudioTranscriptCache {
         asrOnly: Boolean = false,
     ): String? {
         getTranscriptSync(context, uriString)?.let { return it }
+        val key = uriToHash[uriString] ?: uriString
+        val pending = CompletableDeferred<AudioTranscriptRecord?>()
+        val running = inFlight.putIfAbsent(key, pending)
+        if (running != null) return withTimeoutOrNull(timeoutMs) { running.await()?.text }
         if (asrOnly) _states.update { it + (uriString to AudioTranscriptState.Pending) }
-        val result = try {
-            withTimeoutOrNull(timeoutMs) {
-                transcribeNow(context.applicationContext, uriString, settings, assistant, providers, httpClient, asrOnly)
+        try {
+            val result = try {
+                withTimeoutOrNull(timeoutMs) {
+                    transcribeNow(context.applicationContext, uriString, settings, assistant, providers, httpClient, asrOnly)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (!asrOnly) throw error
+                Log.w(TAG, "ASR fallback failed cause=${error::class.simpleName}")
+                null
             }
-        } catch (cancelled: CancellationException) {
-            if (asrOnly) _states.update { it + (uriString to AudioTranscriptState.Idle) }
-            throw cancelled
-        } catch (error: Exception) {
-            if (!asrOnly) throw error
-            Log.w(TAG, "ASR fallback failed cause=${error::class.simpleName}")
-            null
+            if (asrOnly) {
+                val state = result?.let { AudioTranscriptState.Ready(it.text, it.source) }
+                    ?: AudioTranscriptState.Failed("未配置可用转写服务或识别失败")
+                finishPending(uriString, state)
+            }
+            pending.complete(result)
+            return result?.text
+        } finally {
+            if (asrOnly) finishPending(uriString, AudioTranscriptState.Idle)
+            pending.complete(null)
+            inFlight.remove(key, pending)
         }
-        if (asrOnly) {
-            val state = result?.let { AudioTranscriptState.Ready(it.text, it.source) }
-                ?: AudioTranscriptState.Failed("未配置可用转写服务或识别失败")
-            _states.update { it + (uriString to state) }
-        }
-        return result?.text
     }
 
     private suspend fun transcribeNow(

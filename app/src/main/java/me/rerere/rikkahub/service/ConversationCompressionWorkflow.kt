@@ -23,7 +23,7 @@ internal fun Conversation.withCleanedSummary(
         compressedSummary.isNullOrBlank() || compressedSummary != base.compressedSummary ||
         compressedSummaryStateJson != base.compressedSummaryStateJson ||
         compressedMessageNodeIds != base.compressedMessageNodeIds ||
-        activeCompressedMessageNodeIds != base.compressedMessageNodeIds
+        compressionContextNodeIds != base.compressedMessageNodeIds
     ) return null
     return copy(compressedSummary = cleaned, compressedSummaryStateJson = stateJson)
 }

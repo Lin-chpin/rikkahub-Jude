@@ -22,7 +22,10 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.supportsStickerProtocol
+import me.rerere.rikkahub.data.ai.tools.chatImageUrlsNewestFirst
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.Sticker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -237,6 +240,66 @@ class HeartbeatGenerationWorkflowTest {
         role = MessageRole.ASSISTANT,
         parts = listOf(UIMessagePart.Tool("id", "generate_image", "{}", listOf(UIMessagePart.Text("ok")))),
     )
+
+    private fun partiallyLoaded(vararg visible: UIMessage) = Conversation(
+        assistantId = Uuid.random(),
+        messageNodes = visible.map { MessageNode.of(it) },
+        compressedMessageNodeIds = setOf(Uuid.random()),
+        compressedSummary = "summary",
+        hasUnloadedCompressedNodes = true,
+        unloadedCompressedNodeCount = 1,
+    )
+
+    @Test
+    fun compressedPrefixUsesLoadedActivityAndSkipsPendingTools() = runBlocking {
+        val user = UIMessage.user("recent")
+        val pending = tool.copy(id = Uuid.random(), parts = listOf(UIMessagePart.Tool("pending", "generate_image", "{}")))
+        val chat = partiallyLoaded(user, tool, pending)
+        val last = chat.lastHeartbeatMessageForDelivery { error("The loaded suffix contains the last completed reply") }
+        assertEquals(tool, last)
+        assertEquals(listOf(user, tool), chat.heartbeatGenerationMessages())
+    }
+
+    @Test
+    fun hiddenUserOnlyBlocksDeliveryAcrossAGap() = runBlocking {
+        val visible = UIMessage.user("earlier")
+        val hidden = UIMessage.user("archived")
+        val pending = tool.copy(parts = listOf(UIMessagePart.Tool("pending", "generate_image", "{}")))
+        val chat = partiallyLoaded(visible, pending).let { conversation ->
+            conversation.copy(unloadedGapsBefore = setOf(conversation.messageNodes.last().id))
+        }
+        var reads = 0
+        val last = chat.lastHeartbeatMessageForDelivery { matches ->
+            reads++
+            listOf(visible, hidden, pending).lastOrNull(matches)
+        }
+        assertEquals(1, reads)
+        assertEquals(hidden, last)
+        assertEquals(HeartbeatDeliveryBlock.USER_REPLY_PENDING, heartbeatConversationBlock(last?.role, false))
+        assertEquals(listOf(visible), chat.heartbeatGenerationMessages())
+    }
+
+    @Test
+    fun expandingHistoryNeverRestoresArchivedActivityOrImagesToHeartbeat() = runBlocking {
+        val older = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Image("older")))
+        val newer = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Image("newer")))
+        val chat = partiallyLoaded(newer)
+        val full = chat.copy(
+            messageNodes = listOf(MessageNode(chat.compressedMessageNodeIds.single(), listOf(older))) + chat.messageNodes,
+            hasUnloadedCompressedNodes = false,
+            unloadedCompressedNodeCount = 0,
+        )
+        for (conversation in listOf(chat, full)) {
+            assertEquals(newer, conversation.lastHeartbeatMessageForDelivery { error("Last reply is visible") })
+            val history = conversation.heartbeatGenerationMessages()
+            assertEquals(listOf(newer), history)
+            assertEquals(listOf("newer"), chatImageUrlsNewestFirst(history))
+            val context = HeartbeatPromptContext.build("", history)
+            assertTrue(context.contains("No user message is available in the current context."))
+            assertFalse(context.contains("since the user's last message"))
+            assertEquals(listOf(prompt), heartbeatRequestMessages(history, prompt))
+        }
+    }
 
     @Test
     fun repeatedRepliesPassThroughUnlessTheModelDeclines() {
