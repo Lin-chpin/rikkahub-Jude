@@ -170,21 +170,27 @@ class AudioProjectionTest {
     }
 
     @Test
-    fun onlyTheFirstChatOrCallStepMayUseTheOriginalUserRecording() = runBlocking {
+    fun toolStepsKeepOriginalRecordingsForChatAndCallsUntilTranscribed() = runBlocking {
         val part = UIMessagePart.Audio("data:audio/wav;base64,AQ==")
         val input = listOf(user(part))
         for (source in listOf("Normal", "VoiceCall", "Heartbeat", "Other")) {
-            for (step in 0..1) {
-                val direct = step == 0 && source in listOf("Normal", "VoiceCall")
-                val current = currentAudioMessage(input, source, step)
-                val result = projectAudioParts(input, true, current?.id) { _, latest ->
+            val tool = UIMessagePart.Tool("id", "name", "{}", output = listOf(UIMessagePart.Text("ok")))
+            val continuation = input + UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool))
+            val current = currentAudioMessage(input, source)
+            for (messages in listOf(input, continuation)) {
+                val direct = source in listOf("Normal", "VoiceCall")
+                val result = projectAudioParts(messages, true, current?.id) { _, latest ->
                     assertFalse(latest)
-                    "旧录音"
+                    null
                 }
                 assertEquals(if (direct) part.url else null, result.directUrl)
-                assertEquals(direct, result.messages.single().parts.single() is UIMessagePart.Audio)
+                assertEquals(direct, result.messages.first().parts.single() is UIMessagePart.Audio)
                 assertEquals(direct, audioInputPrompt(source, result.directCount > 0) != null)
             }
+            val cached = projectAudioParts(continuation, true, current?.id) { _, _ -> "已转写" }
+            assertNull(cached.directUrl)
+            assertTrue((cached.messages.first().parts.single() as UIMessagePart.Text).text.contains("已转写"))
+            assertSame(continuation.last(), cached.messages.last())
         }
     }
 
@@ -194,7 +200,7 @@ class AudioProjectionTest {
         val tool = UIMessagePart.Tool("id", "name", "{}", output = listOf(UIMessagePart.Audio("file:///tool.m4a")))
         val reply = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool))
         val input = listOf(old, reply)
-        assertNull(currentAudioMessage(input, "VoiceCall", 0))
+        assertNull(currentAudioMessage(input, "VoiceCall"))
         val enqueued = mutableListOf<String>()
         val result = projectAudioParts(input, true, null, { enqueued += it }) { _, _ -> null }
         assertNull(result.directUrl)

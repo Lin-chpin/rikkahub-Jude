@@ -245,10 +245,7 @@ internal suspend fun compressMcpTask(
     if (hits.isEmpty()) return draft
     stats.recompressed = true
     val cleaned = summarize(draft, intermediate = false, instructions = compressionAuditInstructions(hits))
-    if (detectSummaryMemoryOverlaps(cleaned, known.dedupeTargets).isNotEmpty()) {
-        stats.fail(TaskSummaryError.MEMORY_OVERLAP, "摘要与记忆重合，未保存")
-    }
-    return cleaned
+    return recordSummaryRewrite("mcp_task", cleaned, known.dedupeTargets)
 }
 
 internal fun McpTaskSummaryStats.diagnosticFields(success: Boolean): Map<DiagnosticField, DiagnosticValue> = buildMap {

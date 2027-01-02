@@ -136,6 +136,9 @@ class ChatVM(
         if (activeCall?.callId == id) activeCall = null
     }
 
+    internal val autoCompressionProgress = chatService.autoCompressionProgress(_conversationId)
+    internal val compressionCompleted = chatService.compressionCompleted(_conversationId)
+
     val processingStatus: StateFlow<String?> =
         chatService
             .getProcessingStatusFlow(_conversationId)
@@ -420,7 +423,7 @@ class ChatVM(
                     verifyTarget(current)
                     current.withCompressionDefaults(assistantId, config)
                 }
-                chatService.mutateConversation(_conversationId) { it.withInheritedCompression(assistantId, config) }
+                chatService.mutateMetadata(_conversationId) { it.withInheritedCompression(assistantId, config) }
             } else {
                 val current = settingsStore.settingsFlowRaw.first()
                 verifyTarget(current)
@@ -430,7 +433,7 @@ class ChatVM(
                     check(assistant.autoCompressConfig?.defaultsRevision == clearRevision)
                     assistant.copy(autoCompressConfig = null)
                 }
-                chatService.mutateConversation(_conversationId) { it.withLocalCompression(owner, config) }
+                chatService.mutateMetadata(_conversationId) { it.withLocalCompression(owner, config) }
                 if (clearRevision != null) {
                     settingsStore.update {
                         verifyTarget(it)
@@ -441,8 +444,6 @@ class ChatVM(
             if (compressNow) {
                 chatService.compressConversation(
                     conversationId = _conversationId,
-                    additionalPrompt = config.additionalPrompt,
-                    targetTokens = config.targetTokens,
                     keepRecentMessages = config.keepRecentMessages,
                 ).getOrThrow()
             }
@@ -617,7 +618,7 @@ class ChatVM(
 
     fun updateTitle(title: String) {
         viewModelScope.launch {
-            chatService.mutateConversation(_conversationId) { it.copy(title = title) }
+            chatService.mutateMetadata(_conversationId) { it.copy(title = title) }
         }
     }
 
@@ -627,13 +628,13 @@ class ChatVM(
 
     fun updatePinnedStatus(conversation: Conversation) {
         viewModelScope.launch {
-            chatService.mutateConversation(conversation.id) { it.copy(isPinned = !it.isPinned) }
+            chatService.mutateMetadata(conversation.id) { it.copy(isPinned = !it.isPinned) }
         }
     }
 
     fun moveConversationToAssistant(conversation: Conversation, targetAssistantId: Uuid) {
         viewModelScope.launch {
-            chatService.mutateConversation(conversation.id) { it.copy(assistantId = targetAssistantId) }
+            chatService.mutateMetadata(conversation.id) { it.copy(assistantId = targetAssistantId) }
             if (conversation.id == _conversationId) settingsStore.updateAssistant(targetAssistantId)
         }
     }
@@ -710,21 +711,22 @@ class ChatVM(
         viewModelScope.launch { chatService.mutateConversation(_conversationId, update) }
     }
 
+    fun updateMetadata(update: (Conversation) -> Conversation) {
+        viewModelScope.launch { chatService.mutateMetadata(_conversationId, update) }
+    }
+
+    fun updateNode(nodeId: Uuid, update: (Conversation) -> Conversation) {
+        viewModelScope.launch { chatService.mutateNode(_conversationId, nodeId, update) }
+    }
+
     fun updateMessage(messageId: Uuid, transform: (UIMessage) -> UIMessage) {
-        updateConversation { currentConversation ->
-            currentConversation.copy(
-                messageNodes = currentConversation.messageNodes.map { node ->
-                    if (node.messages.any { it.id == messageId }) {
-                        node.copy(
-                            messages = node.messages.map { message ->
-                                if (message.id == messageId) transform(message) else message
-                            }
-                        )
-                    } else {
-                        node
-                    }
-                }
-            )
+        viewModelScope.launch {
+            chatService.mutateMessage(_conversationId, messageId) { current ->
+                current.copy(messageNodes = current.messageNodes.map { node ->
+                    if (node.messages.none { it.id == messageId }) node
+                    else node.copy(messages = node.messages.map { if (it.id == messageId) transform(it) else it })
+                })
+            }
         }
     }
 

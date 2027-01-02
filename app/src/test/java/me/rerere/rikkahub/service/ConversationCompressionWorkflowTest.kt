@@ -79,7 +79,7 @@ class ConversationCompressionWorkflowTest {
     @Test
     fun oneGenericKeywordDoesNotCauseASecondRequest() = runBlocking {
         val result = ConversationCompressionWorkflow { "面试地点待定" }
-            .compress(listOf("讨论".repeat(100)), null, "", 1000, "", dedupeTargets = listOf(event))
+            .compress(listOf("讨论".repeat(100)), null, "", "", dedupeTargets = listOf(event))
         assertEquals(1, result.calls)
         assertEquals(0, result.overlapHitsBefore)
         assertEquals(0, result.overlapHitsAfter)
@@ -93,7 +93,7 @@ class ConversationCompressionWorkflowTest {
         val result = ConversationCompressionWorkflow {
             requests += it
             if (requests.size == 1) first else clean
-        }.compress(listOf("历史".repeat(100)), "旧摘要", "", 1000, "", "reference", listOf(event))
+        }.compress(listOf("历史".repeat(100)), "旧摘要", "", "", "reference", listOf(event))
         assertEquals(2, requests.size)
         val refine = requests.last()
         assertEquals(first, refine.content)
@@ -110,7 +110,7 @@ class ConversationCompressionWorkflowTest {
             var calls = 0
             val result = ConversationCompressionWorkflow {
                 if (++calls == 1) first else answer
-            }.compress(listOf("历史"), null, "", 1000, "", dedupeTargets = listOf(event))
+            }.compress(listOf("历史"), null, "", "", dedupeTargets = listOf(event))
             assertEquals(2, calls)
             assertEquals(first, result.summary)
             assertEquals(1, result.overlapHitsAfter)
@@ -168,7 +168,7 @@ class ConversationCompressionWorkflowTest {
             prompts += renderCompressionPrompt(settings, request.content, request.targetTokens,
                 request.additionalContext, requiredInstructions = request.requiredInstructions)
             "summary"
-        }.compress(listOf("history"), "prior summary", "earlier", 1000, "",
+        }.compress(listOf("history"), "prior summary", "earlier", "",
             knownContext = "<already_known_do_not_repeat>resident persona</already_known_do_not_repeat>")
         assertEquals(1, prompts.size)
         assertTrue(prompts.single().contains("resident persona"))
@@ -182,7 +182,7 @@ class ConversationCompressionWorkflowTest {
         val result = ConversationCompressionWorkflow { request ->
             inputs += request
             "中".repeat(1000)
-        }.compress(listOf("中".repeat(40_000)), "old facts", "2026-12-01 to 2026-12-06", 1000, "user rules")
+        }.compress(listOf("中".repeat(40_000)), "old facts", "2026-12-01 to 2026-12-06", "user rules")
         assertEquals("direct", result.path)
         assertEquals(1, result.calls)
         assertTrue(inputs.single().content.contains("old facts"))
@@ -199,7 +199,7 @@ class ConversationCompressionWorkflowTest {
         val result = ConversationCompressionWorkflow { request ->
             requests += request
             "final summary"
-        }.compress(List(25) { "中".repeat(10_000) }, "old", "earlier", 1000, "")
+        }.compress(List(25) { "中".repeat(10_000) }, "old", "earlier", "")
         assertEquals("direct", result.path)
         assertEquals(1, result.calls)
         assertTrue(estimateCompressionTokens(requests.single().content) > 250_000)
@@ -218,7 +218,7 @@ class ConversationCompressionWorkflowTest {
             val result = ConversationCompressionWorkflow {
                 calls++
                 "中".repeat(if (calls == 1) size else 950)
-            }.compress(listOf("中".repeat(historySize)), null, "unknown", 1000, "")
+            }.compress(listOf("中".repeat(historySize)), null, "unknown", "")
             assertEquals(if (shouldRefine) 2 else 1, calls)
             assertEquals(if (shouldRefine) 950 else size, estimateCompressionTokens(result.summary))
         }
@@ -233,7 +233,7 @@ class ConversationCompressionWorkflowTest {
             val result = ConversationCompressionWorkflow { request ->
                 calls++
                 if (calls == 1) first else { refinement = request.requiredInstructions; answer }
-            }.compress(listOf("history"), null, "unknown", 1000, "retain style")
+            }.compress(listOf("history"), null, "unknown", "retain style")
             assertEquals(2, calls)
             assertTrue(refinement.contains("7500 tokens"))
             assertTrue(refinement.contains("4000 tokens"))
@@ -255,7 +255,7 @@ class ConversationCompressionWorkflowTest {
                 delay(1)
                 "dated note: " + request.content.take(30)
             } else "global summary"
-        }.compress(List(25) { "[2026-12-${it + 1}]\n" + "中".repeat(10_000) }, "old facts", "earlier", 1000, "")
+        }.compress(List(25) { "[2026-12-${it + 1}]\n" + "中".repeat(10_000) }, "old facts", "earlier", "")
         val extracts = requests.filter { it.requiredInstructions.startsWith("Extract") }
         val finals = requests.filter { it.requiredInstructions.startsWith("Produce the single final") }
         assertEquals("two_stage", result.path)
@@ -279,7 +279,7 @@ class ConversationCompressionWorkflowTest {
                 throw HttpException("maximum context length exceeded", statusCode = 400)
             }
             if (request.requiredInstructions.startsWith("Extract")) "[2026-12-09] fact" else "final"
-        }.compress(List(6) { "[2026-12-09]\n" + "中".repeat(10_000) }, null, "unknown", 1000, "")
+        }.compress(List(6) { "[2026-12-09]\n" + "中".repeat(10_000) }, null, "unknown", "")
         assertEquals("two_stage", result.path)
         assertEquals("final", result.summary)
         assertTrue(requests.any { it.requiredInstructions.startsWith("Extract") })
@@ -293,7 +293,7 @@ class ConversationCompressionWorkflowTest {
         val result = ConversationCompressionWorkflow { request ->
             if (request.requiredInstructions.isEmpty()) throw HttpException("context_length_exceeded", statusCode = 400)
             if (request.requiredInstructions.startsWith("Extract")) { extracted = request.content; "fact" } else "final"
-        }.compress(listOf(message), null, "unknown", 1000, "")
+        }.compress(listOf(message), null, "unknown", "")
         assertEquals("two_stage", result.path)
         assertTrue(extracted.contains("HEAD"))
         assertTrue(extracted.contains("TAIL"))
@@ -309,7 +309,7 @@ class ConversationCompressionWorkflowTest {
             ConversationCompressionWorkflow {
                 calls++
                 throw HttpException("bad api key", statusCode = 401)
-            }.compress(listOf("history"), null, "unknown", 1000, "")
+            }.compress(listOf("history"), null, "unknown", "")
             fail("Expected error")
         } catch (_: HttpException) { assertEquals(1, calls) }
     }
@@ -332,7 +332,7 @@ class ConversationCompressionWorkflowTest {
                 }
                 else -> { finalCalls++; "final global summary" }
             }
-        }.compress(List(25) { "SOURCE" + "中".repeat(10_000) }, "prior", "earlier", 1000, "")
+        }.compress(List(25) { "SOURCE" + "中".repeat(10_000) }, "prior", "earlier", "")
         assertEquals("two_stage", result.path)
         assertEquals(1, finalCalls)
         assertEquals("final global summary", result.summary)
@@ -344,7 +344,7 @@ class ConversationCompressionWorkflowTest {
         ConversationCompressionWorkflow {
             calls++
             if (calls == 1) "中".repeat(7500) else throw CancellationException("cancel")
-        }.compress(listOf("history"), null, "unknown", 1000, "")
+        }.compress(listOf("history"), null, "unknown", "")
         Unit
     }
 
@@ -378,7 +378,7 @@ class ConversationCompressionWorkflowTest {
     @Test(expected = IllegalStateException::class)
     fun `empty first answer cannot be persisted`() = runBlocking {
         ConversationCompressionWorkflow { "<think>only thinking</think>" }
-            .compress(listOf("history"), null, "unknown", 1000, "")
+            .compress(listOf("history"), null, "unknown", "")
         Unit
     }
 }

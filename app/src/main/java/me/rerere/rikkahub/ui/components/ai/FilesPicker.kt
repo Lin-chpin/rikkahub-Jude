@@ -200,9 +200,14 @@ internal fun FilesPicker(
                     Text(stringResource(R.string.chat_page_compress_context))
                 },
                 trailingContent = {
-                    if (conversation.visibleMessageNodes.isNotEmpty()) {
+                    val visibleCount = conversation.visibleMessageNodes.size
+                    val hasArchive = conversation.compressedMessageNodeIds.isNotEmpty()
+                    if (visibleCount > 0 || hasArchive) {
                         Text(
-                            text = stringResource(R.string.chat_page_message_count, conversation.visibleMessageNodes.size),
+                            text = stringResource(
+                                if (hasArchive) R.string.compression_visible_count else R.string.chat_page_message_count,
+                                visibleCount,
+                            ),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

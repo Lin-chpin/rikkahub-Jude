@@ -79,7 +79,7 @@ class AutoCompressionPolicyTest {
         assertNull(legacy.triggerTokens)
         assertEquals(true, plan(conversation(TokenUsage(promptTokens = 5000)), legacy)?.compressVisibleNodes)
         assertEquals(true, plan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = 0))?.compressVisibleNodes)
-        assertNull(plan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = Int.MAX_VALUE)))
+        assertEquals(1_000, plan(conversation(TokenUsage(promptTokens = 5000)), legacy.copy(triggerTokens = Int.MAX_VALUE))?.triggerTokens)
     }
 
     @Test
@@ -110,7 +110,7 @@ class AutoCompressionPolicyTest {
     fun `new messages after usage snapshot are included conservatively`() {
         val base = conversation(TokenUsage(promptTokens = 700, completionTokens = 100))
         val appended = base.copy(messageNodes = base.messageNodes + MessageNode.of(UIMessage.user("中".repeat(300))))
-        assertTrue(currentCompressionContextTokens(appended) >= 1100)
+        assertEquals(1_000L, currentCompressionContextTokens(appended))
         assertNotNull(plan(appended, config))
     }
 
@@ -136,10 +136,9 @@ class AutoCompressionPolicyTest {
         assertNotNull(plan(generated, config))
         assertEquals("short stable facts", next.compressedSummary)
         assertEquals(base.messageNodes.last().currentMessage.usage, next.messageNodes.first { it.id == base.messageNodes.last().id }.currentMessage.usage)
-        // Recompressing/editing the summary without changing compressed node coverage keeps the real API usage.
         val cleaned = requireNotNull(generated.withCleanedSummary(generated, "edited facts"))
-        assertEquals(1000L, currentCompressionContextTokens(cleaned))
-        assertNotNull(plan(cleaned, config))
+        assertTrue(currentCompressionContextTokens(cleaned) < 1000L)
+        assertNull(plan(cleaned, config))
         // Clearing the summary invalidates retained usage without authorizing archived reads.
         val cleared = generated.copy(compressedSummary = null)
         assertTrue(currentCompressionContextTokens(cleared) < 1000L)
@@ -174,9 +173,10 @@ class AutoCompressionPolicyTest {
                 MessageNode.of(UIMessage.assistant("reply").copy(usage = TokenUsage(promptTokens = 2000))),
         )
         assertNull(plan(history(32), null))
-        assertEquals(AutoCompressionPlan(32, true), plan(history(33), null))
-        assertEquals(AutoCompressionPlan(32, true), plan(history(33), config.copy(keepRecentMessages = 0)))
-        assertEquals(AutoCompressionPlan(32, true), plan(history(33), config.copy(keepRecentMessages = -1)))
+        val expected = AutoCompressionPlan(32, true, 2_000, 1_000)
+        assertEquals(expected, plan(history(33), null))
+        assertEquals(expected, plan(history(33), config.copy(keepRecentMessages = 0)))
+        assertEquals(expected, plan(history(33), config.copy(keepRecentMessages = -1)))
     }
 
     @Test
@@ -193,7 +193,7 @@ class AutoCompressionPolicyTest {
     }
 
     @Test
-    fun `large model defaults to chat capacity and explicit triggers are never capped`() {
+    fun `large model honors valid triggers and protects older settings after switching models`() {
         val millionBudget = budget.copy(modelContextTokens = 1_000_000, autoCompressTriggerTokens = 850_000)
         assertEquals(850_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, null))
         assertEquals(850_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, AutoCompressConfig(triggerTokens = null)))
@@ -206,19 +206,20 @@ class AutoCompressionPolicyTest {
         assertEquals(true, autoCompressionPlan(conversation(TokenUsage(promptTokens = 200_000)), custom200k, millionBudget, 850_000)?.compressVisibleNodes)
 
         val custom950k = AutoCompressConfig(keepRecentMessages = 1, triggerTokens = 950_000)
-        assertEquals(950_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, custom950k))
-        assertEquals(200_000, effectiveAutoCompressionTriggerTokens(millionBudget, 48_000, custom200k))
+        assertEquals(850_000, effectiveAutoCompressionTriggerTokens(millionBudget, 850_000, custom950k))
+        assertEquals(48_000, effectiveAutoCompressionTriggerTokens(millionBudget, 48_000, custom200k))
     }
 
     @Test
-    fun `explicit threshold survives a smaller compression model and chat window`() {
+    fun `only the chat window limits a custom threshold when summarizer is smaller`() {
         val small = budget.copy(modelContextTokens = 128_000, autoCompressTriggerTokens = 108_800)
         val custom = config.copy(triggerTokens = 200_000)
         for (usage in listOf(108_800, 128_000, 199_999)) {
-            assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = usage)), custom, small, 48_000))
+            assertNull(autoCompressionPlan(conversation(TokenUsage(promptTokens = usage)), custom, small, 850_000))
         }
-        assertEquals(AutoCompressionPlan(1, true),
-            autoCompressionPlan(conversation(TokenUsage(promptTokens = 200_000)), custom, small, 48_000))
+        assertEquals(AutoCompressionPlan(1, true, 200_000, 200_000),
+            autoCompressionPlan(conversation(TokenUsage(promptTokens = 200_000)), custom, small, 850_000))
+        assertEquals(48_000, autoCompressionPlan(conversation(TokenUsage(promptTokens = 48_000)), custom, small, 48_000)?.triggerTokens)
         assertEquals(850_000, effectiveAutoCompressionTriggerTokens(small, 850_000))
         assertEquals(108_800, effectiveAutoCompressionTriggerTokens(small, null))
     }
@@ -227,7 +228,8 @@ class AutoCompressionPolicyTest {
     fun `chat window warning does not silently change a saved trigger`() {
         assertFalse(compressionTriggerExceedsChatWindow(null, 128_000))
         assertFalse(compressionTriggerExceedsChatWindow(200_000, null))
-        assertFalse(compressionTriggerExceedsChatWindow(127_999, 128_000))
+        assertFalse(compressionTriggerExceedsChatWindow(108_800, 128_000))
+        assertTrue(compressionTriggerExceedsChatWindow(108_801, 128_000))
         assertTrue(compressionTriggerExceedsChatWindow(128_000, 128_000))
         assertTrue(compressionTriggerExceedsChatWindow(200_000, 128_000))
         assertFalse(compressionTriggerExceedsChatWindow(0, 128_000))

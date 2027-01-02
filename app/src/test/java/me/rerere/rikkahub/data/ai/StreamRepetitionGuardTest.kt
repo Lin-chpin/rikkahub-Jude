@@ -194,6 +194,24 @@ class StreamRepetitionGuardTest {
         assertEquals(retained + "ab", update.messages.single().toText())
     }
 
+    @Test
+    fun retainsToolFollowingTextCutoffInSameChunk() {
+        val tool = UIMessagePart.Tool("keep", "get_time", "")
+        val update = StreamRepetitionGuard().applyChunk(
+            listOf(UIMessage.user("continue")),
+            chunk(UIMessagePart.Text("Repeated prose.".repeat(8)), tool),
+        )
+        assertTrue(update.stopped)
+        assertEquals(tool, update.messages.last().getTools().single())
+    }
+
+    @Test
+    fun scheduleTimesAndTableRowsDoNotTriggerProseHeuristics() {
+        val schedule = (10..39).joinToString("\n") { "- 12:$it 检查水温并记录当前的设备运行状态。" }
+        assertFalse(trips(schedule))
+        assertFalse(trips("| 12:00 | 检查水温并记录当前的设备运行状态。 |\n".repeat(16)))
+    }
+
     private fun chunk(vararg parts: UIMessagePart): MessageChunk =
         MessageChunk("chunk", "model", listOf(UIMessageChoice(0, UIMessage.assistant("").copy(parts = parts.toList()), null, null)))
 

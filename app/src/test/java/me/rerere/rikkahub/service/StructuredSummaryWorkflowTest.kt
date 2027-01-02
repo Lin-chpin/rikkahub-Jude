@@ -32,7 +32,7 @@ class StructuredSummaryWorkflowTest {
     private suspend fun StructuredSummaryWorkflow.compressNew(
         messages: List<String>, previous: CompressedSummaryState? = null,
     ) = compress(messages, previous?.renderForPrompt(), previous?.let { Json.encodeToString(it) },
-        "today", 2000, "", known)
+        "today", "", known)
 
     @Test fun smallHistoryUsesSingleDirectPatchRequest() = runBlocking {
         val prompts = mutableListOf<String>()
@@ -89,7 +89,6 @@ class StructuredSummaryWorkflowTest {
             state.renderForPrompt(),
             Json.encodeToString(state),
             "today",
-            2000,
             "",
             known,
             maxInputTokens = 16_000,
@@ -133,8 +132,27 @@ class StructuredSummaryWorkflowTest {
         assertTrue(prompts.last().contains("T1"))
         assertTrue(prompts.none { it.contains("<new_messages>") })
         val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
-        assertEquals(1, saved.compressionEpoch)
-        assertEquals(SummaryEntry("T1", "发送", "寄画", 0, 1), saved.openTodos.single())
+        assertEquals(0, saved.compressionEpoch)
+        assertEquals(SummaryEntry("T1", "发送", "寄画", 0, 0), saved.openTodos.single())
+    }
+
+    @Test fun auditRetriesInvalidTargetOnceAndReturnsExpiredEntriesWithoutAging() = runBlocking {
+        val expired = state.recentEvents.single().copy(eventDate = "2026-12-26")
+        val old = state.copy(recentEvents = listOf(expired))
+        for (correction in listOf("""{"updates":[]}""", """{"deletes":[{"id":"E1","reason":"expired"}]}""")) {
+            var attempts = 0
+            val result = workflow { prompt ->
+                if (++attempts == 1) merge.replace("STABLE_FACTS", "OPEN_TODOS") else {
+                    assertTrue("Previous validation error" in prompt)
+                    correction
+                }
+            }.deduplicate(old.renderForPrompt(), Json.encodeToString(old), known, today = LocalDate(2027, 1, 2))
+            assertEquals(2, attempts)
+            assertEquals(listOf(expired), result.expiredEntries)
+            val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
+            assertEquals(old.compressionEpoch, saved.compressionEpoch)
+            assertTrue(saved.recentEvents.isEmpty())
+        }
     }
 
     @Test fun legacyChineseDatesReuseStateAndAuditUsesCalendarAge() = runBlocking {
@@ -186,7 +204,7 @@ class StructuredSummaryWorkflowTest {
         assertTrue(result.shortenOutcome, result.refined)
         assertTrue(estimateCompressionTokens(result.summary) > 3000)
         val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
-        assertEquals(4, saved.compressionEpoch)
+        assertEquals(3, saved.compressionEpoch)
         assertEquals(shorter, saved.stableFacts.single().content)
         assertEquals(1, result.removedCount)
         assertTrue(saved.recentEvents.isEmpty())
@@ -292,7 +310,7 @@ class StructuredSummaryWorkflowTest {
         assertEquals(3, result.removedCount)
         assertEquals(1, result.mergedCount)
         val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
-        assertEquals(SummaryEntry("F1", "画风", "水彩", 0, 1), saved.stableFacts.single())
+        assertEquals(SummaryEntry("F1", "画风", "水彩", 0, 0), saved.stableFacts.single())
     }
 
     @Test fun shorteningMergesMostFreshEventIdsIntoANewTarget() = runBlocking {
@@ -308,7 +326,7 @@ class StructuredSummaryWorkflowTest {
         assertEquals("applied(filteredDeletes=1,attempts=1)", result.shortenOutcome)
         val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
         assertEquals(listOf(events.recentEvents.last(),
-            SummaryEntry("E6", "试画进展", "已试画四次", 1, 1, "2027-01-01")), saved.recentEvents)
+            SummaryEntry("E6", "试画进展", "已试画四次", 0, 0, "2027-01-01")), saved.recentEvents)
     }
 
     @Test fun shorteningRetriesInvalidOrEmptyPatchOnceAndAcceptsCorrection() = runBlocking {
@@ -351,7 +369,7 @@ class StructuredSummaryWorkflowTest {
             }.compressOversized()
             assertEquals(3, calls)
             val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
-            assertEquals(4, saved.compressionEpoch)
+            assertEquals(3, saved.compressionEpoch)
             val firstWins = modest.length < retry.length
             assertEquals(if (firstWins) modest else retry, saved.stableFacts.single().content)
             assertEquals(if (firstWins) "寄画稿" else "寄画", saved.openTodos.single().content)
@@ -479,7 +497,7 @@ class StructuredSummaryWorkflowTest {
                 {"section":"RECENT_EVENTS","topic":"求职面试改期","eventDate":"2026-12-19",
                  "content":"Harness 团队将设计岗位的线上面谈推迟至下周三。"}
             ]}"""
-        }.compress(listOf("求职记录"), null, null, "2026-12-18 to 2026-12-19", 2000, "", context,
+        }.compress(listOf("求职记录"), null, null, "2026-12-18 to 2026-12-19", "", context,
             today = LocalDate(2026, 12, 20))
         assertEquals(1, result.calls)
         assertEquals(0, result.overlapHitsAfter)
@@ -515,7 +533,7 @@ class StructuredSummaryWorkflowTest {
         val result = workflow {
             """{"adds":[{"section":"RECENT_EVENTS","topic":"求职进展与吃瓜","content":"简历投完后聊起同学的八卦"},
                 {"section":"RECENT_EVENTS","topic":"求职与配图误读","content":"今天把岗位配图误认为公司大楼"}]}"""
-        }.compress(listOf("raw"), null, null, "today", 2000, "", context)
+        }.compress(listOf("raw"), null, null, "today", "", context)
         assertEquals(1, result.calls)
         assertEquals(0, result.overlapHitsAfter)
     }
@@ -555,7 +573,7 @@ class StructuredSummaryWorkflowTest {
         assertTrue(result.refined)
         assertEquals(0, result.overlapHitsAfter)
         val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
-        assertEquals(4, saved.compressionEpoch)
+        assertEquals(3, saved.compressionEpoch)
         assertFalse(result.summary.contains("抹茶"))
     }
 
@@ -646,7 +664,7 @@ class StructuredSummaryWorkflowTest {
                 else -> error("Unexpected extra call")
             }
         }.compress(
-            day20 + day21, null, null, "2026-12-20 to 2026-12-21", 2000, "", known,
+            day20 + day21, null, null, "2026-12-20 to 2026-12-21", "", known,
             today = LocalDate(2026, 12, 22),
         )
         assertTrue("<active_dates>" in prompts.first())
@@ -667,7 +685,7 @@ class StructuredSummaryWorkflowTest {
         val result = workflow {
             assertFalse("<missing_dates>" in it)
             """{"updates":[]}"""
-        }.compress(messages, original.renderForPrompt(), Json.encodeToString(original), "today", 2000, "", known, today = date)
+        }.compress(messages, original.renderForPrompt(), Json.encodeToString(original), "today", "", known, today = date)
         assertEquals(1, result.calls)
         assertEquals(1, result.removedCount)
         assertTrue(Json.decodeFromString<CompressedSummaryState>(result.stateJson!!).recentEvents.isEmpty())
@@ -681,7 +699,7 @@ class StructuredSummaryWorkflowTest {
             """{"adds":[
                 {"section":"RECENT_EVENTS","topic":"过期琐事","content":"看了电影","eventDate":"2027-01-03"},
                 {"section":"RECENT_EVENTS","topic":"新进度","content":"开始剪辑","eventDate":"2027-01-04"}]}"""
-        }.compress(listOf("过去和近况"), null, null, "unknown", 2000, "", known, today = LocalDate(2027, 1, 10))
+        }.compress(listOf("过去和近况"), null, null, "unknown", "", known, today = LocalDate(2027, 1, 10))
         assertEquals(1, result.calls)
         assertEquals(listOf("新进度"), Json.decodeFromString<CompressedSummaryState>(result.stateJson!!).recentEvents.map { it.topic })
     }
@@ -702,7 +720,7 @@ class StructuredSummaryWorkflowTest {
             """{"updates":[]}"""
         }.compress(
             listOf("新消息"), manyConcise.renderForPrompt(), Json.encodeToString(manyConcise),
-            "2026-12-21", 2000, "", known, today = LocalDate(2026, 12, 22),
+            "2026-12-21", "", known, today = LocalDate(2026, 12, 22),
         )
         assertEquals(0, result.overlapHitsAfter)
         assertEquals(1, result.calls)
@@ -729,7 +747,6 @@ class StructuredSummaryWorkflowTest {
             state.renderForPrompt(),
             Json.encodeToString(state),
             "today",
-            2000,
             "",
             exactKnown,
         )
@@ -758,7 +775,6 @@ class StructuredSummaryWorkflowTest {
             oversized.renderForPrompt(),
             Json.encodeToString(oversized),
             "today",
-            2000,
             "",
             overlapKnown,
             today = LocalDate(2027, 1, 2),

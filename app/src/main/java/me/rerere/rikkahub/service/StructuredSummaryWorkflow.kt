@@ -108,7 +108,6 @@ internal class StructuredSummaryWorkflow(
         previousSummary: String?,
         previousStateJson: String?,
         previousSummaryRange: String,
-        targetTokens: Int,
         additionalInstructions: String,
         known: CompressionKnownContextData,
         maxInputTokens: Int = COMPRESSION_FACT_INPUT_TOKENS,
@@ -116,7 +115,7 @@ internal class StructuredSummaryWorkflow(
     ): ConversationCompressionResult {
         val referenceDate = today.takeIf { timeMode == CompressionTimeMode.REAL_TIME }
         val state = initialState(previousSummary, previousStateJson, referenceDate)
-            ?: return fallback(legacy.compress(messageTexts, previousSummary, previousSummaryRange, targetTokens,
+            ?: return fallback(legacy.compress(messageTexts, previousSummary, previousSummaryRange,
                 additionalInstructions, known.promptSection, known.dedupeTargets))
 
         val budget = maxInputTokens.coerceAtLeast(MIN_COMPRESSION_FACT_INPUT_TOKENS)
@@ -264,13 +263,13 @@ internal class StructuredSummaryWorkflow(
         activeDates: Map<String, Int> = emptyMap(),
         maxInputTokens: Int = COMPRESSION_FACT_INPUT_TOKENS,
     ): ConversationCompressionResult {
-        var reduction = requestPatch(prompt, today, allowAdds = !audit, requireStaleDecisions = audit, advanceEpoch = true, state = state)
+        var reduction = requestPatch(prompt, today, allowAdds = !audit, requireStaleDecisions = audit, advanceEpoch = !audit, state = state)
         val collectedExpired = linkedMapOf<String, SummaryEntry>().apply {
             reduction.expiredEntries.forEach { put(it.id, it) }
         }
         if (!audit) {
             val (prunedState, prunedCount) = pruneHighConfidenceMemoryDuplicates(
-                reduction.state, known.dedupeTargets, known.residentPromptTargets,
+                reduction.state, known.dedupeTargets, known.residentPromptTargets, timeMode,
             )
             if (prunedCount > 0) {
                 reduction = reduction.copy(

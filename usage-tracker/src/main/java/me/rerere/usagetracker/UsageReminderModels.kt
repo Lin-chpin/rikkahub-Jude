@@ -64,11 +64,6 @@ data class UsageReminderLock(
     fun storageKey(): String = targetPackageName ?: "@$source"
 }
 
-data class ForegroundAppEvent(
-    val packageName: String,
-    val timestampMillis: Long,
-)
-
 private val usageReminderMessagesJson = Json {
     ignoreUnknownKeys = true
 }

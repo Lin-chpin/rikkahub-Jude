@@ -125,12 +125,11 @@ class TtsController(
     // 队列与缓存（基于稳定 ID）
     private val queue: java.util.concurrent.ConcurrentLinkedQueue<TtsChunk> = java.util.concurrent.ConcurrentLinkedQueue()
     private val cachedAudioQueue: java.util.concurrent.ConcurrentLinkedQueue<TTSResponse> = java.util.concurrent.ConcurrentLinkedQueue()
-    private val allChunks: MutableList<TtsChunk> = mutableListOf()
+    private var nextChunkIndex = 0
     private val cache = java.util.concurrent.ConcurrentHashMap<UUID, kotlinx.coroutines.Deferred<TTSResponse>>()
     private val audioReadyCallbacks = java.util.concurrent.ConcurrentHashMap<UUID, suspend (TTSResponse) -> Unit>()
     private val audioReadyWithChunkCallbacks = java.util.concurrent.ConcurrentHashMap<UUID, ChunkAudioCallback>()
     private val timingCallbacks = java.util.concurrent.ConcurrentHashMap<UUID, (TtsTimingStage) -> Unit>()
-    private var lastPrefetchedIndex: Int = -1
 
     // 行为参数
     private val chunkDelayMs = 120L
@@ -250,18 +249,8 @@ class TtsController(
         val newChunks = chunker.playbackChunks(text, chunked, emotion, preferStreaming, playbackSpeed)
         if (newChunks.isEmpty()) return
 
-        if (flush) {
-            internalReset()
-            allChunks.addAll(newChunks)
-            queue.addAll(newChunks)
-            _currentChunk.update { 0 }
-        } else {
-            // 追加时，重映射 index 以保持全局顺序
-            val startIndex = (allChunks.lastOrNull()?.index ?: -1) + 1
-            val remapped = newChunks.mapIndexed { i, c -> c.copy(index = startIndex + i) }
-            allChunks.addAll(remapped)
-            queue.addAll(remapped)
-        }
+        if (flush) internalReset()
+        queue.addAll(newChunks.map { it.copy(index = nextChunkIndex++) })
 
         onAudioReady?.let { callback ->
             newChunks.forEach { chunk ->
@@ -290,7 +279,7 @@ class TtsController(
         }
 
         if (workerJob?.isActive != true) startWorker()
-        prefetchFrom((_currentChunk.value).coerceAtLeast(0))
+        prefetchQueued()
     }
 
     fun speakRealtimeDialogue(
@@ -388,13 +377,12 @@ class TtsController(
         isPaused = false
         queue.clear()
         cachedAudioQueue.clear()
-        allChunks.clear()
+        nextChunkIndex = 0
         cache.values.forEach { it.cancel(CancellationException("Reset")) }
         cache.clear()
         audioReadyCallbacks.clear()
         audioReadyWithChunkCallbacks.clear()
         timingCallbacks.clear()
-        lastPrefetchedIndex = -1
         _isSpeaking.update { false }
         _currentChunk.update { 0 }
         _totalChunks.update { 0 }
@@ -494,13 +482,12 @@ class TtsController(
         isPaused = false
         queue.clear()
         cachedAudioQueue.clear()
-        allChunks.clear()
+        nextChunkIndex = 0
         cache.values.forEach { it.cancel(CancellationException("Stopped")) }
         cache.clear()
         audioReadyCallbacks.clear()
         audioReadyWithChunkCallbacks.clear()
         timingCallbacks.clear()
-        lastPrefetchedIndex = -1
         _isSpeaking.update { false }
         _currentChunk.update { 0 }
         _totalChunks.update { 0 }
@@ -549,7 +536,7 @@ class TtsController(
                     }
 
                     // 预取下一窗口
-                    prefetchFrom(chunk.index + 1)
+                    prefetchQueued()
 
                     val shouldStream = shouldUseStreaming(provider, chunk)
                     val onTiming = timingCallbacks.remove(chunk.id)
@@ -588,6 +575,9 @@ class TtsController(
                         if (e is CancellationException) throw e
                         logTtsFailure("Playback error", e)
                         _error.update { safeTtsErrorMessage(e) }
+                    } finally {
+                        audioReadyCallbacks.remove(chunk.id)
+                        audioReadyWithChunkCallbacks.remove(chunk.id)
                     }
 
                     if (queue.isNotEmpty()) delay(chunkDelayMs)
@@ -610,32 +600,22 @@ class TtsController(
         }
     }
 
-    private fun prefetchFrom(startIndex: Int) {
+    private fun prefetchQueued() {
         val provider = currentProvider ?: return
         if (provider !is TTSProviderSetting.MiniMax && ttsManager.supportsStreaming(provider)) return
-        val begin = startIndex.coerceAtLeast(lastPrefetchedIndex + 1)
-        val endExclusive = (begin + prefetchCount).coerceAtMost(allChunks.size)
-        if (begin >= endExclusive) return
-
-        for (i in begin until endExclusive) {
-            val chunk = allChunks.getOrNull(i) ?: continue
+        for (chunk in queue.asSequence().take(prefetchCount)) {
             if (shouldUseStreaming(provider, chunk)) continue
             cache.computeIfAbsent(chunk.id) {
                 scope.async(Dispatchers.IO) { synthesizer.synthesize(provider, chunk) }
             }
         }
-        lastPrefetchedIndex = endExclusive - 1
     }
 
     private suspend fun awaitOrCreate(chunk: TtsChunk, provider: TTSProviderSetting): TTSResponse {
         val deferred = cache.computeIfAbsent(chunk.id) {
             scope.async(Dispatchers.IO) { synthesizer.synthesize(provider, chunk) }
         }
-        return try {
-            deferred.await()
-        } finally {
-            // 可按需保留缓存（此处保留，便于重播/重试）
-        }
+        return cache.consumePrefetched(chunk.id, deferred)
     }
 
     private data class ChunkAudioCallback(
@@ -644,4 +624,14 @@ class TtsController(
         val totalChunks: Int,
     )
     // endregion
+}
+
+
+internal suspend fun <T> java.util.concurrent.ConcurrentHashMap<UUID, kotlinx.coroutines.Deferred<T>>.consumePrefetched(
+    id: UUID,
+    deferred: kotlinx.coroutines.Deferred<T>,
+): T = try {
+    deferred.await()
+} finally {
+    remove(id, deferred)
 }

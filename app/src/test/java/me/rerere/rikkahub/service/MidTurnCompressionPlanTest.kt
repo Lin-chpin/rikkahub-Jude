@@ -24,7 +24,7 @@ class MidTurnCompressionPlanTest {
     @Test fun completedToolOutputInTheUsageMessageCrossesTheThreshold() {
         val (conversation, tool) = history(800)
         assertEquals(8_000L, currentCompressionContextTokens(conversation))
-        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(conversation, config, budget, executedToolsInStep = listOf(tool)))
+        assertEquals(AutoCompressionPlan(2, true, 8_536, 8_500), midTurnCompressionPlan(conversation, config, budget, executedToolsInStep = listOf(tool)))
     }
 
     @Test fun currentTurnAloneIsNeverCompressed() {
@@ -33,8 +33,8 @@ class MidTurnCompressionPlanTest {
     }
 
     @Test fun emergencyUsesTheActualSmallerChatWindow() {
-        val (conversation, tool) = history(1_700)
-        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(
+        val (conversation, tool) = history(2_400)
+        assertEquals(AutoCompressionPlan(2, true, 9_602, 8_500), midTurnCompressionPlan(
             conversation, config.copy(keepRecentMessages = 32), budget.copy(modelContextTokens = 100_000),
             chatModelSafetyTriggerTokens = 8_500, chatModelWindowTokens = 10_000, executedToolsInStep = listOf(tool),
         ))
@@ -64,18 +64,19 @@ class MidTurnCompressionPlanTest {
         val (belowDefault, tool1) = history(0, usage = TokenUsage(promptTokens = 849_997))
         assertNull(midTurnCompressionPlan(belowDefault, config, million, executedToolsInStep = listOf(tool1)))
         val (atDefault, tool2) = history(0, usage = TokenUsage(promptTokens = 849_998))
-        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(atDefault, config, million, executedToolsInStep = listOf(tool2)))
-        assertNull(midTurnCompressionPlan(atDefault, config.copy(triggerTokens = 950_000), million, executedToolsInStep = listOf(tool2)))
+        val expected = AutoCompressionPlan(2, true, 850_000, 850_000)
+        assertEquals(expected, midTurnCompressionPlan(atDefault, config, million, executedToolsInStep = listOf(tool2)))
+        assertEquals(expected, midTurnCompressionPlan(atDefault, config.copy(triggerTokens = 950_000), million, executedToolsInStep = listOf(tool2)))
     }
     @Test fun explicitTriggerIsHonoredBeforeToolEmergencyChecks() {
         val custom = config.copy(triggerTokens = 200_000)
         val small = budget.copy(modelContextTokens = 128_000, autoCompressTriggerTokens = 108_800)
-        val (below, tool) = history(0, usage = TokenUsage(promptTokens = 199_997))
+        val (below, tool) = history(0, usage = TokenUsage(promptTokens = 47_997))
         assertNull(midTurnCompressionPlan(below, custom, small,
             chatModelSafetyTriggerTokens = 48_000, chatModelWindowTokens = 64_000,
             executedToolsInStep = listOf(tool)))
-        val (atTrigger, nextTool) = history(0, usage = TokenUsage(promptTokens = 199_998))
-        assertEquals(AutoCompressionPlan(2, true), midTurnCompressionPlan(atTrigger, custom, small,
+        val (atTrigger, nextTool) = history(0, usage = TokenUsage(promptTokens = 47_998))
+        assertEquals(AutoCompressionPlan(2, true, 48_000, 48_000), midTurnCompressionPlan(atTrigger, custom, small,
             chatModelSafetyTriggerTokens = 48_000, chatModelWindowTokens = 64_000,
             executedToolsInStep = listOf(nextTool)))
     }

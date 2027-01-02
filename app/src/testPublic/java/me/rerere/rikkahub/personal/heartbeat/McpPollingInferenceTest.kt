@@ -186,9 +186,14 @@ class McpPollingInferenceTest {
     }
 
     @Test
-    fun successfulCinemaReceiptStopsRemainingCallsAndModelContinuationAfterAccounting() = runBlocking {
-        val post = "cinema_post_message"
-        val raw = """{"content":[{"type":"text","text":"ok"}],"_meta":{"open-watch-cinema/endTurn":true}}"""
+    fun terminalReceiptsStopRemainingCallsAndModelContinuationAfterAccounting() = runBlocking {
+        verifyTerminalReceipt("publish", """{"endTurn":true}""")
+        verifyTerminalReceipt("cinema_post_message", """{"open-watch-cinema/endTurn":true}""")
+        verifyTerminalReceipt("cinema_post_message", """{"endTurn":true,"open-watch-cinema/endTurn":false}""")
+    }
+
+    private suspend fun verifyTerminalReceipt(post: String, meta: String) {
+        val raw = """{"content":[{"type":"text","text":"ok"}],"_meta":$meta}"""
         val args = buildJsonObject { put("message", "hello") }
         val calls = listOf(post, "second").map {
             UIMessagePart.Tool(toolCallId = it, toolName = it, input = args.toString())
@@ -198,7 +203,7 @@ class McpPollingInferenceTest {
         val executed = mutableListOf<String>()
         val stop = executeGenerationTools(calls, ExecutionScope.MCP_POLLING, { round.endedByTool }) { tool ->
             executed += tool.toolName
-            round.call(tool.toolName, args) {
+            round.call(tool.toolName, args, fromPollingServer = true) {
                 McpJson.decodeFromString<CallToolResult>(raw).toMcpToolCallResult(true) { error("no disk writes") }
             }
         }
@@ -224,19 +229,39 @@ class McpPollingInferenceTest {
         for ((name, response) in listOf(
             post to raw.replace("true", "\"true\""),
             post to raw.replace("true", "false"),
-            post to raw.replace("open-watch-cinema/", ""),
+            post to raw.replace("{\"open-watch", "{\"endTurn\":false,\"open-watch"),
+            post to raw.replace("{\"open-watch", "{\"endTurn\":\"true\",\"open-watch"),
+            "publish" to raw.replace("open-watch-cinema/", "").replace("false", "true"),
+            "publish" to raw.replace("open-watch-cinema/", "").replace("true", "\"true\""),
             "other" to raw,
             post to raw.replace("false", "true"),
         )) {
             val round = PollingRound()
             val result = runCatching {
-                round.call(name, buildJsonObject {}) {
+                round.call(name, buildJsonObject {}, fromPollingServer = true) {
                     McpJson.decodeFromString<CallToolResult>(response).toMcpToolCallResult(true) { error("no disk writes") }
                 }
             }
             assertEquals(response.contains("\"isError\":true"), result.isFailure)
             assertFalse(round.endedByTool)
         }
+    }
+
+    @Test
+    fun otherServersAndCancelledCallsCannotEndThePollingTurn() = runBlocking {
+        val round = PollingRound()
+        val raw = """{"content":[],"_meta":{"endTurn":true,"open-watch-cinema/endTurn":true}}"""
+        round.call("cinema_post_message", buildJsonObject {}, fromPollingServer = false) {
+            McpJson.decodeFromString<CallToolResult>(raw).toMcpToolCallResult(true) { error("no disk writes") }
+        }
+        assertFalse(round.endedByTool)
+        val cancelled = runCatching {
+            round.call("publish", buildJsonObject {}, fromPollingServer = true) {
+                throw kotlinx.coroutines.CancellationException("cancelled")
+            }
+        }
+        assertTrue(cancelled.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertFalse(round.endedByTool)
     }
 
     @Test

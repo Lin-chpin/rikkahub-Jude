@@ -1,6 +1,12 @@
 package me.rerere.rikkahub.ui.components.richtext
 
 import android.content.ClipData
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import android.net.Uri
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,29 +69,19 @@ import me.rerere.highlight.buildHighlightText
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowUp01
-import me.rerere.hugeicons.stroke.Code
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Download04
-import me.rerere.hugeicons.stroke.Eye
-import me.rerere.hugeicons.stroke.View
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.Screen
-import me.rerere.rikkahub.ui.components.webview.WebView
-import me.rerere.rikkahub.ui.components.webview.rememberWebViewState
-import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
-import me.rerere.rikkahub.ui.context.Navigator
 import me.rerere.rikkahub.ui.modifier.onClick
 import me.rerere.rikkahub.ui.theme.AtomOneDarkPalette
 import me.rerere.rikkahub.ui.theme.AtomOneLightPalette
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
-import me.rerere.rikkahub.utils.base64Encode
 import me.rerere.rikkahub.utils.toDp
 import kotlin.time.Clock
 
 private const val COLLAPSE_LINES = 10
-private val PREVIEWABLE_LANGUAGES = setOf("html", "svg")
 
 @Composable
 fun HighlightCodeBlock(
@@ -103,16 +99,15 @@ fun HighlightCodeBlock(
     val scrollState = rememberScrollState()
     val clipboardManager = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val navController = LocalNavController.current
     val context = LocalContext.current
     val settings = LocalSettings.current
     val interactiveWidgetEnabled = LocalInteractiveWidgetEnabled.current
     val interactiveWidgetSendPrompt = LocalInteractiveWidgetSendPrompt.current
     val normalizedLanguage = remember(language) { language.lowercase() }
     val isInteractiveWidget = completeCodeBlock && normalizedLanguage == "html-widget" && interactiveWidgetEnabled
-    val canInlinePreview = completeCodeBlock && normalizedLanguage in PREVIEWABLE_LANGUAGES
+    val canInlinePreview = canPreviewCode(normalizedLanguage, completeCodeBlock)
     var previewMode by remember(canInlinePreview, code, normalizedLanguage) {
-        mutableStateOf(canInlinePreview)
+        mutableStateOf(false)
     }
 
     var isExpanded by remember(settings.displaySetting.codeBlockAutoCollapse) {
@@ -131,7 +126,23 @@ fun HighlightCodeBlock(
                         outputStream.write(code.toByteArray())
                     }
                 } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     e.printStackTrace()
+                }
+            }
+        }
+    }
+
+    var fullscreen by remember(canInlinePreview, code, normalizedLanguage) { mutableStateOf(false) }
+    if (fullscreen) {
+        Dialog(onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.systemBarsPadding()) {
+                    TextButton(onClick = { fullscreen = false }, modifier = Modifier.align(Alignment.End)) {
+                        Text(stringResource(R.string.update_card_close))
+                    }
+                    SandboxedCodePreview(code, Modifier.fillMaxWidth().weight(1f))
                 }
             }
         }
@@ -164,8 +175,10 @@ fun HighlightCodeBlock(
                 clipboardManager = clipboardManager,
                 code = code,
                 createDocumentLauncher = createDocumentLauncher,
-                navController = navController,
-                completeCodeBlock = completeCodeBlock,
+                onFullscreen = {
+                    previewMode = false
+                    fullscreen = true
+                },
                 previewMode = previewMode,
                 canInlinePreview = canInlinePreview,
                 onTogglePreviewMode = {
@@ -178,9 +191,8 @@ fun HighlightCodeBlock(
         ) {
             when {
                 canInlinePreview && previewMode -> {
-                    CodeBlockPreview(
+                    SandboxedCodePreview(
                         code = code,
-                        language = normalizedLanguage,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(200.dp),
@@ -371,8 +383,7 @@ private fun HighlightCodeActions(
     clipboardManager: Clipboard,
     code: String,
     createDocumentLauncher: ManagedActivityResultLauncher<String, Uri?>,
-    navController: Navigator,
-    completeCodeBlock: Boolean = true,
+    onFullscreen: () -> Unit,
     previewMode: Boolean = false,
     canInlinePreview: Boolean = false,
     onTogglePreviewMode: () -> Unit = {},
@@ -391,7 +402,7 @@ private fun HighlightCodeActions(
         )
         Spacer(Modifier.weight(1f))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (canInlinePreview) 8.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val iconSize = 16.dp
@@ -448,68 +459,19 @@ private fun HighlightCodeActions(
                     .size(iconSize)
             )
 
-            val normalizedLanguage = language.lowercase()
             if (canInlinePreview) {
-                Icon(
-                    imageVector = if (previewMode) HugeIcons.Code else HugeIcons.View,
-                    contentDescription = if (previewMode) "Code" else stringResource(id = R.string.code_block_preview),
-                    tint = iconTint,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .onClick {
-                            onTogglePreviewMode()
-                        }
-                        .padding(4.dp)
-                        .size(iconSize)
+                Text(
+                    stringResource(if (previewMode) R.string.code_preview_source else R.string.code_block_preview),
+                    modifier = Modifier.clickable(onClick = onTogglePreviewMode).padding(vertical = 8.dp),
+                    fontSize = 13.sp,
                 )
-            }
-
-            if (completeCodeBlock && normalizedLanguage in PREVIEWABLE_LANGUAGES) {
-                Icon(
-                    imageVector = HugeIcons.Eye,
-                    contentDescription = stringResource(id = R.string.code_block_preview),
-                    tint = iconTint,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .onClick {
-                            val content = buildCodePreviewHtml(code = code, language = normalizedLanguage)
-                            navController.navigate(Screen.WebView(content = content.base64Encode()))
-                        }
-                        .padding(4.dp)
-                        .size(iconSize)
+                Text(
+                    stringResource(R.string.code_preview_fullscreen),
+                    modifier = Modifier.clickable(onClick = onFullscreen).padding(vertical = 8.dp),
+                    fontSize = 13.sp,
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun CodeBlockPreview(
-    code: String,
-    language: String,
-    modifier: Modifier = Modifier,
-) {
-    val state = rememberWebViewState(
-        data = buildCodePreviewHtml(code = code, language = language),
-        baseUrl = "https://rikkahub.local",
-        mimeType = "text/html",
-        settings = {
-            builtInZoomControls = true
-            displayZoomControls = false
-        }
-    )
-
-    WebView(
-        state = state,
-        modifier = modifier.clip(RoundedCornerShape(4.dp)),
-    )
-}
-
-private fun buildCodePreviewHtml(code: String, language: String): String {
-    return if (language == "svg") {
-        """<!DOCTYPE html><html><body style="margin:0;display:flex;justify-content:center;align-items:center;min-height:100vh;">$code</body></html>"""
-    } else {
-        code
     }
 }
 

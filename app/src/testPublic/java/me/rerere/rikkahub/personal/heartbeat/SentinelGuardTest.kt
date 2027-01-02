@@ -2,9 +2,6 @@ package me.rerere.rikkahub.personal.heartbeat
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.JsonObject
-import me.rerere.ai.core.Tool
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,17 +16,14 @@ class SentinelGuardTest {
     }
 
     @Test
-    fun everyExecutionRechecksEvenAfterAnotherToolSucceeded() = runBlocking {
+    fun liveRuntimeOptionsKeepTheCurrentSentinelCheck() = runBlocking {
         var allowed = true
-        var writes = 0
-        val tool = Tool("usage_lock_control", "test", execute = { writes++; emptyList() })
-        val wrapped = guardHeartbeatTools(listOf(tool)) {
+        val options = HeartbeatToolPolicy(HeartbeatConfig()).options(HeartbeatExecutionMode.LIVE) {
             if (!allowed) throw CancellationException("obsolete wake")
-        }.single()
-        wrapped.execute(JsonObject(emptyMap()))
+        }
+        options.beforeExecuteGuard()
         allowed = false
-        val error = runCatching { wrapped.execute(JsonObject(emptyMap())) }.exceptionOrNull()
+        val error = runCatching { options.beforeExecuteGuard() }.exceptionOrNull()
         assertTrue(error is CancellationException)
-        assertEquals(1, writes)
     }
 }

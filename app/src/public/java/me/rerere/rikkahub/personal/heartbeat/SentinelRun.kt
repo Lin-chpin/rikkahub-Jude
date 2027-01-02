@@ -94,12 +94,6 @@ class SentinelRun(
         }
     }
 
-    fun guard(tools: List<Tool>, beforeExecution: suspend () -> Unit = {}): List<Tool> =
-        guardHeartbeatTools(tools) {
-            beforeExecution()
-            checkCurrent()
-        }
-
     fun tool(): Tool? {
         if (autonomousWake) return null
         if (!config.enabled || !config.sentinel.enabled) return null
@@ -335,14 +329,6 @@ class SentinelRun(
 
     companion object { const val NAME = "sentinel_observe" }
 }
-
-internal fun guardHeartbeatTools(tools: List<Tool>, check: suspend () -> Unit): List<Tool> =
-    tools.map { original ->
-        original.copy(execute = { arguments ->
-            check()
-            original.execute(arguments)
-        })
-    }
 
 internal fun sentinelKeepsShortCycle(value: JsonPrimitive?): Boolean =
     value?.takeUnless { it.isString }?.booleanOrNull == true

@@ -32,7 +32,7 @@ import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpTool
 import me.rerere.rikkahub.data.ai.mcp.McpToolCallResult
 import me.rerere.rikkahub.data.ai.mcp.availableMcpTools
-import me.rerere.rikkahub.data.ai.mcp.endsCinemaTurn
+import me.rerere.rikkahub.data.ai.mcp.endsPollingTurn
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.withSearchToolsEnabled
 import me.rerere.rikkahub.data.ai.tools.runtime.ExecutionScope
@@ -212,12 +212,17 @@ internal class PollingRound {
         )
     }
 
-    suspend fun call(name: String, args: JsonObject, invoke: suspend () -> McpToolCallResult): List<UIMessagePart> =
-        execute(name, args) {
-            val result = invoke()
-            if (result.endsCinemaTurn(name)) endedByTool = true
-            result.parts
-        }
+    suspend fun call(
+        name: String,
+        args: JsonObject,
+        fromPollingServer: Boolean,
+        invoke: suspend () -> McpToolCallResult,
+    ): List<UIMessagePart> = execute(name, args) {
+        val result = invoke()
+        currentCoroutineContext().ensureActive()
+        if (fromPollingServer && result.endsPollingTurn(name)) endedByTool = true
+        result.parts
+    }
 
     suspend fun execute(name: String, args: JsonObject, invoke: suspend () -> List<UIMessagePart>): List<UIMessagePart> {
         val started = System.currentTimeMillis()
@@ -252,7 +257,7 @@ internal class PollingRound {
 
     fun complete(reply: String) {
         if (endedByTool) {
-            // The post is already visible in the room. Do not publish pre-tool prose to chat.
+            // A terminal receipt suppresses pre-tool prose in chat.
             passed = true
             return
         }
@@ -394,7 +399,7 @@ internal class McpPollingInference : KoinComponent {
                     check(owner != null && pollingInferenceTools(latest, owner, target).any {
                         it.first == server && it.second.name == name
                     })
-                    round.call(name, args) {
+                    round.call(name, args, fromPollingServer = server == target.server) {
                         wakeLock.measureTool {
                             manager.callToolWithMeta(
                                 server, name, args, suppressContentLogs = true, temporaryImages = true,

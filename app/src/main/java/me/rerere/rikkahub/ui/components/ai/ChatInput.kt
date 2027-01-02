@@ -191,6 +191,7 @@ fun ChatInput(
     val compressionTrigger = effectiveAutoCompressionTriggerTokens(
         compressionBudget, chatModelSafetyTriggerTokens(compressionChatModel), autoCompressConfig,
     )
+    val context = LocalContext.current
     val compressionUsedTokens by produceState(
         0L,
         conversation,
@@ -200,8 +201,8 @@ fun ChatInput(
         settings.mcpServers,
     ) {
         value = withContext(Dispatchers.Default) {
-            val overhead = estimateStaticContextOverheadTokens(settings, assistant, conversation)
-            currentCompressionContextTokens(conversation, overhead)
+            val overhead = estimateStaticContextOverheadTokens(settings, assistant, conversation, context)
+            currentCompressionContextTokens(conversation, overhead, context)
         }
     }
     val liquidGlass = LocalLiquidGlass.current.enabled
@@ -278,7 +279,6 @@ fun ChatInput(
         }
     }
 
-    val context = LocalContext.current
     val filesManager: FilesManager = koinInject()
 
     suspend fun <T> withFileImport(block: suspend () -> T): T {
@@ -826,7 +826,11 @@ fun ChatInput(
                 canUndo = conversation.canUndoCompression && !loading && !compressionBusy,
                 busy = loading || compressionBusy,
                 onUndo = onUndoCompression,
-                chatModelWindow = compressionBudget.chatWindow,
+                chatModelWindow = if (dialogBudget.usesChatModel) {
+                    compressionChatModel?.contextLength?.takeIf { it > 0 }
+                } else listOfNotNull(
+                    compressionBudget.chatWindow, compressionChatModel?.contextLength?.takeIf { it > 0 },
+                ).minOrNull(),
             )
         }
     }

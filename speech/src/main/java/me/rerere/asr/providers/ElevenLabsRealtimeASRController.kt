@@ -1,19 +1,13 @@
 package me.rerere.asr.providers
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
-import android.media.audiofx.AcousticEchoCanceler
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -21,8 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import me.rerere.asr.MicrophoneSession
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -161,8 +155,7 @@ class ElevenLabsRealtimeASRController(
     override val state: StateFlow<ASRState> = _state.asStateFlow()
 
     private var webSocket: WebSocket? = null
-    private var recorderJob: Job? = null
-    private var audioRecord: AudioRecord? = null
+    private val microphone = MicrophoneSession(scope)
     private var onTranscriptChange: ((String) -> Unit)? = null
     private var onUtterance: ((ASRUtterance) -> Unit)? = null
     private val committedTranscripts = mutableListOf<String>()
@@ -232,8 +225,7 @@ class ElevenLabsRealtimeASRController(
     override fun stop() {
         if (stopRequested) return
         stopRequested = true
-        recorderJob?.cancel()
-        releaseRecorder()
+        microphone.stop()
         val socket = webSocket
         if (socket == null) {
             _state.update { it.copy(status = ASRStatus.Idle) }
@@ -266,8 +258,7 @@ class ElevenLabsRealtimeASRController(
         onUtterance = null
         val socket = webSocket
         webSocket = null
-        recorderJob?.cancel()
-        releaseRecorder()
+        microphone.stop()
         socket?.cancel()
         scope.cancel()
     }
@@ -330,7 +321,7 @@ class ElevenLabsRealtimeASRController(
         stopRequested = true
         val socket = webSocket
         webSocket = null
-        releaseRecorder()
+        microphone.stop()
         socket?.cancel()
         _state.update { it.copy(status = ASRStatus.Error, errorMessage = message) }
     }
@@ -340,7 +331,7 @@ class ElevenLabsRealtimeASRController(
         val userStopped = stopRequested
         stopRequested = true
         this.webSocket = null
-        releaseRecorder()
+        microphone.stop()
         when {
             _state.value.status == ASRStatus.Error -> Unit
             isExpectedAsrWebSocketClosure(userStopped, code) ->
@@ -352,76 +343,27 @@ class ElevenLabsRealtimeASRController(
         }
     }
 
-    @SuppressLint("MissingPermission")
     private fun startRecorder(socket: WebSocket) {
-        recorderJob?.cancel()
-        recorderJob = scope.launch(Dispatchers.IO) {
-            var recorder: AudioRecord? = null
-            var echoCanceler: AcousticEchoCanceler? = null
-            try {
-                val minBufferSize = AudioRecord.getMinBufferSize(
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                ).coerceAtLeast(FRAME_SIZE_BYTES)
-                val activeRecorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBufferSize * 2,
-                )
-                recorder = activeRecorder
-                audioRecord = activeRecorder
-                echoCanceler = me.rerere.asr.enableAcousticEchoCancellation(activeRecorder.audioSessionId)
-                activeRecorder.startRecording()
-                val buffer = ByteArray(FRAME_SIZE_BYTES)
-                while (isActive && !stopRequested) {
-                    val read = activeRecorder.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(calculateRmsAmplitude(buffer, read))) }
-                        check(socket.queueSize() < MAX_WEBSOCKET_QUEUE_BYTES) { "ASR audio send queue is full" }
-                        check(socket.send(
-                            JSONObject()
-                                .put("message_type", "input_audio_chunk")
-                                .put("audio_base_64", Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP))
-                                .put("sample_rate", SAMPLE_RATE)
-                                .toString()
-                        )) { "ASR websocket refused audio" }
-                    } else if (read < 0) {
-                        throw IllegalStateException("AudioRecord read error: $read")
-                    }
-                }
-            } catch (e: Exception) {
-                if (isActive && !stopRequested) {
-                    Log.e(TAG, "Audio recording failed cause=${e::class.simpleName}")
-                    scope.launch {
-                        if (this@ElevenLabsRealtimeASRController.webSocket === socket && !stopRequested) {
-                            setError("麦克风录音失败，请检查系统麦克风后重试。")
-                        }
-                    }
-                }
-            } finally {
-                echoCanceler?.release()
-                recorder?.let { activeRecorder ->
-                    synchronized(this@ElevenLabsRealtimeASRController) {
-                        if (audioRecord === activeRecorder) audioRecord = null
-                    }
-                    runCatching { activeRecorder.stop() }
-                    runCatching { activeRecorder.release() }
-                }
+        if (webSocket !== socket || _state.value.status != ASRStatus.Listening) return
+        microphone.start(SAMPLE_RATE, FRAME_SIZE_BYTES, onError = { error ->
+            scope.launch {
+                if (webSocket !== socket || _state.value.status == ASRStatus.Stopping) return@launch
+                Log.e(TAG, "Audio recording failed cause=${error::class.simpleName}")
+                setError("麦克风录音失败，请检查系统麦克风后重试。")
             }
+        }) { buffer, read ->
+            _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(calculateRmsAmplitude(buffer, read))) }
+            check(socket.queueSize() < MAX_WEBSOCKET_QUEUE_BYTES) { "ASR audio send queue is full" }
+            check(socket.send(
+                JSONObject()
+                    .put("message_type", "input_audio_chunk")
+                    .put("audio_base_64", Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP))
+                    .put("sample_rate", SAMPLE_RATE)
+                    .toString()
+            )) { "ASR websocket refused audio" }
         }
     }
 
-    @Synchronized
-    private fun releaseRecorder() {
-        recorderJob?.cancel()
-        recorderJob = null
-        runCatching { audioRecord?.stop() }
-        runCatching { audioRecord?.release() }
-        audioRecord = null
-    }
 }
 
 internal fun ASRProviderSetting.ElevenLabsRealtime.websocketEndpoint(): String {

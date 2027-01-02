@@ -114,12 +114,18 @@ class SummaryStateReducerTest {
         assertEquals(SummaryEntry("E8", "面试", "已约好", 5, 5, "2026-12-31"), event)
     }
 
-    @Test fun unknownIdsAndWrongSectionTargetsCannotRemoveValidSources() {
+    @Test fun invalidMergeTargetsRequestCorrectionBeforeExpiry() {
+        for (id in listOf("F99", "T1")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                SummaryStateReducer.apply(state, SummaryPatch(merges = listOf(merge.copy(targetId = id))), today = today)
+            }
+        }
+    }
+
+    @Test fun unknownSourceIdsCannotRemoveValidSources() {
         val patch = SummaryPatch(
             merges = listOf(
                 merge.copy(sourceIds = listOf("E1", "E99")),
-                merge.copy(targetId = "F99"),
-                merge.copy(targetId = "T1"),
             ),
             updates = listOf(EntryUpdate("bad", content = "忽略")),
             deletes = listOf(EntryDelete("T2", "忽略")),

@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
-import androidx.paging.PagingSource
 import androidx.paging.map
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
@@ -107,124 +106,6 @@ class ConversationRepository(
         }
     }
 
-    suspend fun getConversationsOfAssistantPage(
-        assistantId: Uuid,
-        offset: Int,
-        limit: Int,
-    ): ConversationPageResult {
-        val pagingSource = conversationDAO.getConversationsOfAssistantPaging(assistantId.toString())
-        return try {
-            when (
-                val result = pagingSource.load(
-                    PagingSource.LoadParams.Refresh(
-                        key = if (offset == 0) null else offset,
-                        loadSize = limit,
-                        placeholdersEnabled = false
-                    )
-                )
-            ) {
-                is PagingSource.LoadResult.Page -> ConversationPageResult(
-                    items = result.data.map { entity ->
-                        conversationSummaryToConversation(entity)
-                    },
-                    nextOffset = result.nextKey
-                )
-
-                is PagingSource.LoadResult.Error -> throw result.throwable
-                is PagingSource.LoadResult.Invalid -> ConversationPageResult(emptyList(), null)
-            }
-        } finally {
-            pagingSource.invalidate()
-        }
-    }
-
-    suspend fun searchConversationsOfAssistantPage(
-        assistantId: Uuid,
-        titleKeyword: String,
-        offset: Int,
-        limit: Int,
-    ): ConversationPageResult {
-        val pagingSource = conversationDAO.searchConversationsOfAssistantPaging(
-            assistantId = assistantId.toString(),
-            searchText = titleKeyword
-        )
-        return try {
-            when (
-                val result = pagingSource.load(
-                    PagingSource.LoadParams.Refresh(
-                        key = if (offset == 0) null else offset,
-                        loadSize = limit,
-                        placeholdersEnabled = false
-                    )
-                )
-            ) {
-                is PagingSource.LoadResult.Page -> ConversationPageResult(
-                    items = result.data.map { entity ->
-                        conversationSummaryToConversation(entity)
-                    },
-                    nextOffset = result.nextKey
-                )
-
-                is PagingSource.LoadResult.Error -> throw result.throwable
-                is PagingSource.LoadResult.Invalid -> ConversationPageResult(emptyList(), null)
-            }
-        } finally {
-            pagingSource.invalidate()
-        }
-    }
-
-    fun searchConversations(titleKeyword: String): Flow<List<Conversation>> {
-        return conversationDAO
-            .searchConversations(titleKeyword)
-            .map { flow ->
-                flow.map { entity ->
-                    conversationEntityToConversation(entity, emptyList())
-                }
-            }
-    }
-
-    fun searchConversationsPaging(titleKeyword: String): Flow<PagingData<Conversation>> = Pager(
-        config = PagingConfig(
-            pageSize = PAGE_SIZE,
-            initialLoadSize = INITIAL_LOAD_SIZE,
-            enablePlaceholders = false
-        ),
-        pagingSourceFactory = { conversationDAO.searchConversationsPaging(titleKeyword) }
-    ).flow.map { pagingData ->
-        pagingData.map { entity ->
-            conversationSummaryToConversation(entity)
-        }
-    }
-
-    fun searchConversationsOfAssistant(assistantId: Uuid, titleKeyword: String): Flow<List<Conversation>> {
-        return conversationDAO
-            .searchConversationsOfAssistant(assistantId.toString(), titleKeyword)
-            .map { flow ->
-                flow.map { entity ->
-                    conversationEntityToConversation(entity, emptyList())
-                }
-            }
-    }
-
-    fun searchConversationsOfAssistantPaging(assistantId: Uuid, titleKeyword: String): Flow<PagingData<Conversation>> =
-        Pager(
-            config = PagingConfig(
-                pageSize = PAGE_SIZE,
-                initialLoadSize = INITIAL_LOAD_SIZE,
-                enablePlaceholders = false
-            ),
-            pagingSourceFactory = {
-                conversationDAO.searchConversationsOfAssistantPaging(
-                    assistantId.toString(),
-                    titleKeyword
-                )
-            }
-        ).flow.map { pagingData ->
-            pagingData.map { entity ->
-                conversationSummaryToConversation(entity)
-            }
-        }
-
     internal suspend fun getMemoryOwnerConversation(uuid: Uuid): Conversation? =
         conversationDAO.getConversationById(uuid.toString())?.let { conversationEntityToConversation(it, emptyList()) }
 
@@ -244,8 +125,11 @@ class ConversationRepository(
             val entity = stats.query { conversationDAO.getConversationById(uuid.toString()) } ?: return@withTransaction null
             val stored = loadMessageNodes(entity.id, stats)
             val conversation = conversationEntityToConversation(entity, stored.nodes)
-            val baseline = persistedNodes(conversation).takeIf {
-                stored.hasCanonicalOrder && conversation.messageNodes.size == stored.nodes.size
+            val baseline = persistedNodes(conversation, stored.indices).takeIf {
+                conversation.messageNodes.size == stored.nodes.size &&
+                    stored.indices?.let { indices ->
+                        indices.indices.all { i -> indices[i] >= 0 && (i == 0 || indices[i] > indices[i - 1]) }
+                    } != false
             }
             conversation to baseline
         }
@@ -276,16 +160,19 @@ class ConversationRepository(
         )
         if (conversation.messageNodes.size != visibleMeta.size) return@withTransaction getPersistedConversation(uuid, stats)
         val indices = visibleMeta.map { it.nodeIndex }
-        val missingTail = hiddenLastTurn(visibleNodes, indices, meta.size) {
+        val missingTail = hiddenLastTurn(visibleNodes, history.positions, meta.size) {
             messageNodeDAO.lastChatMessage(entity.id) { true }
         }
         conversation.copy(
-            unloadedGapsBefore = conversation.messageNodes.gapsFromStoredIndices(indices),
+            unloadedGapsBefore = conversation.messageNodes.gapsFromStoredIndices(history.positions),
             unloadedReplyPositions = history.archivedReplies,
             storedNodeOrder = meta.map { Uuid.parse(it.id) },
             unloadedTailPosition = visibleNodes.size,
             unloadedLastTurn = missingTail,
-        ) to PersistedConversationNodes(conversation.messageNodes, replacementToken, indices)
+        ) to PersistedConversationNodes(
+            conversation.messageNodes, replacementToken, indices,
+            nextIndex = meta.last().nodeIndex + 1, metadata = conversation,
+        )
     }
 
     internal suspend fun searchHistoryNodeIds(id: Uuid, keyword: String): List<Uuid>? =
@@ -330,6 +217,10 @@ class ConversationRepository(
             persistedNodes(conversation)
         }
 
+    internal suspend fun commitTransfer(prepare: suspend () -> List<Conversation>) {
+        database.withTransaction { replaceAllConversations(prepare()) }
+    }
+
     suspend fun replaceAllConversations(conversations: List<Conversation>) {
         database.withTransaction {
             conversationDAO.deleteAll()
@@ -348,7 +239,6 @@ class ConversationRepository(
         baseline: PersistedConversationNodes?,
     ): PersistedConversationNodes = database.withTransaction {
         updateConversationInTransaction(conversation, baseline)
-        persistedNodes(conversation)
     }
 
     internal suspend fun updateAlbumConversation(
@@ -366,7 +256,6 @@ class ConversationRepository(
         if (message?.matchesAlbumImage(image) != true) return@withTransaction null
 
         updateConversationInTransaction(conversation, baseline)
-        persistedNodes(conversation)
     }
 
     internal suspend fun deleteAlbumFileIfUnreferenced(imageUrl: String, delete: suspend () -> Unit) {
@@ -402,12 +291,14 @@ class ConversationRepository(
     private suspend fun updateConversationInTransaction(
         conversation: Conversation,
         baseline: PersistedConversationNodes?,
-    ) {
+    ): PersistedConversationNodes {
         val conversationId = conversation.id.toString()
         check(!conversation.hasUnloadedCompressedNodes)
-        val plan = if (baseline != null && baseline.visibleIndices == null && baseline.replacementToken === replacementToken) {
-            createMessageNodeSyncPlan(baseline.nodes, conversation.messageNodes) { index, node ->
-                messageNodeToEntity(conversationId, index, node)
+        val known = baseline?.takeIf { it.visibleIndices == null && it.replacementToken === replacementToken }
+        val slots = known?.fullIndices
+        val plan = if (known != null) {
+            createMessageNodeSyncPlan(known.nodes, conversation.messageNodes) { index, node ->
+                messageNodeToEntity(conversationId, slots?.slot(index) ?: index, node)
             }
         } else {
             createMessageNodeSyncPlan(
@@ -416,7 +307,7 @@ class ConversationRepository(
             )
         }
 
-        conversationDAO.update(conversationMetadataEntity(conversation))
+        writeMetadata(conversation, known)
         plan.deletes.chunked(NODE_DELETE_BATCH_SIZE).forEach { messageNodeDAO.deleteByIds(it) }
         if (plan.updates.isNotEmpty()) {
             messageNodeDAO.updateAll(plan.updates)
@@ -429,44 +320,73 @@ class ConversationRepository(
             conversationId,
             MessageFtsChanges(added = insertedIds, touched = plan.ftsNodeIds - insertedIds),
         )
+        return persistedNodes(conversation, slots?.let { List(conversation.messageNodes.size, it::slot) })
     }
 
-    // Only update known visible rows or add new tail rows. Hidden rows never enter a deletion diff.
-    internal suspend fun saveVisibleChanges(
+    private suspend fun writeMetadata(conversation: Conversation, baseline: PersistedConversationNodes?) {
+        val previous = baseline?.metadata
+        if (previous != null && conversation.sameStoredMetadata(previous)) {
+            if (previous.updateAt != conversation.updateAt || previous.chatSuggestions != conversation.chatSuggestions) {
+                check(conversationDAO.updateActivity(
+                    conversation.id.toString(), conversation.updateAt.toEpochMilli(),
+                    JsonInstant.encodeToString(conversation.chatSuggestions),
+                ) == 1)
+            }
+        } else if (previous != null && conversation.sameCompressionMetadata(previous)) {
+            check(conversationDAO.updateDetails(
+                conversation.id.toString(), conversation.title, conversation.assistantId.toString(), conversation.isPinned,
+                conversation.createAt.toEpochMilli(), conversation.updateAt.toEpochMilli(),
+                JsonInstant.encodeToString(conversation.chatSuggestions), conversation.customSystemPrompt.orEmpty(),
+                JsonInstant.encodeToString(conversation.modeInjectionIds), JsonInstant.encodeToString(conversation.lorebookIds),
+            ) == 1)
+        } else {
+            conversationDAO.update(conversationMetadataEntity(conversation))
+        }
+    }
+
+    internal suspend fun saveMetadata(
         conversation: Conversation,
         baseline: PersistedConversationNodes,
     ): PersistedConversationNodes = database.withTransaction {
-        val indices = checkNotNull(baseline.visibleIndices)
-        val nodes = conversation.messageNodes
+        check(baseline.replacementToken === replacementToken && conversationDAO.existsById(conversation.id.toString()))
+        writeMetadata(conversation, baseline)
+        baseline.copy(metadata = conversation.copy(messageNodes = baseline.nodes))
+    }
+
+    // Only the validated single-row target can be deleted. Hidden rows never enter a deletion diff.
+    internal suspend fun saveVisibleChanges(
+        conversation: Conversation,
+        baseline: PersistedConversationNodes,
+        deletedId: Uuid? = null,
+    ): PersistedConversationNodes = database.withTransaction {
         val id = conversation.id.toString()
-        check(conversation.hasUnloadedCompressedNodes && baseline.replacementToken === replacementToken)
-        check(indices.size == baseline.nodes.size && nodes.size >= indices.size)
+        check(conversation.hasUnloadedCompressedNodes == (baseline.visibleIndices != null))
+        check(baseline.replacementToken === replacementToken)
         check(conversationDAO.existsById(id))
+        val next = baseline.afterVisibleChanges(conversation, deletedId)
+        val before = baseline.nodes.associateBy { it.id }
+        val indices = checkNotNull(next.visibleIndices ?: next.fullIndices)
         val updates = mutableListOf<MessageNodeEntity>()
         val inserts = mutableListOf<MessageNodeEntity>()
-        nodes.forEachIndexed { index, node ->
-            if (index < indices.size) {
-                val previous = baseline.nodes[index]
-                check(node.id == previous.id)
-                if (node !== previous && node != previous) {
-                    updates += messageNodeToEntity(id, indices[index], node)
-                }
-            } else {
-                inserts += messageNodeToEntity(id, conversation.storedNodeIndex(index), node)
-            }
+        next.nodes.forEachIndexed { index, node ->
+            val previous = before[node.id]
+            if (previous == null) inserts += messageNodeToEntity(id, indices[index], node)
+            else if (previous !== node && previous != node) updates += messageNodeToEntity(id, indices[index], node)
         }
-        conversationDAO.update(conversationMetadataEntity(conversation))
+        writeMetadata(conversation, baseline)
+        val removed = deletedId?.takeIf { it in before }?.toString()
+        if (removed != null) messageNodeDAO.deleteById(removed)
         if (updates.isNotEmpty()) messageNodeDAO.updateAll(updates)
         if (inserts.isNotEmpty()) messageNodeDAO.insertNewAll(inserts)
-        if (updates.isNotEmpty() || inserts.isNotEmpty()) {
+        if (updates.isNotEmpty() || inserts.isNotEmpty() || removed != null) {
             messageFtsManager.enqueueUpdate(
                 id, MessageFtsChanges(
                     added = inserts.mapTo(mutableSetOf(), MessageNodeEntity::id),
-                    touched = updates.mapTo(mutableSetOf(), MessageNodeEntity::id),
+                    touched = updates.mapTo(mutableSetOf(), MessageNodeEntity::id) + listOfNotNull(removed),
                 ),
             )
         }
-        baseline.copy(nodes = nodes, visibleIndices = indices + inserts.map { it.nodeIndex })
+        next
     }
 
     internal suspend fun appendMessageNode(
@@ -478,26 +398,29 @@ class ConversationRepository(
         check(conversation.hasUnloadedCompressedNodes == (indices != null))
         if (baseline.replacementToken === replacementToken) {
             val conversationId = conversation.id.toString()
-            val tail = conversation.storedNodeIndex(conversation.messageNodes.lastIndex)
+            val tail = baseline.nextIndex
             val entity = messageNodeToEntity(conversationId, tail, node)
             if (indices != null) {
                 check(indices.size == conversation.messageNodes.lastIndex && conversationDAO.existsById(conversationId))
             }
-            conversationDAO.update(conversationMetadataEntity(conversation))
+            writeMetadata(conversation, baseline)
             messageNodeDAO.insertNewAll(listOf(entity))
             messageFtsManager.enqueueUpdate(conversationId, MessageFtsChanges(added = setOf(entity.id)))
-            if (indices != null) {
-                return@withTransaction baseline.copy(nodes = conversation.messageNodes, visibleIndices = indices + tail)
-            }
+            baseline.copy(
+                nodes = conversation.messageNodes, visibleIndices = indices?.plus(tail),
+                fullIndices = baseline.fullIndices?.plus(tail), nextIndex = tail + 1, metadata = conversation,
+            )
         } else {
             check(indices == null)
             updateConversationInTransaction(conversation, baseline = null)
         }
-        persistedNodes(conversation)
     }
 
-    private fun persistedNodes(conversation: Conversation) =
-        PersistedConversationNodes(conversation.messageNodes, replacementToken)
+    private fun persistedNodes(conversation: Conversation, indices: List<Int>? = null) =
+        PersistedConversationNodes(
+            conversation.messageNodes, replacementToken, fullIndices = indices, metadata = conversation,
+            nextIndex = indices?.lastOrNull()?.plus(1) ?: conversation.messageNodes.size,
+        )
 
     fun recycleBinEntries() = database.recycleBinDao().listEntries()
 
@@ -564,9 +487,7 @@ class ConversationRepository(
         database.withTransaction {
             favoriteDAO.deleteForConversation(conversation.id.toString())
             // message_node 会通过 CASCADE 自动删除
-            conversationDAO.delete(
-                conversationToConversationEntity(conversation)
-            )
+            conversationDAO.deleteById(conversation.id.toString())
             messageFtsManager.enqueueConversation(conversation.id.toString())
         }
         if (deleteFiles) deleteUnreferencedChatFiles(fullConversation.files)
@@ -576,12 +497,6 @@ class ConversationRepository(
 
     suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) =
         messageFtsManager.rebuildAllIndexes(onProgress)
-
-    suspend fun deleteConversationOfAssistant(assistantId: Uuid) {
-        getConversationsOfAssistant(assistantId).first().forEach { conversation ->
-            deleteConversation(conversation)
-        }
-    }
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
         require(conversation.messageNodes.none { it.messages.any { message -> message.hasBase64Part() } })
@@ -681,7 +596,7 @@ class ConversationRepository(
 
         return database.withTransaction {
             val nodes = mutableListOf<MessageNode>()
-            var hasCanonicalOrder = true
+            val indices = mutableListOf<Int>()
             var offset = 0
             val pageSize = 64
             while (true) {
@@ -689,7 +604,7 @@ class ConversationRepository(
                 val page = stats.query { messageNodeDAO.getNodesOfConversationPaged(conversationId, pageSize, offset) }
                 if (page.isEmpty()) break
                 page.forEach { entity ->
-                    if (entity.nodeIndex != nodes.size) hasCanonicalOrder = false
+                    indices.add(entity.nodeIndex)
                     val messages = stats.decodeMessages(entity.messages)
                     val nodeId = Uuid.parse(entity.id)
                     nodes.add(
@@ -703,7 +618,7 @@ class ConversationRepository(
                 }
                 offset += page.size
             }
-            LoadedMessageNodes(nodes, hasCanonicalOrder)
+            LoadedMessageNodes(nodes, indices.takeUnless { it.indices.all { i -> indices[i] == i } })
         }
     }
 
@@ -728,7 +643,7 @@ class ConversationRepository(
     }
 }
 
-private data class LoadedMessageNodes(val nodes: List<MessageNode>, val hasCanonicalOrder: Boolean)
+private data class LoadedMessageNodes(val nodes: List<MessageNode>, val indices: List<Int>?)
 
 // Only new tail rows have all hidden rows before them. Existing rows use the original DAO indices.
 internal fun Conversation.storedNodeIndex(visibleTailIndex: Int): Int =
@@ -739,7 +654,53 @@ internal data class PersistedConversationNodes(
     val replacementToken: Any,
     // Null means all rows are loaded. Compressed rows may be interleaved with visible ones.
     val visibleIndices: List<Int>? = null,
+    val nextIndex: Int = visibleIndices?.lastOrNull()?.plus(1) ?: nodes.size,
+    val fullIndices: List<Int>? = null,
+    val metadata: Conversation? = null,
 )
+
+// Full-history operations reuse physical slots after a sparse delete. Appends follow the last SQL row.
+private fun List<Int>.slot(index: Int): Int =
+    getOrNull(index) ?: ((lastOrNull() ?: -1) + 1 + index - size)
+
+internal fun PersistedConversationNodes.afterVisibleChanges(
+    conversation: Conversation,
+    deletedId: Uuid?,
+): PersistedConversationNodes {
+    val indices = visibleIndices ?: fullIndices ?: nodes.indices.toList()
+    check(indices.size == nodes.size)
+    val current = conversation.messageNodes
+    val kept = ArrayList<Int>(current.size)
+    for ((i, node) in nodes.withIndex()) {
+        if (node.id == deletedId) {
+            check(node.id !in conversation.compressedMessageNodeIds)
+            continue
+        }
+        check(current.getOrNull(kept.size)?.id == node.id)
+        kept.add(indices[i])
+    }
+    var next = nextIndex
+    while (kept.size < current.size) kept.add(next++)
+    return copy(
+        nodes = current,
+        visibleIndices = kept.takeIf { visibleIndices != null },
+        fullIndices = kept.takeIf { visibleIndices == null },
+        nextIndex = next,
+        metadata = conversation,
+    )
+}
+
+internal fun Conversation.sameStoredMetadata(old: Conversation): Boolean =
+    id == old.id && assistantId == old.assistantId && title == old.title && isPinned == old.isPinned &&
+        createAt == old.createAt && customSystemPrompt == old.customSystemPrompt &&
+        modeInjectionIds == old.modeInjectionIds && lorebookIds == old.lorebookIds &&
+        sameCompressionMetadata(old)
+
+private fun Conversation.sameCompressionMetadata(old: Conversation): Boolean =
+    compressedSummary == old.compressedSummary && compressedSummaryStateJson == old.compressedSummaryStateJson &&
+        compressionTimeMode == old.compressionTimeMode && compressionTimeModeConfirmed == old.compressionTimeModeConfirmed &&
+        compressionUndoSnapshot == old.compressionUndoSnapshot && compressedMessageNodeIds == old.compressedMessageNodeIds &&
+        autoCompressConfig == old.autoCompressConfig
 
 /**
  * 轻量级的会话查询结果，不包含 nodes 和 suggestions 字段
@@ -751,11 +712,6 @@ data class LightConversationEntity(
     val isPinned: Boolean,
     val createAt: Long,
     val updateAt: Long,
-)
-
-data class ConversationPageResult(
-    val items: List<Conversation>,
-    val nextOffset: Int?,
 )
 
 private inline fun <T> HistoryReadStats?.query(load: () -> T): T {

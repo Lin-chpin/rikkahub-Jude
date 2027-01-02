@@ -24,6 +24,18 @@ class InferenceHistoryTest {
     private val answer = UIMessage.assistant("reply")
     private val user = UIMessage.user("pending")
 
+    @Test fun sparseSqlSlotsAreNotArchiveGaps() = runBlocking {
+        val nodes = listOf(user, answer, card).map { it.toMessageNode() }
+        val rows = nodes.zip(listOf(0, 3, 7)) { node, slot -> MessageNodeMetaRow(node.id.toString(), slot) }
+        val archived = setOf(nodes.first().id)
+        val visible = checkNotNull(visibleHistory(rows, archived))
+        assertEquals(listOf(3, 7), visible.rows.map { it.nodeIndex })
+        assertEquals(listOf(1, 2), visible.positions)
+        assertNull(hiddenLastTurn(nodes.drop(1), visible.positions, rows.size) { error("unexpected archive read") })
+        assertNull(visibleHistory(rows + rows.last(), archived))
+        assertNull(visibleHistory(rows.reversed(), archived))
+    }
+
     @Test fun metadataSelectionDoesNotRequireAnyArchivedBody() {
         val ids = List(6078) { Uuid.random() }
         val rows = ids.mapIndexed { i, id -> MessageNodeMetaRow(id.toString(), i) }

@@ -22,10 +22,13 @@ import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -115,7 +118,10 @@ class AudioPlayer(context: Context) {
         player.stop()
     }
     fun clear() = player.clearMediaItems()
-    fun release() = player.release()
+    fun release() {
+        scope.cancel()
+        player.release()
+    }
     fun seekBy(ms: Long) = player.seekTo(player.currentPosition + ms)
     fun setSpeed(speed: Float) {
         player.playbackParameters = PlaybackParameters(speed)
@@ -331,6 +337,10 @@ class AudioPlayer(context: Context) {
                         pipeOutput.write(chunk.data)
                         pipeOutput.flush()
                     }
+                } catch (error: CancellationException) {
+                    // A cancelled upstream must not look like a successfully completed audio file.
+                    if (isActive) producerScope.launch(Dispatchers.Main.immediate) { producerScope.cancel(error) }
+                    throw error
                 } catch (error: Throwable) {
                     producerError = error
                 } finally {

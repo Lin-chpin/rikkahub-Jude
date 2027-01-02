@@ -13,7 +13,6 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import io.pebbletemplates.pebble.PebbleEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
@@ -21,7 +20,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -64,8 +62,6 @@ import me.rerere.search.SearchServiceOptions
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.usagetracker.UsageReminderConfig
 import me.rerere.usagetracker.UsageReminderState
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.get
 import kotlin.uuid.Uuid
 
 private const val TAG = "PreferencesStore"
@@ -87,7 +83,7 @@ private val Context.settingsStore by preferencesDataStore(
 class SettingsStore(
     private val context: Context,
     scope: AppScope,
-) : KoinComponent {
+) {
     companion object {
         // 版本号
         val VERSION = intPreferencesKey("data_version")
@@ -454,9 +450,6 @@ class SettingsStore(
             }
         }
         .map(snapshotCache::read)
-        .onEach {
-            get<PebbleEngine>().templateCache.invalidateAll()
-        }
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
 

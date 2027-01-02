@@ -31,7 +31,6 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -280,7 +279,6 @@ fun MarkdownBlock(
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
     onClickCitation: (String) -> Unit = {},
-    renderScriptedHtml: Boolean = false,
 ) {
     var (data, setData) = remember { mutableStateOf(parseMarkdown(content)) }
 
@@ -306,7 +304,7 @@ fun MarkdownBlock(
         }
     }
 
-    if (data.hasHtml && !renderScriptedHtml) {
+    if (data.hasHtml) {
         MarkdownNew(
             content = content,
             modifier = modifier,
@@ -314,16 +312,14 @@ fun MarkdownBlock(
             onClickCitation = onClickCitation,
         )
     } else {
-        CompositionLocalProvider(LocalScriptedHtmlPreviewEnabled provides renderScriptedHtml) {
-            ProvideTextStyle(style) {
-                Column(
-                    modifier = modifier.padding(horizontal = 4.dp)
-                ) {
-                    data.astTree.children.fastForEach { child ->
-                        MarkdownNode(
-                            node = child, content = data.preprocessed, onClickCitation = onClickCitation
-                        )
-                    }
+        ProvideTextStyle(style) {
+            Column(
+                modifier = modifier.padding(horizontal = 4.dp)
+            ) {
+                data.astTree.children.fastForEach { child ->
+                    MarkdownNode(
+                        node = child, content = data.preprocessed, onClickCitation = onClickCitation
+                    )
                 }
             }
         }
@@ -337,8 +333,6 @@ private fun dumpAst(node: ASTNode, text: String, indent: String = "") {
         dumpAst(it, text, "$indent  ")
     }
 }
-
-private val LocalScriptedHtmlPreviewEnabled = staticCompositionLocalOf { false }
 
 object HeaderStyle {
     private const val LINE_HEIGHT_RATIO = 1.25f
@@ -664,25 +658,12 @@ private fun MarkdownNode(
                 node.findChildOfTypeRecursive(MarkdownTokenTypes.FENCE_LANG)?.getTextInNode(content) ?: "plaintext"
             val hasEnd = node.findChildOfTypeRecursive(MarkdownTokenTypes.CODE_FENCE_END) != null
 
-            val renderScriptedHtml = LocalScriptedHtmlPreviewEnabled.current && hasEnd &&
-                (code.trimStart().startsWith("<!DOCTYPE html", ignoreCase = true) ||
-                    code.trimStart().startsWith("<html", ignoreCase = true)) &&
-                Regex("""<script\b""", RegexOption.IGNORE_CASE).containsMatchIn(code)
-            if (renderScriptedHtml) {
-                SillyTavernHtmlPreview(
-                    html = code,
-                    modifier = Modifier.padding(bottom = 4.dp).fillMaxWidth(),
-                )
-            } else {
-                HighlightCodeBlock(
-                    code = code,
-                    language = language,
-                    modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .fillMaxWidth(),
-                    completeCodeBlock = hasEnd
-                )
-            }
+            HighlightCodeBlock(
+                code = code,
+                language = language,
+                modifier = Modifier.padding(bottom = 4.dp).fillMaxWidth(),
+                completeCodeBlock = hasEnd,
+            )
         }
 
         MarkdownTokenTypes.TEXT -> {
@@ -690,13 +671,6 @@ private fun MarkdownNode(
             Text(
                 text = text,
                 modifier = modifier,
-            )
-        }
-
-        MarkdownElementTypes.HTML_BLOCK -> {
-            val text = node.getTextInNode(content)
-            SimpleHtmlBlock(
-                html = text, modifier = modifier
             )
         }
 
@@ -892,70 +866,74 @@ private fun Paragraph(
                 }
             }
         }
-        val matchIndex = if (searchQuery.isBlank()) -1 else annotatedString.text.indexOf(searchQuery, ignoreCase = true)
-        val highlightedText = remember(annotatedString, searchQuery, colorScheme.primary, colorScheme.onPrimary) {
-            if (matchIndex < 0) {
-                annotatedString
-            } else {
-                buildAnnotatedString {
-                    append(annotatedString)
-                    var index = matchIndex
-                    while (index >= 0) {
-                        addStyle(
-                            style = SpanStyle(
-                                background = colorScheme.primary,
-                                color = colorScheme.onPrimary,
-                                fontWeight = FontWeight.Bold,
-                                textDecoration = TextDecoration.Underline,
-                            ),
-                            start = index,
-                            end = index + searchQuery.length,
-                        )
-                        index = annotatedString.text.indexOf(searchQuery, index + searchQuery.length, ignoreCase = true)
-                    }
-                }
-            }
-        }
-        val bringIntoViewRequester = remember(searchTarget) { BringIntoViewRequester() }
-        val textLayoutResultState = remember(searchTarget) { mutableStateOf<TextLayoutResult?>(null) }
-        val canBringIntoView = searchTarget?.canBringIntoView == true
-
-        LaunchedEffect(searchTarget, canBringIntoView, matchIndex, textLayoutResultState.value) {
-            val layoutResult = textLayoutResultState.value
-            if (searchTarget != null && canBringIntoView && isFirstMatchParagraph && matchIndex >= 0) {
-                Log.d(
-                    HISTORY_SEARCH_TAG,
-                    "paragraph queryLength=${searchQuery.length} matchIndex=$matchIndex sourceOffset=$firstMatchOffset nodeRange=${node.startOffset}..${node.endOffset} first=$isFirstMatchParagraph layout=${layoutResult != null}",
-                )
-            }
-            if (searchTarget != null && canBringIntoView && isFirstMatchParagraph && matchIndex >= 0 && layoutResult != null &&
-                searchTarget.claimBringIntoView()
-            ) {
-                val bounds = layoutResult.getBoundingBox(matchIndex)
-                Log.d(HISTORY_SEARCH_TAG, "bring start matchIndex=$matchIndex bounds=$bounds")
-                bringIntoViewRequester.bringIntoView(bounds)
-                Log.d(HISTORY_SEARCH_TAG, "bring complete matchIndex=$matchIndex")
-            }
-        }
-
-        Text(
-            text = highlightedText,
-            modifier = if (searchTarget != null && matchIndex >= 0) {
-                Modifier.bringIntoViewRequester(bringIntoViewRequester)
-            } else {
-                Modifier
-            },
-            onTextLayout = { layoutResult ->
-                textLayoutResultState.value = layoutResult
-            },
+        MarkdownSearchText(
+            text = annotatedString,
             inlineContent = inlineContents,
-            softWrap = true,
-            overflow = TextOverflow.Visible,
-            style = LocalTextStyle.current.copy(
-                lineHeight = if (hasInlineMath && enableLatexRendering) TextUnit.Unspecified else LocalTextStyle.current.lineHeight
-            )
+            allowScroll = isFirstMatchParagraph,
+            style = textStyle.copy(
+                lineHeight = if (hasInlineMath && enableLatexRendering) TextUnit.Unspecified else textStyle.lineHeight
+            ),
         )
     }
+}
+
+internal fun highlightMarkdownMatches(
+    text: AnnotatedString,
+    query: String,
+    highlight: SpanStyle,
+): AnnotatedString {
+    if (query.isBlank()) return text
+    var index = text.text.indexOf(query, ignoreCase = true)
+    if (index < 0) return text
+    return buildAnnotatedString {
+        append(text)
+        while (index >= 0) {
+            addStyle(highlight, index, index + query.length)
+            index = text.text.indexOf(query, index + query.length, ignoreCase = true)
+        }
+    }
+}
+
+@Composable
+internal fun MarkdownSearchText(
+    text: AnnotatedString,
+    modifier: Modifier = Modifier,
+    inlineContent: Map<String, InlineTextContent> = emptyMap(),
+    style: TextStyle = LocalTextStyle.current,
+    allowScroll: Boolean = true,
+) {
+    val target = LocalMarkdownSearchTarget.current
+    val query = target?.query.orEmpty()
+    val colors = MaterialTheme.colorScheme
+    val highlighted = remember(text, query, colors.primary, colors.onPrimary) {
+        highlightMarkdownMatches(text, query, SpanStyle(
+            background = colors.primary,
+            color = colors.onPrimary,
+            fontWeight = FontWeight.Bold,
+            textDecoration = TextDecoration.Underline,
+        ))
+    }
+    val requestScroll = allowScroll && query.isNotBlank() && text.text.contains(query, ignoreCase = true)
+    val requester = remember(target) { BringIntoViewRequester() }
+    val layout = remember(target, text) { mutableStateOf<TextLayoutResult?>(null) }
+    if (requestScroll && target != null && target.canBringIntoView) {
+        LaunchedEffect(target, layout.value) {
+            val result = layout.value ?: return@LaunchedEffect
+            val match = result.layoutInput.text.text.indexOf(query, ignoreCase = true)
+            if (match >= 0 && target.claimBringIntoView()) {
+                requester.bringIntoView(result.getBoundingBox(match))
+            }
+        }
+    }
+    Text(
+        text = highlighted,
+        modifier = if (requestScroll) modifier.bringIntoViewRequester(requester) else modifier,
+        onTextLayout = { result -> if (requestScroll) layout.value = result },
+        inlineContent = inlineContent,
+        softWrap = true,
+        overflow = TextOverflow.Visible,
+        style = style,
+    )
 }
 
 @Composable

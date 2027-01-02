@@ -13,6 +13,32 @@ import java.io.File
 import java.nio.file.Files
 
 class DiagnosticLogStoreTest {
+    @Test fun momentsReplyOmitsMessagesAndKeepsOnlyExceptionTypes() {
+        val failure = IllegalStateException("secret", java.io.IOException("private"))
+        val fields = sanitizeFields(DiagnosticEventKind.MOMENTS_REPLY, mapOf(
+            DiagnosticField.EXCEPTION_TYPES to DiagnosticLogStore.exceptionTypes(failure),
+            DiagnosticField.STAGE to DiagnosticValue.EnumValue("success"),
+        ))
+        assertEquals(setOf(DiagnosticField.EXCEPTION_TYPES), fields.keys)
+        val types = fields.values.single().content
+        assertTrue("IllegalStateException" in types && "IOException" in types)
+        assertFalse("secret" in types || "private" in types)
+    }
+
+    @Test fun recallAndSummaryAcceptOnlyStableCodes() {
+        val fields = mapOf(
+            DiagnosticField.REASON to DiagnosticValue.EnumValue("embedding_timeout"),
+            DiagnosticField.STAGE to DiagnosticValue.EnumValue("voice_call"),
+            DiagnosticField.RESULT to DiagnosticValue.EnumValue("kept_overlap"),
+        )
+        assertEquals(setOf(DiagnosticField.REASON), sanitizeFields(DiagnosticEventKind.EMERGENT_RECALL, fields).keys)
+        assertEquals(setOf(DiagnosticField.STAGE, DiagnosticField.RESULT),
+            sanitizeFields(DiagnosticEventKind.SUMMARY_OVERLAP, fields).keys)
+        for (kind in listOf(DiagnosticEventKind.EMERGENT_RECALL, DiagnosticEventKind.SUMMARY_OVERLAP)) {
+            assertTrue(sanitizeFields(kind, fields.mapValues { DiagnosticValue.EnumValue("secret") }).isEmpty())
+        }
+    }
+
     @Test
     fun requestAndGenerationTimingExportOnlyTypedMeasurementsForTheRightEvent() {
         val request = setOf(
@@ -464,6 +490,41 @@ class DiagnosticLogStoreTest {
         ))
         assertEquals(setOf(DiagnosticField.STAGE, DiagnosticField.META_PRESENT, DiagnosticField.HAS_MATERIAL,
             DiagnosticField.POLL_INTERVAL_SEC), fields.keys)
+    }
+
+    @Test
+    fun compressionStagesOnlyExportKnownSourcesAndNumericMetrics() {
+        val kind = DiagnosticEventKind.COMPRESSION_STAGE
+        val root = Files.createTempDirectory("compression-events").toFile()
+        val writer = DiagnosticLogWriter(root)
+        try {
+            listOf("manual", "pre_send_auto", "mid_turn_auto").forEachIndexed { i, source ->
+                val result = listOf("success", "failed", "cancelled")[i]
+                val fields = sanitizeFields(kind, mapOf(
+                    DiagnosticField.SOURCE to DiagnosticValue.EnumValue(source),
+                    DiagnosticField.ESTIMATED_TOKENS to DiagnosticValue.NumberValue(151289),
+                    DiagnosticField.TRIGGER_TOKENS to DiagnosticValue.NumberValue(150000),
+                    DiagnosticField.COUNT to DiagnosticValue.NumberValue(718),
+                    DiagnosticField.DURATION_MS to DiagnosticValue.NumberValue(123),
+                    DiagnosticField.RESULT to DiagnosticValue.EnumValue(result),
+                    DiagnosticField.HOST to DiagnosticValue.HostValue("private.example"),
+                ))
+                writer.append(DiagnosticRecord(sequence = i.toLong(), timestampMillis = 1, kind = kind, fields = fields))
+                writer.flushSync()
+                val record = Json.parseToJsonElement(writer.readEventsJsonl().trim().lines().last()) as JsonObject
+                assertEquals(JsonPrimitive("compression_stage"), record["event"])
+                assertEquals(Json.parseToJsonElement(
+                    """{"source":"$source","estimated_tokens":151289,"trigger_tokens":150000,"count":718,"duration_ms":123,"result":"$result"}"""
+                ), record["fields"])
+            }
+            assertTrue(sanitizeFields(kind, mapOf(
+                DiagnosticField.SOURCE to DiagnosticValue.EnumValue("private summary"),
+                DiagnosticField.TRIGGER_TOKENS to DiagnosticValue.NumberValue(-1),
+                DiagnosticField.ESTIMATED_TOKENS to DiagnosticValue.EnumValue("private message"),
+            )).isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

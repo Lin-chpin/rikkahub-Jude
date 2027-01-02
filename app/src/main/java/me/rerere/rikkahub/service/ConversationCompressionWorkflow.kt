@@ -100,7 +100,6 @@ internal class ConversationCompressionWorkflow(
         messageTexts: List<String>,
         previousSummary: String?,
         previousSummaryRange: String,
-        targetTokens: Int,
         additionalInstructions: String,
         knownContext: String = "",
         dedupeTargets: List<MemoryDedupeTarget> = emptyList(),

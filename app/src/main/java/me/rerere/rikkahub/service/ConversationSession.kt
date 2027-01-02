@@ -1,8 +1,13 @@
 package me.rerere.rikkahub.service
 
-import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -18,8 +23,18 @@ import me.rerere.rikkahub.data.repository.PersistedConversationNodes
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
 
-private const val TAG = "ConversationSession"
 private const val IDLE_TIMEOUT_MS = 5_000L
+
+internal enum class CompressionSource { MANUAL, PRE_SEND_AUTO, MID_TURN_AUTO }
+
+internal class AutoCompressionProgress(
+    val source: CompressionSource,
+    val estimatedTokens: Long,
+    val triggerTokens: Int,
+    private val job: Job,
+) {
+    fun cancel() = job.cancel()
+}
 
 class ConversationSession(
     val id: Uuid,
@@ -119,44 +134,54 @@ class ConversationSession(
 
     // 处理状态（如 OCR 识别中）
     val processingStatus = MutableStateFlow<String?>(null)
+    internal val autoCompressionProgress = MutableStateFlow<AutoCompressionProgress?>(null)
+    internal val compressionCompleted = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+
+    // Cancel only the compression child. The generation owner still controls the entire turn.
+    internal suspend fun runAutoCompression(
+        source: CompressionSource,
+        estimatedTokens: Long,
+        triggerTokens: Int,
+        compress: suspend () -> Result<Unit>,
+    ): Result<Unit> = coroutineScope {
+        val child = async {
+            val progress = AutoCompressionProgress(source, estimatedTokens, triggerTokens, currentCoroutineContext()[Job]!!)
+            autoCompressionProgress.value = progress
+            try {
+                compress()
+            } finally {
+                autoCompressionProgress.compareAndSet(progress, null)
+            }
+        }
+        try {
+            child.await()
+        } catch (cancelled: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            Result.success(Unit)
+        }
+    }
 
     // 生成任务（内聚在 session 中）
     private val _generationJob = MutableStateFlow<Job?>(null)
     val generationJob: StateFlow<Job?> = _generationJob.asStateFlow()
     val isGenerating: Boolean get() = _generationJob.value?.isActive == true
-    val isInUse: Boolean get() = refCount.get() > 0 || isGenerating
+    val isInUse: Boolean get() = refCount.get() > 0 || getJob()?.isCompleted == false
 
     // 空闲检查任务
     private var idleCheckJob: Job? = null
 
     fun acquire(): Int = refCount.incrementAndGet().also {
         cancelIdleCheck()
-        Log.d(TAG, "acquire $id (refs=$it)")
     }
 
     fun release(): Int = refCount.decrementAndGet().also {
-        Log.d(TAG, "release $id (refs=$it)")
         if (it <= 0) scheduleIdleCheck()
     }
 
-    // 作用域 API - 短请求（REST）
-    inline fun <T> withRef(block: () -> T): T {
-        acquire()
-        try {
-            return block()
-        } finally {
-            release()
-        }
-    }
-
-    // 作用域 API - 长连接（SSE、挂起函数）
-    suspend inline fun <T> withRefSuspend(block: () -> T): T {
-        acquire()
-        try {
-            return block()
-        } finally {
-            release()
-        }
+    internal inline fun <T> releaseAfter(block: () -> T): T = try {
+        block()
+    } finally {
+        release()
     }
 
     fun setJob(job: Job?) = synchronized(stateLock) {
@@ -186,16 +211,18 @@ class ConversationSession(
 
     fun getJob(): Job? = _generationJob.value
 
+    @Synchronized
     private fun scheduleIdleCheck() {
         idleCheckJob?.cancel()
         idleCheckJob = scope.launch {
             delay(IDLE_TIMEOUT_MS)
-            if (refCount.get() <= 0 && !isGenerating) {
+            if (!isInUse) {
                 onIdle(id)
             }
         }
     }
 
+    @Synchronized
     private fun cancelIdleCheck() {
         idleCheckJob?.cancel()
         idleCheckJob = null
@@ -207,4 +234,27 @@ class ConversationSession(
         idleCheckJob?.cancel()
         idleCheckJob = null
     }
+}
+
+
+// The idle timer belongs to one instance. A delayed callback must never evict its successor.
+internal fun java.util.concurrent.ConcurrentHashMap<Uuid, ConversationSession>.acquireSession(
+    id: Uuid,
+    create: (Uuid) -> ConversationSession,
+): ConversationSession = checkNotNull(compute(id) { key, current ->
+    (current ?: create(key)).also { it.acquire() }
+})
+
+internal fun java.util.concurrent.ConcurrentHashMap<Uuid, ConversationSession>.evictIdle(
+    expected: ConversationSession,
+): Boolean {
+    var removed = false
+    computeIfPresent(expected.id) { _, current ->
+        if (current !== expected || current.isInUse) current else {
+            removed = true
+            null
+        }
+    }
+    if (removed) expected.cleanup()
+    return removed
 }

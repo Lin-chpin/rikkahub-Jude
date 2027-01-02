@@ -11,6 +11,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InlineTranslationTagParserTest {
+    @Test fun multiBubblePromptRequestsOnlyForeignParagraphsInOrder() {
+        val multi = requireNotNull(inlineTranslationPrompt("Normal", true))
+        assertTrue("只翻译含外文的段落" in multi && "不复述纯中文段落" in multi)
+        assertTrue("按正文出现顺序逐段" in multi && "译文之间留一个空行" in multi)
+        assertTrue(listOf("编号", "计数", "段号", "[17]").none { it in multi })
+    }
+
+    @Test fun wholeReplyKeepsChineseParagraphsAndVoiceCallsSkipTranslationPrompt() {
+        val single = requireNotNull(inlineTranslationPrompt("Normal", false))
+        assertTrue("中文段落原样保留" in single && "编号" !in single)
+        assertEquals(null, inlineTranslationPrompt("VoiceCall", true))
+    }
+
+    @Test
+    fun keepsOriginalParagraphNumbersInTheAnnotationOnly() {
+        val source = "中文\n\nHello\n\n中文\n\nBye"
+        val numbered = "[2] 你好\n\n[4] 再见"
+        val result = UIMessage.assistant("$source\n<zh_trans>$numbered</zh_trans>").extractInlineTranslation()
+        assertEquals(source, result.toText())
+        assertEquals(listOf(UIMessageAnnotation.InlineTranslation(numbered)), result.annotations)
+    }
+
     @Test
     fun allPartialSuffixesStayHiddenUntilClosed() {
         val block = "<zh_trans>你好</zh_trans>"

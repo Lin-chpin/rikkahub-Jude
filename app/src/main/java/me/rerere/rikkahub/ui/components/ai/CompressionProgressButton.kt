@@ -55,7 +55,7 @@ internal fun CompressionProgressButton(
     val description = stringResource(R.string.chat_page_compress_context)
     val progressDescription = stringResource(
         R.string.compression_context_usage,
-        formatCompressionTokens(usedTokens), formatCompressionTokens(triggerTokens.toLong()),
+        formatCompressionTokens(usedTokens), exactCompressionK(triggerTokens) + "k",
         compressionUsagePercent(usedTokens, triggerTokens),
     )
     Box(
@@ -83,4 +83,5 @@ internal fun formatCompressionTokens(tokens: Long): String = if (tokens >= 1000)
 } else tokens.toString()
 
 internal fun compressionUsagePercent(usedTokens: Long, triggerTokens: Int): Int =
-    (usedTokens.toDouble() / triggerTokens.coerceAtLeast(1) * 100).roundToInt()
+    if (usedTokens >= triggerTokens) 100
+    else (usedTokens.toDouble() / triggerTokens.coerceAtLeast(1) * 100).roundToInt().coerceIn(0, 99)

@@ -37,6 +37,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import me.rerere.rikkahub.service.CompressionSource
+import me.rerere.rikkahub.ui.components.ai.formatCompressionTokens
+import me.rerere.rikkahub.ui.components.ai.exactCompressionK
+import me.rerere.rikkahub.ui.components.ui.RabbitLoadingIndicator
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
@@ -482,6 +486,37 @@ private fun ChatPageContent(
     var pendingVoiceCallDeleteId by rememberSaveable(conversation.id) { mutableStateOf<String?>(null) }
     var anonymousQuestionBoxVisible by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var showImmersiveChatTipDialog by remember { mutableStateOf(false) }
+    val autoCompression by vm.autoCompressionProgress.collectAsStateWithLifecycle()
+    autoCompression?.let { progress ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.auto_compress_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RabbitLoadingIndicator(Modifier.size(32.dp).align(Alignment.CenterHorizontally))
+                    Text(stringResource(
+                        if (progress.source == CompressionSource.MID_TURN_AUTO) R.string.auto_compress_tool
+                        else R.string.auto_compress_pre
+                    ))
+                    Text(stringResource(
+                        R.string.auto_compress_usage,
+                        formatCompressionTokens(progress.estimatedTokens),
+                        exactCompressionK(progress.triggerTokens) + "k",
+                    ))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = progress::cancel) { Text(stringResource(R.string.auto_compress_cancel)) }
+            },
+        )
+    }
+    LaunchedEffect(vm) {
+        vm.compressionCompleted.collect { count ->
+            android.widget.Toast.makeText(
+                context, context.getString(R.string.auto_compress_done, count), android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
     var compressionMemoryNotice by remember { mutableStateOf<me.rerere.rikkahub.service.CompressionMemoryNotice?>(null) }
     LaunchedEffect(vm, conversation.id) {
         vm.compressionMemoryNoticeFlow.collect { notice ->
@@ -641,7 +676,7 @@ private fun ChatPageContent(
                         cleaningCompressedSummary = vm.cleaningCompressedSummary,
                         onCleanCompressedSummary = vm::cleanCompressedSummary,
                         onCompressedSummaryChange = { newSummary ->
-                            if (!vm.cleaningCompressedSummary) vm.updateConversation { current ->
+                            if (!vm.cleaningCompressedSummary) vm.updateMetadata { current ->
                                 if (newSummary.isNullOrBlank() && current.activeCompressedMessageNodeIds.isNotEmpty()) {
                                     current
                                 } else {
@@ -739,7 +774,7 @@ private fun ChatPageContent(
                         )
                     },
                     onUpdateConversation = { edited ->
-                        vm.updateConversation { latest -> latest.copy(
+                        vm.updateMetadata { latest -> latest.copy(
                             modeInjectionIds = if (edited.modeInjectionIds != conversation.modeInjectionIds) edited.modeInjectionIds else latest.modeInjectionIds,
                             lorebookIds = if (edited.lorebookIds != conversation.lorebookIds) edited.lorebookIds else latest.lorebookIds,
                         ) }
@@ -860,7 +895,7 @@ private fun ChatPageContent(
                     }
                 },
                 onUpdateMessage = { newNode ->
-                    vm.updateConversation { latest ->
+                    vm.updateNode(newNode.id) { latest ->
                         latest.copy(
                             messageNodes = latest.messageNodes.map { node ->
                                 if (node.id == newNode.id) node.applyDisplayedUpdate(newNode) else node
@@ -905,7 +940,7 @@ private fun ChatPageContent(
                     voiceCallVisible = true
                 },
                 onConversationSystemPromptChange = { newPrompt ->
-                    vm.updateConversation { it.copy(customSystemPrompt = newPrompt) }
+                    vm.updateMetadata { it.copy(customSystemPrompt = newPrompt) }
                 },
             )
             }
@@ -1265,7 +1300,7 @@ private fun TopBar(
     val pagerState = rememberPagerState { actionPages.size }
 
     LaunchedEffect(actionPages.size) {
-        if (pagerState.currentPage >= actionPages.size) {
+        if (actionPages.isNotEmpty() && pagerState.currentPage >= actionPages.size) {
             pagerState.scrollToPage(actionPages.lastIndex)
         }
     }
@@ -1352,7 +1387,7 @@ private fun TopBar(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
                     ) {
-                        actionPages[page].forEach { action ->
+                        actionPages.getOrNull(page)?.forEach { action ->
                             action()
                         }
                     }

@@ -61,7 +61,7 @@ internal class StreamRepetitionGuard {
                 val prefix = scanned.prefixWithoutBrokenSurrogate((cutoff - precedingCharacters).coerceAtLeast(0))
                 val accepted = message.parts.take(index) + listOfNotNull(prefix.takeIf { it.isNotEmpty() }?.let {
                     part.withTextPrefix(it)
-                })
+                }) + message.parts.drop(index + 1).filterIsInstance<UIMessagePart.Tool>()
                 val limited = message.copy(parts = accepted)
                 val limitedChoice = if (choice.delta != null) {
                     choice.copy(delta = limited)
@@ -163,6 +163,12 @@ internal class StreamRepetitionGuard {
                     fence = delimiter
                 }
 
+                line.isStructuredRow() -> {
+                    finishParagraph()
+                    proseTail.clear()
+                    timestampRun = null
+                }
+
                 else -> {
                     val start = (line.length - (TAIL_CHARACTERS - 1)).coerceAtLeast(0)
                     proseTail.append(line, start, line.length).append('\n')
@@ -225,6 +231,7 @@ internal class StreamRepetitionGuard {
                         tail.regionMatches(last, tail, last - length * previous, length)
                     }
                     if (!repeated || (last until end).count { tail[it].isLetter() } < 4) continue
+                    if (line.isStructuredRow()) return null
                     var start = end - length * MIN_EXACT_REPEATS
                     while (start > 0 && tail[start - 1] == tail[start - 1 + length]) start--
                     var cutoff = start + length
@@ -240,7 +247,9 @@ internal class StreamRepetitionGuard {
             if (paragraphWindow.size < PARAGRAPH_WINDOW_SIZE - 1) return null
             val current = buildString {
                 append(paragraphSkeleton)
-                if (fence == null && line.fenceDelimiter() == null) line.appendSkeletonTo(this)
+                if (fence == null && line.fenceDelimiter() == null && !line.isStructuredRow()) {
+                    line.appendSkeletonTo(this)
+                }
             }
             val currentStart = if (paragraphSkeleton.isEmpty()) lineStart else paragraphStart
             val recent = if (current.isEmpty()) paragraphWindow else paragraphWindow + Paragraph(current, currentStart)
@@ -291,6 +300,14 @@ internal class StreamRepetitionGuard {
         private const val NUMBER = "[\\p{Nd}零〇一二两兩三四五六七八九十百千万萬亿億廿卅壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]"
         private const val CLOCK = "${NUMBER}{1,3}[点點时時](?:半|${NUMBER}{1,3}(?:分(?:${NUMBER}{1,3}秒)?|刻)?)?"
         private val timestampPattern = Regex("""\p{Nd}{1,2}[:：]\p{Nd}{2}(?:[:：]\p{Nd}{2})?|$CLOCK""")
+        // Numeric normalization would turn distinct agenda times and table cells into identical prose.
+        private val agendaPrefix = Regex("""^\s*(?:[-*+•]|\d+[.)、])?\s*[\[【(（]?(?:\p{Nd}{1,2}[:：]\p{Nd}{2}|$CLOCK)""")
+
+        fun CharSequence.isStructuredRow(): Boolean {
+            val firstPipe = indexOf('|')
+            return (firstPipe >= 0 && indexOf('|', firstPipe + 1) >= 0) || agendaPrefix.containsMatchIn(this)
+        }
+
         private const val DATE = "(?:${NUMBER}{2,8}年)?${NUMBER}{1,3}月${NUMBER}{1,3}[日号號]|" +
             "${NUMBER}{2,8}年|${NUMBER}{1,3}月"
         private const val DURATION = "(?:${NUMBER}{1,12}(?:个|個)?(?:小时|小時|分钟|分鐘|秒钟|秒鐘|天|星期|周|週|个月|個月|秒)){1,4}(?:半)?"
@@ -330,7 +347,8 @@ internal class StreamRepetitionGuard {
                     if (part.text.length > remaining) {
                         val prefix = part.text.prefixWithoutBrokenSurrogate(remaining)
                         if (prefix.isNotEmpty()) add(part.withTextPrefix(prefix))
-                        break
+                        remaining = 0
+                        continue
                     }
                     remaining -= part.text.length
                 }

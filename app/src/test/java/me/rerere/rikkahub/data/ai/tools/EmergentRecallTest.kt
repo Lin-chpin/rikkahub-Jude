@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.tools
 
 import java.nio.file.Files
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.ui.UIMessage
@@ -31,6 +32,46 @@ class EmergentRecallTest {
         }
         assertEquals(entries.slice(1..3).map { it.id }.toSet(), result)
         assertEquals(entries.last(), lexicalMemories("event-101!", entries).first())
+    }
+
+    @Test fun embeddingFailureAndTimeoutStillOfferLocalMatchesForSelection() = runBlocking {
+        val entries = (1..101).map { RegexInjection(name = "event-$it!") }
+        val reasons = mutableListOf<String>()
+        for (timeout in listOf(false, true)) {
+            val selected = boundedRecall {
+                chooseMemories("event-101!", entries, {
+                    shortlistMemories("event-101!", entries, if (timeout) 20 else 1000, { reasons += it }) {
+                        if (timeout) delay(500)
+                        error("network")
+                    }
+                }) { prompt ->
+                    assertTrue(entries.last().id.toString() in prompt)
+                    """{"ids":["${entries.last().id}"]}"""
+                }
+            }
+            assertEquals(setOf(entries.last().id), selected)
+        }
+        assertEquals(listOf("embedding_failed", "embedding_timeout"), reasons)
+    }
+
+    @Test fun constantAndDisabledEntriesDoNotCompeteForRecall() {
+        val regular = RegexInjection(name = "event")
+        assertTrue(regular.isRecallCandidate("model"))
+        assertFalse(regular.copy(constantActive = true).isRecallCandidate("model"))
+        assertFalse(regular.copy(enabled = false).isRecallCandidate("model"))
+    }
+
+    @Test fun cancellationIsNotAnEmbeddingFailure() = runBlocking {
+        val cancellation = object : CancellationException("caller") {}
+        try {
+            boundedRecall {
+                shortlistMemories("query", emptyList(), onFallback = { fail() }) { throw cancellation }
+                emptySet()
+            }
+            fail()
+        } catch (cause: CancellationException) {
+            assertSame(cancellation, cause)
+        }
     }
 
     @Test fun errorsAndTimeoutReturnNoExtraMemories() = runBlocking {

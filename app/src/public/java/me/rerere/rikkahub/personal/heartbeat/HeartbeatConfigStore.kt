@@ -36,30 +36,50 @@ internal fun heartbeatRunDiagnosticFields(
     durationMillis?.let { put(DiagnosticField.DURATION_MS, DiagnosticValue.NumberValue(it)) }
 }
 
-/** SharedPreferences-backed heartbeat state, optionally isolated to one assistant. */
-class HeartbeatConfigStore(
-    context: Context,
-    private val assistantId: String? = null,
-    private val observeChanges: Boolean = false,
-) {
-    private val appContext = context.applicationContext
-    private val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
+// Temporary stores and UI observers read and write the same preferences file.
+private val preferencesLock = Any()
+
+private class HeartbeatPreferenceState<T>(private val read: () -> T) {
+    private val state = lazy(LazyThreadSafetyMode.NONE) { MutableStateFlow(read()) }
+    val flow: StateFlow<T> by lazy(preferencesLock) { state.value.asStateFlow() }
+
+    fun publish(value: T) = synchronized(preferencesLock) {
+        if (state.isInitialized()) state.value.value = value
     }
-    private val mutableConfig = MutableStateFlow(readFromDisk())
-    private val mutableNextTriggerAt = MutableStateFlow(readNextTriggerAtFromDisk())
-    private val mutableRunStatus = MutableStateFlow(readRunStatusFromDisk())
-    private val mutableDiagnostics = MutableStateFlow(readDiagnosticsFromDisk())
-    private val mutableSentinel = MutableStateFlow(readSentinelState())
-    private val mutableSentinelDiagnostics = MutableStateFlow(readSentinelDiagnostics())
+
+    fun refresh() = synchronized(preferencesLock) {
+        if (state.isInitialized()) state.value.value = read()
+    }
+}
+
+/** SharedPreferences-backed heartbeat state, optionally isolated to one assistant. */
+class HeartbeatConfigStore internal constructor(
+    private val preferences: SharedPreferences,
+    private val assistantId: String?,
+    private val observeChanges: Boolean = false,
+    private val onForgetAssistant: (String) -> Unit,
+) {
+    constructor(context: Context, assistantId: String? = null, observeChanges: Boolean = false) : this(
+        context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
+        assistantId,
+        observeChanges,
+        forgetAssistantResources(context.applicationContext),
+    )
+
+    private fun scoped(id: String?) = HeartbeatConfigStore(preferences, id, onForgetAssistant = onForgetAssistant)
+
+    private val mutableConfig = HeartbeatPreferenceState(::readFromDisk)
+    private val mutableNextTriggerAt = HeartbeatPreferenceState(::readNextTriggerAtFromDisk)
+    private val mutableRunStatus = HeartbeatPreferenceState(::readRunStatusFromDisk)
+    private val mutableDiagnostics = HeartbeatPreferenceState(::readDiagnosticsFromDisk)
+    private val mutableSentinel = HeartbeatPreferenceState(::readSentinelState)
+    private val mutableSentinelDiagnostics = HeartbeatPreferenceState(::readSentinelDiagnostics)
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when {
-            key == scopedKey("sentinel_diagnostics") -> mutableSentinelDiagnostics.value = readSentinelDiagnostics()
-            key == scopedKey("sentinel_state") -> mutableSentinel.value = readSentinelState()
-            key == configKey() -> mutableConfig.value = readFromDisk()
-            key == scopedKey(NEXT_TRIGGER_KEY) -> mutableNextTriggerAt.value = readNextTriggerAtFromDisk()
+            key == scopedKey("sentinel_diagnostics") -> mutableSentinelDiagnostics.refresh()
+            key == scopedKey("sentinel_state") -> mutableSentinel.refresh()
+            key == configKey() -> mutableConfig.refresh()
+            key == scopedKey(NEXT_TRIGGER_KEY) -> mutableNextTriggerAt.refresh()
             key in setOf(
                 scopedKey(RUN_PHASE_KEY),
                 scopedKey(RUN_REASON_KEY),
@@ -69,12 +89,12 @@ class HeartbeatConfigStore(
                 scopedKey(RUN_STARTED_AT_KEY),
                 scopedKey(RUN_UPDATED_AT_KEY),
                 scopedKey(RUN_DURATION_KEY),
-            ) -> mutableRunStatus.value = readRunStatusFromDisk()
+            ) -> mutableRunStatus.refresh()
             key in setOf(
                 scopedKey(DIAGNOSTICS_KEY),
                 scopedKey(STATE_RECOVERY_AT_KEY),
                 scopedKey(STATE_RECOVERY_AREA_KEY),
-            ) -> mutableDiagnostics.value = readDiagnosticsFromDisk()
+            ) -> mutableDiagnostics.refresh()
         }
     }
 
@@ -82,14 +102,14 @@ class HeartbeatConfigStore(
         if (observeChanges) preferences.registerOnSharedPreferenceChangeListener(preferenceListener)
     }
 
-    val config: StateFlow<HeartbeatConfig> = mutableConfig.asStateFlow()
-    val nextTriggerAt: StateFlow<Long?> = mutableNextTriggerAt.asStateFlow()
-    val runStatus: StateFlow<HeartbeatRunStatus> = mutableRunStatus.asStateFlow()
-    val diagnostics: StateFlow<HeartbeatRunDiagnostics> = mutableDiagnostics.asStateFlow()
-    val sentinelState: StateFlow<SentinelState> = mutableSentinel.asStateFlow()
-    val sentinelDiagnostics: StateFlow<SentinelDiagnostics> = mutableSentinelDiagnostics.asStateFlow()
+    val config: StateFlow<HeartbeatConfig> get() = mutableConfig.flow
+    val nextTriggerAt: StateFlow<Long?> get() = mutableNextTriggerAt.flow
+    val runStatus: StateFlow<HeartbeatRunStatus> get() = mutableRunStatus.flow
+    val diagnostics: StateFlow<HeartbeatRunDiagnostics> get() = mutableDiagnostics.flow
+    val sentinelState: StateFlow<SentinelState> get() = mutableSentinel.flow
+    val sentinelDiagnostics: StateFlow<SentinelDiagnostics> get() = mutableSentinelDiagnostics.flow
 
-    fun readSentinelDiagnostics(): SentinelDiagnostics {
+    fun readSentinelDiagnostics(): SentinelDiagnostics = synchronized(preferencesLock) {
         val raw = preferences.getString(scopedKey("sentinel_diagnostics"), null) ?: return SentinelDiagnostics()
         return try { json.decodeFromString<SentinelDiagnostics>(raw) }
         catch (error: Exception) {
@@ -98,13 +118,13 @@ class HeartbeatConfigStore(
         }
     }
 
-    fun updateSentinelDiagnostics(change: (SentinelDiagnostics) -> SentinelDiagnostics) = synchronized(sentinelLock) {
+    fun updateSentinelDiagnostics(change: (SentinelDiagnostics) -> SentinelDiagnostics) = synchronized(preferencesLock) {
         val updated = change(readSentinelDiagnostics())
         preferences.edit().putString(scopedKey("sentinel_diagnostics"), json.encodeToString(SentinelDiagnostics.serializer(), updated)).commit()
-        mutableSentinelDiagnostics.value = updated
+        mutableSentinelDiagnostics.publish(updated)
     }
 
-    fun readSentinelState(): SentinelState {
+    fun readSentinelState(): SentinelState = synchronized(preferencesLock) {
         val raw = preferences.getString(scopedKey("sentinel_state"), null) ?: return SentinelState()
         return try {
             json.decodeSentinelState(raw)
@@ -117,10 +137,10 @@ class HeartbeatConfigStore(
         }
     }
 
-    fun updateSentinelState(change: (SentinelState) -> SentinelState): SentinelState = synchronized(sentinelLock) {
+    fun updateSentinelState(change: (SentinelState) -> SentinelState): SentinelState = synchronized(preferencesLock) {
         val state = change(readSentinelState())
         preferences.edit().putString(scopedKey("sentinel_state"), json.encodeToString(SentinelState.serializer(), state)).commit()
-        mutableSentinel.value = state
+        mutableSentinel.publish(state)
         state
     }
 
@@ -142,10 +162,10 @@ class HeartbeatConfigStore(
             .apply()
     }
 
-    fun update(config: HeartbeatConfig) {
+    fun update(config: HeartbeatConfig): Unit = synchronized(preferencesLock) {
         val normalized = config.normalized()
         if (assistantId == null && normalized.assistantId != null) {
-            HeartbeatConfigStore(appContext, normalized.assistantId).update(normalized)
+            scoped(normalized.assistantId).update(normalized)
             return
         }
         val previous = read()
@@ -168,42 +188,57 @@ class HeartbeatConfigStore(
                 }
             }
             .apply()
-        mutableConfig.value = normalized
+        mutableConfig.publish(normalized)
     }
 
     fun readForAssistant(id: String): HeartbeatConfig =
-        HeartbeatConfigStore(appContext, id).read()
+        scoped(id).read()
 
     fun updateForAssistant(config: HeartbeatConfig) {
         require(!config.assistantId.isNullOrBlank()) {
             "assistantId is required for assistant-scoped heartbeat config"
         }
-        HeartbeatConfigStore(appContext, config.assistantId).update(config)
+        scoped(config.assistantId).update(config)
     }
 
     fun forgetAssistant(id: String) {
         if (kotlin.uuid.Uuid.parseOrNull(id) == null) return
-        val editor = preferences.edit()
-        preferences.all.keys.filter { it.endsWith("_$id") }.forEach { editor.remove(it) }
-        if (readLegacyConfig()?.assistantId == id) editor.remove(CONFIG_KEY)
-        editor.putStringSet(CONFIG_ASSISTANT_IDS_KEY, knownAssistantIds() - id).commit()
-        HeartbeatScheduleStore(appContext, id).clear()
-        HeartbeatPrivateExperienceStore(appContext, id).clear()
-        HeartbeatScheduler.cancel(appContext, id)
+        synchronized(preferencesLock) {
+            val editor = preferences.edit()
+            preferences.all.keys.filter { it.endsWith("_$id") }.forEach { editor.remove(it) }
+            if (readLegacyConfig()?.assistantId == id) editor.remove(CONFIG_KEY)
+            editor.putStringSet(CONFIG_ASSISTANT_IDS_KEY, knownAssistantIds() - id).commit()
+        }
+        onForgetAssistant(id)
     }
 
-    fun readAllConfigs(): List<HeartbeatConfig> {
+    fun readAllConfigs(): List<HeartbeatConfig> = synchronized(preferencesLock) {
         val ids = knownAssistantIds().toMutableSet()
         readLegacyConfig()?.assistantId?.let(ids::add)
         return ids.map { readForAssistant(it) }
     }
 
-    fun recordNextTriggerAt(timestampMillis: Long?) {
+    internal fun queuedHeartbeat(now: Long): Pair<String, Long?>? = synchronized(preferencesLock) {
+        // A read-only test has no recoverable draft and must never become a live wake.
+        readAllConfigs().asSequence().filter { it.enabled }.mapNotNull { config ->
+            val id = config.assistantId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val store = scoped(id)
+            val status = store.readRunStatus()
+            if (status.phase != HeartbeatRunPhase.QUEUED || status.assistantId != id ||
+                status.reason == HeartbeatRunReason.READ_ONLY_TEST
+            ) return@mapNotNull null
+            val next = store.readNextTriggerAt()
+            if (next != null && next > now) return@mapNotNull null
+            Triple(id, next, status.updatedAtMillis ?: 0L)
+        }.minByOrNull { it.third }?.let { it.first to it.second }
+    }
+
+    fun recordNextTriggerAt(timestampMillis: Long?): Unit = synchronized(preferencesLock) {
         preferences.edit().apply {
             if (timestampMillis == null) remove(scopedKey(NEXT_TRIGGER_KEY))
             else putLong(scopedKey(NEXT_TRIGGER_KEY), timestampMillis)
         }.commit()
-        mutableNextTriggerAt.value = timestampMillis
+        mutableNextTriggerAt.publish(timestampMillis)
     }
 
     fun readNextTriggerAt(): Long? = readNextTriggerAtFromDisk()
@@ -233,7 +268,7 @@ class HeartbeatConfigStore(
         preferences.edit().putLong(scopedKey("good_night_checked_at"), timestamp).apply()
     }
 
-    fun setGoodNightActive(active: Boolean) {
+    fun setGoodNightActive(active: Boolean): Unit = synchronized(preferencesLock) {
         if (active && !isGoodNightActive()) setGoodNightCheckedAt(lastUserMessageAt())
         preferences.edit().putBoolean(scopedKey(GOOD_NIGHT_ACTIVE_KEY), active).apply()
     }
@@ -248,7 +283,7 @@ class HeartbeatConfigStore(
     fun lastUserMessageAt(): Long =
         preferences.getLong(scopedKey(LAST_USER_MESSAGE_AT_KEY), 0L)
 
-    fun setLastUserMessageAt(timestampMillis: Long) = synchronized(sentinelLock) {
+    fun setLastUserMessageAt(timestampMillis: Long) = synchronized(preferencesLock) {
         if (timestampMillis > lastUserMessageAt()) {
             updateSentinelState { it.exit(timestampMillis, it.pauseReason).invalidate() }
         }
@@ -261,7 +296,7 @@ class HeartbeatConfigStore(
     fun lastAssistantMessageAt(): Long =
         preferences.getLong(scopedKey(LAST_ASSISTANT_MESSAGE_AT_KEY), 0L)
 
-    fun setLastAssistantMessageAt(timestampMillis: Long) = synchronized(sentinelLock) {
+    fun setLastAssistantMessageAt(timestampMillis: Long) = synchronized(preferencesLock) {
         val monotonicTimestamp = maxOf(lastAssistantMessageAt(), timestampMillis)
         preferences.edit()
             .putLong(scopedKey(LAST_ASSISTANT_MESSAGE_AT_KEY), monotonicTimestamp)
@@ -276,11 +311,10 @@ class HeartbeatConfigStore(
         triggerSource: String? = null,
         startedAtMillis: Long? = null,
         completionImpact: HeartbeatRunImpact? = null,
-    ) {
+    ): Unit = synchronized(preferencesLock) {
         // Keep the complete exception/cause detail so Android service failures can be diagnosed.
         val normalizedSource = triggerSource?.take(40)
-        val storedAssistantId = readRunStatusFromDisk().assistantId
-        val normalizedAssistantId = assistantId ?: this.assistantId ?: storedAssistantId
+        val normalizedAssistantId = assistantId ?: this.assistantId ?: readRunStatusFromDisk().assistantId
         val now = System.currentTimeMillis()
         val status = HeartbeatRunStatus(
             phase = phase,
@@ -321,8 +355,8 @@ class HeartbeatConfigStore(
             )
         }
         editor.commit()
-        mutableRunStatus.value = status
-        if (updatedDiagnostics != null) mutableDiagnostics.value = updatedDiagnostics
+        mutableRunStatus.publish(status)
+        if (updatedDiagnostics != null) mutableDiagnostics.publish(updatedDiagnostics)
         DiagnosticLogStore.record(
             DiagnosticEventKind.HEARTBEAT,
             heartbeatRunDiagnosticFields(
@@ -352,15 +386,15 @@ class HeartbeatConfigStore(
     fun readRunStatus(): HeartbeatRunStatus = readRunStatusFromDisk()
     fun readDiagnostics(): HeartbeatRunDiagnostics = readDiagnosticsFromDisk()
 
-    fun recordAiResponse(message: UIMessage, runStartedAtMillis: Long) {
+    fun recordAiResponse(message: UIMessage, runStartedAtMillis: Long): Unit = synchronized(preferencesLock) {
         // A superseded run may not overwrite the current assistant's diagnostic response.
         if (readRunStatusFromDisk().startedAtMillis != runStartedAtMillis) return
         val updated = readDiagnosticsFromDisk().copy(lastAiResponse = message.responseMetadata())
         preferences.edit().putString(scopedKey(DIAGNOSTICS_KEY), json.encodeToString(HeartbeatRunDiagnostics.serializer(), updated)).commit()
-        mutableDiagnostics.value = updated
+        mutableDiagnostics.publish(updated)
     }
 
-    fun clearPendingRetry() {
+    fun clearPendingRetry(): Unit = synchronized(preferencesLock) {
         val updated = readDiagnosticsFromDisk().clearPendingRetryAfterUserActivity()
         preferences.edit()
             .putString(
@@ -368,10 +402,10 @@ class HeartbeatConfigStore(
                 json.encodeToString(HeartbeatRunDiagnostics.serializer(), updated),
             )
             .apply()
-        mutableDiagnostics.value = updated
+        mutableDiagnostics.publish(updated)
     }
 
-    private fun readFromDisk(): HeartbeatConfig {
+    private fun readFromDisk(): HeartbeatConfig = synchronized(preferencesLock) {
         val raw = preferences.getString(configKey(), null)
             ?: if (assistantId != null) {
                 readLegacyConfig()?.takeIf { it.assistantId == assistantId }?.let {
@@ -395,7 +429,7 @@ class HeartbeatConfigStore(
         }
     }
 
-    private fun readRunStatusFromDisk(): HeartbeatRunStatus {
+    private fun readRunStatusFromDisk(): HeartbeatRunStatus = synchronized(preferencesLock) {
         val storedPhase = preferences.getString(scopedKey(RUN_PHASE_KEY), null)
         val parsedPhase = storedPhase?.let { runCatching { HeartbeatRunPhase.valueOf(it) }.getOrNull() }
         if (storedPhase != null && parsedPhase == null) {
@@ -418,7 +452,7 @@ class HeartbeatConfigStore(
         )
     }
 
-    private fun readDiagnosticsFromDisk(): HeartbeatRunDiagnostics {
+    private fun readDiagnosticsFromDisk(): HeartbeatRunDiagnostics = synchronized(preferencesLock) {
         val raw = preferences.getString(scopedKey(DIAGNOSTICS_KEY), null)
         val stored = if (raw == null) {
             HeartbeatRunDiagnostics()
@@ -464,7 +498,18 @@ class HeartbeatConfigStore(
         }
 
     companion object {
-        private val sentinelLock = Any()
+        private fun forgetAssistantResources(context: Context): (String) -> Unit = { id ->
+            HeartbeatScheduleStore(context, id).clear()
+            // Older versions persisted a private history. Still remove it when deleting its owner.
+            context.getSharedPreferences("personal_heartbeat_experience", Context.MODE_PRIVATE)
+                .edit().remove("entries_$id").apply()
+            HeartbeatScheduler.cancel(context, id)
+        }
+
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
         private const val PREFERENCES_NAME = "personal_heartbeat"
         private const val CONFIG_KEY = "config"
         private const val CONFIG_ASSISTANT_IDS_KEY = "config_assistant_ids"

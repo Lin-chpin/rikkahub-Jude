@@ -65,6 +65,7 @@ import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
+import java.io.IOException
 import kotlin.time.Clock
 
 private const val TAG = "ClaudeProvider"
@@ -190,6 +191,8 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         val streamBlocks = ClaudeStreamBlocks()
         val listener = object : EventSourceListener() {
+            private var receivedStop = false
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -240,13 +243,11 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 }
 
                 trySendBlocking(messageChunk).getOrThrow()
-                when (type) {
-                    "message_stop" -> {
-                        if (!params.suppressContentLogs) Log.d(TAG, "Stream ended")
-                        close()
-                    }
+                if (type == "message_stop" || dataJson["type"]?.jsonPrimitiveOrNull?.contentOrNull == "message_stop") {
+                    receivedStop = true
+                    if (!params.suppressContentLogs) Log.d(TAG, "Stream ended")
+                    close()
                 }
-
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
@@ -267,7 +268,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
 
             override fun onClosed(eventSource: EventSource) {
-                close()
+                if (receivedStop) close() else close(IOException("Claude SSE stream closed before message_stop"))
             }
         }
 
@@ -484,11 +485,11 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
     }
 
     private fun JsonArrayBuilder.addUserMessage(message: UIMessage) {
+        val blocks = message.parts.mapNotNull { it.toContentBlock() }
+        if (blocks.isEmpty()) return
         add(buildJsonObject {
             put("role", message.role.name.lowercase())
-            putJsonArray("content") {
-                message.parts.mapNotNull { it.toContentBlock() }.forEach { add(it) }
-            }
+            put("content", JsonArray(blocks))
         })
     }
 
@@ -498,31 +499,33 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             put("text", text)
         }
 
-        is UIMessagePart.Image -> buildJsonObject {
-            encodeBase64(withPrefix = false).onSuccess { encoded ->
+        is UIMessagePart.Image -> encodeBase64(withPrefix = false).onFailure {
+            it.recordProviderFailure("claude")
+        }.getOrNull()?.let { encoded ->
+            buildJsonObject {
                 put("type", "image")
                 put("source", buildJsonObject {
                     put("type", "base64")
                     put("media_type", encoded.mimeType)
                     put("data", encoded.base64)
                 })
-            }.onFailure {
-                Log.w(TAG, "Claude image encoding failed: ${it.safeFailureDiagnostic()}")
-                it.recordProviderFailure("claude")
-                put("type", "text")
-                put("text", "")
             }
         }
 
-        is UIMessagePart.Reasoning -> buildJsonObject {
-            val redacted = metadata?.get("claude_redacted_thinking")
-            if (redacted != null) {
-                put("type", "redacted_thinking")
-                put("data", redacted)
-            } else {
-                put("type", "thinking")
-                put("thinking", reasoning)
-                metadata?.get("signature")?.let { put("signature", it) }
+        is UIMessagePart.Reasoning -> {
+            val redacted = metadata?.get("claude_redacted_thinking")?.jsonPrimitiveOrNull?.contentOrNull
+            val signature = metadata?.get("signature")?.jsonPrimitiveOrNull?.contentOrNull
+            when {
+                !redacted.isNullOrBlank() -> buildJsonObject {
+                    put("type", "redacted_thinking")
+                    put("data", redacted)
+                }
+                !signature.isNullOrBlank() && signature != "null" -> buildJsonObject {
+                    put("type", "thinking")
+                    put("thinking", reasoning)
+                    put("signature", signature)
+                }
+                else -> null
             }
         }
 

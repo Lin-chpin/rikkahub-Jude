@@ -14,6 +14,13 @@
     <string name="compression_context_open_repair">去压缩并检查窗口</string>
     <string name="compression_context_overflow_known_explanation">当前对话已超出该模型上下文上限（约%1$dk），请先压缩历史并更新模型窗口上限。</string>
     <string name="compression_context_trigger_label">自动压缩触发阈值（k）</string>
-    <string name="compression_context_trigger_hint">达到此用量时自动压缩。</string>
-    <string name="compression_context_trigger_error">请填写不小于 8k 的正整数。</string>
+    <string name="compression_context_trigger_error">请填写不小于 %1$sk 的数值，最多保留三位小数。</string>
+    <string name="compression_trigger_maximum">当前模型最多可设置为 %1$sk。</string>
+    <string name="auto_compress_title">正在自动压缩对话历史</string>
+    <string name="auto_compress_pre">发送前检查发现当前上下文已达到触发线。</string>
+    <string name="auto_compress_tool">本轮工具返回内容较多，正在自动压缩早期历史。</string>
+    <string name="auto_compress_usage">当前约 %1$s / 触发线 %2$s</string>
+    <string name="auto_compress_cancel">取消本次压缩</string>
+    <string name="auto_compress_done">已自动压缩 %1$d 条早期消息，可在压缩历史中撤销</string>
+    <string name="compression_visible_count">未压缩 %1$d 条</string>
 </resources>

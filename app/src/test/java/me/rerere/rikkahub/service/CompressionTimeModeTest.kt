@@ -57,7 +57,7 @@ class CompressionTimeModeTest {
                 """{"adds":[{"section":"RECENT_EVENTS","topic":"酒馆","content":"初次相遇","eventDate":"08-07"}]}"""
             else """{"updates":[{"id":"E1","content":"初次相遇"}]}"""
         }
-        val result = flow.compress(listOf("剧情原文"), null, null, "2026-12-09", 2000, "",
+        val result = flow.compress(listOf("剧情原文"), null, null, "2026-12-09", "",
             CompressionKnownContextData("", emptyList()), today = LocalDate.parse("2026-12-09"))
         val state = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
         assertEquals("08-07", state.recentEvents.single().eventDate)
@@ -77,7 +77,7 @@ class CompressionTimeModeTest {
             requests += it
             "两人在酒馆相遇。"
         }
-        legacy.compress(listOf("原文"), "之前的剧情", "2026-12-01 to 2026-12-09", 2000, "")
+        legacy.compress(listOf("原文"), "之前的剧情", "2026-12-01 to 2026-12-09", "")
         assertTrue(requests.all { it.requiredInstructions.contains("Story-time mode") })
         assertFalse(requests.any { (it.content + it.additionalContext).contains("2026-12-01") })
     }
@@ -128,7 +128,7 @@ class CompressionTimeModeTest {
             else """{"updates":[{"id":"E2","content":"初遇后同行森林，后来返回酒馆"}]}"""
         }
         val result = flow.compress(listOf("后来返回酒馆"), original.renderForPrompt(), Json.encodeToString(original),
-            "unknown", 2000, "", CompressionKnownContextData("", emptyList()))
+            "unknown", "", CompressionKnownContextData("", emptyList()))
         val saved = Json.decodeFromString<CompressedSummaryState>(result.stateJson!!)
         assertEquals(2, requests)
         assertEquals("在酒馆初遇", saved.recentEvents.first().content)

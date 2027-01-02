@@ -57,7 +57,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Density
@@ -71,10 +70,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import androidx.core.graphics.toColorInt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.rikkahub.ui.components.table.DataTable
@@ -83,13 +80,16 @@ import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import me.rerere.rikkahub.utils.toDp
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.html.HtmlGenerator
+import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.parser.MarkdownParser
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import java.util.UUID
 
 // ---- Preprocessing (mirrors Markdown.kt logic) ----
 
@@ -119,6 +119,21 @@ private val flavour by lazy {
 
 private val parser by lazy { MarkdownParser(flavour) }
 
+// Jsoup repairs incomplete tags. Only the Markdown AST knows whether a fence actually closed.
+// A private attribute also prevents literal <pre><code> markup from impersonating an html-widget.
+private val closedFenceAttribute = "data-fence-" + UUID.randomUUID()
+
+internal fun Element.isClosedMarkdownFence(): Boolean = hasAttr(closedFenceAttribute)
+
+private val fenceRenderer = HtmlGenerator.DefaultTagRenderer(
+    customizer = { node, tag, attributes ->
+        if (tag == "code" && node.type == MarkdownElementTypes.CODE_FENCE &&
+            node.children.any { it.type == MarkdownTokenTypes.CODE_FENCE_END }
+        ) attributes + closedFenceAttribute else attributes
+    },
+    includeSrcPositions = false,
+)
+
 internal fun generateMarkdownHtml(content: String): String {
     val preprocessed = preProcess(content)
     val tree = parser.buildMarkdownTreeFromString(preprocessed)
@@ -126,7 +141,7 @@ internal fun generateMarkdownHtml(content: String): String {
     val renderTree = if (renderableHtml == preprocessed) tree else {
         parser.buildMarkdownTreeFromString(renderableHtml)
     }
-    return HtmlGenerator(renderableHtml, renderTree, flavour).generateHtml()
+    return HtmlGenerator(renderableHtml, renderTree, flavour).generateHtml(fenceRenderer)
 }
 
 private fun unindentStyledHtmlCodeBlocks(content: String, root: ASTNode): String {
@@ -182,29 +197,25 @@ fun MarkdownNew(
     style: TextStyle = LocalTextStyle.current,
     onClickCitation: (String) -> Unit = {},
 ) {
-    var html by remember {
-        mutableStateOf(
-            value = generateMarkdownHtml(content),
-        )
-    }
-
+    var document by remember { mutableStateOf<Document?>(null) }
     val updatedContent by rememberUpdatedState(content)
     LaunchedEffect(Unit) {
-        snapshotFlow { updatedContent }
-            .distinctUntilChanged()
-            .mapLatest { generateMarkdownHtml(it) }
-            .catch { it.printStackTrace() }
-            .flowOn(Dispatchers.Default)
-            .collect { html = it }
+        snapshotFlow { updatedContent }.collect { source ->
+            document = withContext(Dispatchers.Default) {
+                try {
+                    Jsoup.parse(generateMarkdownHtml(source))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Document.createShell("").apply { body().appendText(source) }
+                }
+            }
+        }
     }
-
-    val document = remember(html) {
-        runCatching { Jsoup.parse(html) }.getOrElse { Jsoup.parse("") }
-    }
-
+    val body = document?.body() ?: return
     ProvideTextStyle(style) {
         Column(modifier = modifier.padding(start = 4.dp)) {
-            document.body().childNodes().fastForEach { node ->
+            body.childNodes().fastForEach { node ->
                 HtmlBodyNode(node = node, onClickCitation = onClickCitation)
             }
         }
@@ -247,7 +258,7 @@ private fun HtmlBodyNode(
         is Element -> HtmlBlockElement(element = node, onClickCitation = onClickCitation, isFlexItem = isFlexItem)
         is TextNode -> {
             val text = node.text().trim()
-            if (text.isNotEmpty()) Text(text = text)
+            if (text.isNotEmpty()) MarkdownSearchText(AnnotatedString(text))
         }
     }
 }
@@ -543,7 +554,7 @@ private fun HtmlParagraphContent(
     val textStyle = LocalTextStyle.current
 
     val (annotatedString, inlineContents) = remember(
-        element.outerHtml(),
+        element,
         enableLatexRendering,
         colorScheme,
         density,
@@ -567,11 +578,9 @@ private fun HtmlParagraphContent(
         text to contents
     }
 
-    Text(
+    MarkdownSearchText(
         text = annotatedString,
         inlineContent = inlineContents,
-        softWrap = true,
-        overflow = TextOverflow.Visible,
         modifier = modifier.fillMaxWidth(),
         style = textStyle.copy(
             lineHeight = if (hasInlineMath && enableLatexRendering)
@@ -737,7 +746,7 @@ private fun HtmlCodeBlock(element: Element) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 4.dp),
-        completeCodeBlock = true,
+        completeCodeBlock = codeElement?.isClosedMarkdownFence() == true,
     )
 }
 
@@ -829,7 +838,6 @@ private fun HtmlTable(element: Element, onClickCitation: (String) -> Unit) {
 
 @Composable
 private fun HtmlDetails(element: Element, onClickCitation: (String) -> Unit) {
-    // Delegate to the existing SimpleHtmlBlock details renderer via a mini-document
     val summaryElement = element.children().find { it.tagName().lowercase() == "summary" }
     val summaryText = summaryElement?.text() ?: "Details"
 
@@ -844,7 +852,7 @@ private fun HtmlDetails(element: Element, onClickCitation: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text = if (expanded) "▼ " else "▶ ")
-            Text(text = summaryText, fontWeight = FontWeight.Medium)
+            MarkdownSearchText(AnnotatedString(summaryText), style = LocalTextStyle.current.copy(fontWeight = FontWeight.Medium))
         }
         if (expanded) {
             Column(modifier = Modifier.padding(start = 16.dp)) {
@@ -897,9 +905,8 @@ private fun HtmlInlineGroup(nodes: List<Node>, onClickCitation: (String) -> Unit
     val textStyle = LocalTextStyle.current
     val density = LocalDensity.current
 
-    val key = remember(nodes) { nodes.joinToString("") { if (it is Element) it.outerHtml() else it.toString() } }
     val (annotatedString, inlineContents) = remember(
-        key,
+        nodes,
         enableLatexRendering,
         colorScheme,
         density,
@@ -924,7 +931,7 @@ private fun HtmlInlineGroup(nodes: List<Node>, onClickCitation: (String) -> Unit
     }
 
     if (annotatedString.isNotEmpty()) {
-        Text(text = annotatedString, inlineContent = inlineContents)
+        MarkdownSearchText(text = annotatedString, inlineContent = inlineContents)
     }
 }
 
@@ -939,7 +946,7 @@ private fun HtmlInlineAsComposable(node: Node, onClickCitation: (String) -> Unit
     when (node) {
         is TextNode -> {
             val text = node.text()
-            if (text.isNotEmpty()) Text(text = text)
+            if (text.isNotEmpty()) MarkdownSearchText(AnnotatedString(text))
         }
 
         is Element -> {
@@ -975,7 +982,7 @@ private fun HtmlInlineAsComposable(node: Node, onClickCitation: (String) -> Unit
                     val density = LocalDensity.current
                     val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering
                     val (annotated, inlineContents) = remember(
-                        node.outerHtml(),
+                        node,
                         enableLatexRendering,
                         colorScheme,
                         density,
@@ -996,7 +1003,7 @@ private fun HtmlInlineAsComposable(node: Node, onClickCitation: (String) -> Unit
                         }
                         text to contents
                     }
-                    Text(text = annotated, inlineContent = inlineContents)
+                    MarkdownSearchText(text = annotated, inlineContent = inlineContents)
                 }
             }
         }

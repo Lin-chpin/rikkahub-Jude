@@ -127,11 +127,37 @@ internal class ImageFileEncoder(
     }
 }
 
-fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<EncodedImage> = runCatching {
+private class MediaSizeException(message: String) : IllegalArgumentException(message)
+
+private enum class InlineMediaLimit(private val label: String, private val mib: Int) {
+    GIF("GIF", 10),
+    VIDEO("视频", 20);
+
+    fun checkBytes(bytes: Long) {
+        if (bytes > mib * 1024L * 1024) throw MediaSizeException("$label 超过 $mib MiB，请压缩后再发送。")
+    }
+
+    fun checkDataUrl(url: String, comma: Int) {
+        require(comma >= 0) { "Missing data URL payload" }
+        val padding = when {
+            url.endsWith("==") -> 2
+            url.endsWith("=") -> 1
+            else -> 0
+        }
+        checkBytes((url.length - comma - 1 - padding) * 3L / 4)
+    }
+}
+
+// Providers can omit an unreadable image, but must surface an intentional size rejection.
+private inline fun <T> encodeInlineMedia(block: () -> T): Result<T> = runCatching(block).onFailure {
+    if (it is MediaSizeException || it is java.util.concurrent.CancellationException) throw it
+}
+
+fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<EncodedImage> = encodeInlineMedia {
     // A locked history thumbnail must still work if the original has since been removed.
     historicalThumbnailBase64?.let { jpeg ->
         require(jpeg.isNotEmpty()) { "Empty historical image thumbnail" }
-        return@runCatching EncodedImage(if (withPrefix) "data:image/jpeg;base64,$jpeg" else jpeg, "image/jpeg")
+        return@encodeInlineMedia EncodedImage(if (withPrefix) "data:image/jpeg;base64,$jpeg" else jpeg, "image/jpeg")
     }
     when {
         this.url.startsWith("file://") -> {
@@ -148,6 +174,7 @@ fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<Encoded
             val comma = url.indexOf(',')
             val header = url.substring(5, if (comma >= 0) comma else url.length)
             val mimeType = header.substringBefore(';').trim().lowercase().ifEmpty { "image/jpeg" }
+            if (mimeType == "image/gif") InlineMediaLimit.GIF.checkDataUrl(url, comma)
             val payload = if (withPrefix) {
                 url
             } else {
@@ -168,7 +195,7 @@ fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<Encoded
     }
 }
 
-fun UIMessagePart.Video.encodeMedia(withPrefix: Boolean = true): Result<EncodedMedia> = runCatching {
+fun UIMessagePart.Video.encodeMedia(withPrefix: Boolean = true): Result<EncodedMedia> = encodeInlineMedia {
     when {
         this.url.startsWith("file://") -> {
             val filePath =
@@ -179,7 +206,7 @@ fun UIMessagePart.Video.encodeMedia(withPrefix: Boolean = true): Result<EncodedM
             }
             val headerBytes = file.readHeaderBytes()
             val mimeType = guessVideoMimeType(file.name, headerBytes)
-            val encoded = file.encodeToBase64Streaming()
+            val encoded = file.encodeToBase64Streaming(InlineMediaLimit.VIDEO)
             EncodedMedia(
                 base64 = if (withPrefix) "data:$mimeType;base64,$encoded" else encoded,
                 mimeType = mimeType,
@@ -187,7 +214,9 @@ fun UIMessagePart.Video.encodeMedia(withPrefix: Boolean = true): Result<EncodedM
         }
 
         this.url.startsWith("data:") -> {
-            val mimeType = url.substringAfter("data:").substringBefore(";").ifBlank { "video/mp4" }
+            val comma = url.indexOf(',')
+            InlineMediaLimit.VIDEO.checkDataUrl(url, comma)
+            val mimeType = url.substring(5, comma).substringBefore(';').ifBlank { "video/mp4" }
             val payload = if (withPrefix) {
                 url
             } else {
@@ -582,7 +611,7 @@ private fun File.compressAndEncode(
 ): Pair<String, String> {
     // GIF 保持原样（可能是动图）
     if (mimeType == "image/gif") {
-        return Pair(encodeToBase64Streaming(), mimeType)
+        return Pair(encodeToBase64Streaming(InlineMediaLimit.GIF), mimeType)
     }
 
     // 读取图片尺寸
@@ -602,6 +631,7 @@ private fun File.compressAndEncode(
     val bitmap = BitmapFactory.decodeFile(absolutePath, options)
         ?: throw IllegalArgumentException("Failed to decode image: $absolutePath")
     val normalizedBitmap = normalizeByExif(bitmap)
+    if (normalizedBitmap !== bitmap) bitmap.recycle()
 
     return try {
         val byteArrayOutputStream = ByteArrayOutputStream()
@@ -613,10 +643,7 @@ private fun File.compressAndEncode(
         }
         Pair(byteArrayOutputStream.toString(Charsets.ISO_8859_1.name()), "image/jpeg")
     } finally {
-        if (normalizedBitmap !== bitmap) {
-            normalizedBitmap.recycle()
-        }
-        bitmap.recycle()
+        normalizedBitmap.recycle()
     }
 }
 
@@ -657,11 +684,20 @@ private fun applyExifTransform(bitmap: Bitmap, transform: ExifTransformType): Bi
     }.getOrElse { bitmap }
 }
 
-private fun File.encodeToBase64Streaming(): String {
+private fun File.encodeToBase64Streaming(limit: InlineMediaLimit? = null): String {
+    limit?.checkBytes(length())
     val byteArrayOutputStream = ByteArrayOutputStream()
     Base64OutputStream(byteArrayOutputStream, Base64.NO_WRAP).use { base64Stream ->
         inputStream().use { input ->
-            input.copyTo(base64Stream, bufferSize = 8 * 1024)
+            val buffer = ByteArray(8 * 1024)
+            var total = 0L
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                limit?.checkBytes(total)
+                base64Stream.write(buffer, 0, count)
+            }
         }
     }
     return byteArrayOutputStream.toString(Charsets.ISO_8859_1.name())

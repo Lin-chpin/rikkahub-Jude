@@ -21,6 +21,12 @@ import kotlin.math.min
 
 private const val FOREGROUND_STATE_LOOKBACK_MILLIS = 24L * 60L * 60L * 1000L
 
+data class UsageReminderSnapshot(
+    val foreground: String?,
+    val usageMillis: Map<String, Long>,
+    val latestStarts: Map<String, Long>,
+)
+
 class UsageStatsReader(private val context: Context) {
     private val appContext = context.applicationContext
 
@@ -100,77 +106,39 @@ class UsageStatsReader(private val context: Context) {
             )
     }
 
-    suspend fun loadUsageMillis(packageName: String, period: UsageStatsPeriod): Long = withContext(Dispatchers.IO) {
-        val (startMillis, endMillis) = period.toWindowMillis()
-        val usageStatsManager = appContext.getSystemService<UsageStatsManager>() ?: return@withContext 0L
-        usageStatsManager.queryUsageValues(startMillis, endMillis)[packageName]?.totalTimeForegroundMillis ?: 0L
-    }
+    // Owned by the service monitor. Full rule checks also seed the incremental foreground cursor.
+    private val foregroundStarts = mutableMapOf<String, Long>()
+    private var lastCheckMillis = 0L
 
-    suspend fun loadForegroundEvents(startMillis: Long, endMillis: Long): List<ForegroundAppEvent> =
-        withContext(Dispatchers.IO) {
-            val usageStatsManager = appContext.getSystemService<UsageStatsManager>() ?: return@withContext emptyList()
-            val events = usageStatsManager.queryEvents(startMillis, endMillis)
-            val event = UsageEvents.Event()
-            buildList {
-                while (events.hasNextEvent()) {
-                    events.getNextEvent(event)
-                    if (event.eventType.isLaunchEvent()) {
-                        val packageName = event.packageName ?: continue
-                        add(
-                            ForegroundAppEvent(
-                                packageName = packageName,
-                                timestampMillis = event.timeStamp,
-                            )
-                        )
-                    }
-                }
-            }.sortedBy { it.timestampMillis }
+    suspend fun reminderSnapshot(includeDailyUsage: Boolean): UsageReminderSnapshot = withContext(Dispatchers.IO) {
+        val manager = appContext.getSystemService<UsageStatsManager>()
+            ?: return@withContext UsageReminderSnapshot(null, emptyMap(), emptyMap())
+        val now = System.currentTimeMillis()
+        val latestStarts = mutableMapOf<String, Long>()
+        val refresh = includeDailyUsage || lastCheckMillis == 0L || lastCheckMillis > now
+        val starts = if (refresh) mutableMapOf<String, Long>() else foregroundStarts.toMutableMap()
+        val dayStart = UsageStatsPeriod.Today.toWindowMillis().first
+        val since = when {
+            includeDailyUsage -> dayStart - FOREGROUND_STATE_LOOKBACK_MILLIS
+            refresh -> now - FOREGROUND_STATE_LOOKBACK_MILLIS
+            else -> lastCheckMillis - 1_000L
         }
-
-    suspend fun loadCurrentForegroundPackageName(): String? = withContext(Dispatchers.IO) {
-        val usageStatsManager = appContext.getSystemService<UsageStatsManager>() ?: return@withContext null
-        val nowMillis = System.currentTimeMillis()
-        val queryStartMillis = (nowMillis - FOREGROUND_STATE_LOOKBACK_MILLIS).coerceAtLeast(0L)
-        usageStatsManager.loadCurrentForegroundPackageFromEvents(queryStartMillis, nowMillis)
-            ?: runCatching {
-                usageStatsManager.queryUsageStats(
-                    UsageStatsManager.INTERVAL_BEST,
-                    queryStartMillis,
-                    nowMillis,
-                )
-                    .filter { it.lastTimeUsed > 0L }
-                    .maxByOrNull { it.lastTimeUsed }
-                    ?.packageName
-            }.getOrNull()
-    }
-
-    private fun UsageStatsManager.loadCurrentForegroundPackageFromEvents(
-        startMillis: Long,
-        endMillis: Long,
-    ): String? {
-        val events = queryEvents(startMillis, endMillis)
-        val latestForegroundStartMillisByPackage = mutableMapOf<String, Long>()
-        val latestForegroundEndMillisByPackage = mutableMapOf<String, Long>()
-        val event = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val packageName = event.packageName ?: continue
-            when {
-                event.eventType.isForegroundStartEvent() -> {
-                    latestForegroundStartMillisByPackage[packageName] = event.timeStamp
-                }
-                event.eventType.isForegroundEndEvent() -> {
-                    latestForegroundEndMillisByPackage[packageName] = event.timeStamp
-                }
+        val usage = manager.queryUsageValues(dayStart, now, since) { name, timestamp, resumed ->
+            if (resumed) {
+                starts[name] = timestamp
+                if (timestamp >= dayStart) latestStarts[name] = timestamp
+            } else {
+                starts.remove(name)
             }
         }
-        return latestForegroundStartMillisByPackage
-            .asSequence()
-            .filter { (packageName, startMillis) ->
-                startMillis > (latestForegroundEndMillisByPackage[packageName] ?: Long.MIN_VALUE)
-            }
-            .maxByOrNull { (_, startMillis) -> startMillis }
-            ?.key
+        foregroundStarts.clear()
+        foregroundStarts.putAll(starts)
+        lastCheckMillis = now
+        UsageReminderSnapshot(
+            foreground = starts.maxByOrNull { it.value }?.key,
+            usageMillis = usage.mapValues { it.value.totalTimeForegroundMillis },
+            latestStarts = latestStarts,
+        )
     }
 
     private fun PackageManager.loadInstalledApps(): Map<String, String> {
@@ -199,12 +167,16 @@ class UsageStatsReader(private val context: Context) {
         getApplicationIcon(packageName)
     }.getOrNull()
 
-    private fun UsageStatsManager.queryUsageValues(startMillis: Long, endMillis: Long): Map<String, UsageValues> {
+    private fun UsageStatsManager.queryUsageValues(
+        startMillis: Long,
+        endMillis: Long,
+        queryStartMillis: Long = (startMillis - FOREGROUND_STATE_LOOKBACK_MILLIS).coerceAtLeast(0L),
+        observe: ((String, Long, Boolean) -> Unit)? = null,
+    ): Map<String, UsageValues> {
         val nowMillis = System.currentTimeMillis()
         val effectiveEndMillis = min(endMillis, nowMillis)
         if (effectiveEndMillis <= startMillis) return emptyMap()
 
-        val queryStartMillis = (startMillis - FOREGROUND_STATE_LOOKBACK_MILLIS).coerceAtLeast(0L)
         val activeStarts = mutableMapOf<String, Long>()
         val usageByPackage = mutableMapOf<String, MutableUsageValues>()
         val events = queryEvents(queryStartMillis, effectiveEndMillis)
@@ -215,6 +187,7 @@ class UsageStatsReader(private val context: Context) {
             val timestamp = event.timeStamp
             when {
                 event.eventType.isForegroundStartEvent() -> {
+                    observe?.invoke(packageName, timestamp, true)
                     val wasActive = activeStarts.containsKey(packageName)
                     activeStarts.putIfAbsent(packageName, timestamp)
                     if (timestamp in startMillis until effectiveEndMillis) {
@@ -227,6 +200,7 @@ class UsageStatsReader(private val context: Context) {
                 }
 
                 event.eventType.isForegroundEndEvent() -> {
+                    observe?.invoke(packageName, timestamp, false)
                     val activeStartMillis = activeStarts.remove(packageName) ?: continue
                     val overlapStartMillis = max(activeStartMillis, startMillis)
                     val overlapEndMillis = min(timestamp, effectiveEndMillis)
@@ -253,10 +227,6 @@ class UsageStatsReader(private val context: Context) {
                 launchCount = usage.launchCount,
             )
         }
-    }
-
-    private fun Int.isLaunchEvent(): Boolean {
-        return isForegroundStartEvent()
     }
 
     private fun Int.isForegroundStartEvent(): Boolean {

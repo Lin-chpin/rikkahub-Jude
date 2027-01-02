@@ -75,8 +75,10 @@ internal class ChatCompletionToolCalls {
         if (finished) return emptyList()
         val tools = calls.values.map { call ->
             check(call.id.isNotBlank() && call.name.isNotBlank()) { "Chat tool call ID or name not found" }
-            check(runCatching { json.parseToJsonElement(call.arguments) is JsonObject }.getOrDefault(false)) {
-                "Chat tool call arguments missing or invalid"
+            check(call.arguments.isBlank() ||
+                runCatching { json.parseToJsonElement(call.arguments) is JsonObject }.getOrDefault(false)
+            ) {
+                "Chat tool call arguments invalid"
             }
             UIMessagePart.Tool(call.id, call.name, call.arguments, metadata = call.metadata)
         }

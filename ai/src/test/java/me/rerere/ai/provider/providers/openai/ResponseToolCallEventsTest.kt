@@ -69,8 +69,16 @@ class ResponseToolCallEventsTest {
     }
 
     @Test
-    fun `missing or truncated arguments and missing call id fail without fabricating input`() {
-        listOf("", "{\"city\":", "null").forEach { input ->
+    fun blankArgumentsReachRuntimeUnchanged() {
+        val events = ResponseToolCallEvents()
+        events.accept(item("added"))
+        events.accept(arguments("done"))
+        assertEquals("", events.finish()!!.choices.single().delta!!.getTools().single().input)
+    }
+
+    @Test
+    fun `truncated arguments and missing call id fail without fabricating input`() {
+        listOf("{\"city\":", "null").forEach { input ->
             val events = ResponseToolCallEvents()
             events.accept(item("added", input = input))
             events.accept(arguments("done"))

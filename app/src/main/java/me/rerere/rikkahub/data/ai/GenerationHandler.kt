@@ -427,7 +427,7 @@ class GenerationHandler(
             )
 
             // Filtering can expose an older user message at the tail. Only the original input is eligible.
-            val currentAudio = currentAudioMessage(initialMessages, requestSource, stepIndex)
+            val currentAudio = currentAudioMessage(initialMessages, requestSource)
             // Check if we have tool calls ready to continue after user interaction.
             val pendingTools = messages.lastOrNull()?.getTools()?.filter {
                 it.canResumeExecution
@@ -611,7 +611,12 @@ class GenerationHandler(
                 )
                 messages = messages.dropLast(1) + if (stopped) {
                     finishedMessage.copy(
-                        parts = finishedMessage.parts.filterNot { it is UIMessagePart.Tool && !it.isExecuted },
+                        // A cutoff can interrupt argument streaming. Preserve the call without running it unattended.
+                        parts = finishedMessage.parts.map { part ->
+                            if (part is UIMessagePart.Tool && !part.isExecuted && part.approvalState is ToolApprovalState.Auto) {
+                                session.pendingApproval(part)
+                            } else part
+                        },
                         annotations = finishedMessage.annotations + UIMessageAnnotation.StreamOutputStopped,
                     )
                 } else {
@@ -903,7 +908,9 @@ class GenerationHandler(
             }
             val system = effectiveSystemPrompt + dynamicSystemPrompt
             if (system.isNotBlank()) {
-                val parts = if (useGptChatPrefix || (provider is ProviderSetting.OpenAI && provider.useResponseApi)) {
+                val parts = if (useGptChatPrefix || provider is ProviderSetting.Claude ||
+                    (provider is ProviderSetting.OpenAI && provider.useResponseApi)
+                ) {
                     buildList {
                         if (effectiveSystemPrompt.isNotBlank()) {
                             add(effectiveSystemPrompt.toSystemPromptPart(SYSTEM_PROMPT_STABLE_SECTION))
@@ -961,7 +968,7 @@ class GenerationHandler(
                 userContext = runtimeUserContextPrompt,
                 systemContext = runtimeStateSystemPrompt,
                 audioPrompt = audioRuntimePrompt,
-                translationPrompt = INLINE_TRANSLATION_PROMPT.takeIf { requestSource == "Normal" },
+                translationPrompt = inlineTranslationPrompt(requestSource, assistant.momentsChatStyle),
                 useGptChatPrefix = useGptChatPrefix,
             )
             .withGeminiSubscriptionCompressedSummary(provider, conversationContextSummary)
@@ -1541,9 +1548,9 @@ private fun audioSizeBytes(url: String): Long? {
     }.getOrNull()
 }
 
-internal fun currentAudioMessage(messages: List<UIMessage>, requestSource: String, stepIndex: Int): UIMessage? =
+internal fun currentAudioMessage(messages: List<UIMessage>, requestSource: String): UIMessage? =
     messages.lastOrNull()?.takeIf { message ->
-        stepIndex == 0 && usesInlineTranscript(requestSource) && message.role == MessageRole.USER &&
+        usesInlineTranscript(requestSource) && message.role == MessageRole.USER &&
             message.parts.any { it is UIMessagePart.Audio }
     }
 
@@ -1562,9 +1569,13 @@ internal suspend fun projectAudioParts(
     enqueueMissing: (String) -> Unit = {},
     resolveTranscript: suspend (url: String, needsTranscript: Boolean) -> String?,
 ): AudioProjection {
-    val current = contextMessages.lastOrNull()?.takeIf { it.id == currentAudioId && it.role == MessageRole.USER }
+    val current = contextMessages.lastOrNull { it.role == MessageRole.USER }?.takeIf { it.id == currentAudioId }
     val recordings = current?.parts?.filterIsInstance<UIMessagePart.Audio>().orEmpty()
-    val direct = if (canSendDirectAudio) recordings else emptyList()
+    // The original input can precede tool results. Prefer a completed transcript only on continuation.
+    val cached = if (canSendDirectAudio && current !== contextMessages.lastOrNull()) {
+        recordings.associate { it.url to resolveTranscript(it.url, false) }
+    } else emptyMap()
+    val direct = if (canSendDirectAudio) recordings.filter { cached[it.url].isNullOrBlank() } else emptyList()
     var remaining = MAX_DIRECT_AUDIO_BYTES
     for (part in direct) {
         val bytes = audioSizeBytes(part.url)
@@ -1581,9 +1592,10 @@ internal suspend fun projectAudioParts(
         for ((index, part) in parts.withIndex()) {
             val replacement = when (part) {
                 is UIMessagePart.Audio -> {
-                    if (isCurrent && canSendDirectAudio) continue
                     currentCoroutineContext().ensureActive()
-                    val text = resolveTranscript(part.url, isCurrent)
+                    val text = if (isCurrent && canSendDirectAudio) {
+                        cached[part.url]?.takeIf { it.isNotBlank() } ?: continue
+                    } else resolveTranscript(part.url, isCurrent)
                     if (text.isNullOrBlank()) {
                         if (isCurrent) throw VoiceCallAudioInputException(
                             "当前请求无法直传原声，语音转写也未成功。请检查语音识别设置后重试。"
@@ -1613,7 +1625,7 @@ internal suspend fun projectAudioParts(
 
     var projected: MutableList<UIMessage>? = null
     for ((index, message) in contextMessages.withIndex()) {
-        val parts = project(message.parts, index == contextMessages.lastIndex && current != null, message.role == MessageRole.USER)
+        val parts = project(message.parts, message === current, message.role == MessageRole.USER)
         if (parts === message.parts) continue
         if (projected == null) projected = contextMessages.toMutableList()
         projected[index] = message.copy(parts = parts)

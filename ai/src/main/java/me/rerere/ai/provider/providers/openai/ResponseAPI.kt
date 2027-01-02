@@ -521,6 +521,8 @@ class ResponseAPI(
         part: UIMessagePart.Reasoning,
         useReasoningText: Boolean,
     ) {
+        val encrypted = part.metadata?.get("encrypted_content")?.jsonPrimitiveOrNull?.contentOrNull
+        if (!useReasoningText && (encrypted.isNullOrBlank() || encrypted == "null")) return
         add(buildJsonObject {
             put("type", "reasoning")
             part.metadata?.get("reasoning_id")?.jsonPrimitiveOrNull?.contentOrNull?.let {
@@ -540,9 +542,7 @@ class ResponseAPI(
                         put("text", part.reasoning)
                     })
                 })
-                part.metadata?.get("encrypted_content")?.jsonPrimitiveOrNull?.contentOrNull?.let {
-                    put("encrypted_content", it)
-                }
+                put("encrypted_content", encrypted)
             }
         })
     }
@@ -585,7 +585,7 @@ class ResponseAPI(
     private fun JsonArrayBuilder.addContentItem(role: MessageRole, parts: List<UIMessagePart>) {
         if (parts.isEmpty()) return
 
-        add(buildJsonObject {
+        val item = buildJsonObject {
             put("role", JsonPrimitive(role.name.lowercase()))
 
             val singleText = parts.singleOrNull() as? UIMessagePart.Text
@@ -603,17 +603,20 @@ class ResponseAPI(
                             }
 
                             is UIMessagePart.Image -> {
-                                add(buildJsonObject {
-                                    part.encodeBase64().onSuccess { encodedImage ->
+                                val encoded = part.encodeBase64().onFailure {
+                                    it.recordProviderFailure("openai_responses")
+                                }.getOrNull()
+                                if (encoded != null) {
+                                    add(buildJsonObject {
                                         put("type", if (role == MessageRole.USER) "input_image" else "output_image")
-                                        put("image_url", encodedImage.base64)
-                                    }.onFailure {
-                                        Log.w(TAG, "Responses API image encoding failed: ${it.safeFailureDiagnostic()}")
-                                        it.recordProviderFailure("openai_responses")
+                                        put("image_url", encoded.base64)
+                                    })
+                                } else if (role == MessageRole.USER) {
+                                    add(buildJsonObject {
                                         put("type", "input_text")
                                         put("text", "Error: Failed to encode image to base64")
-                                    }
-                                })
+                                    })
+                                }
                             }
 
                             is UIMessagePart.Audio -> {
@@ -638,7 +641,8 @@ class ResponseAPI(
                     }
                 }
             }
-        })
+        }
+        if ((item["content"] as? JsonArray)?.isEmpty() != true) add(item)
     }
 
     private fun parseResponseDelta(jsonObject: JsonObject): MessageChunk? {
@@ -668,7 +672,7 @@ class ResponseAPI(
                 val type = item["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
                 val id = item["id"]?.jsonPrimitive?.content ?: error("chunk id not found")
                 if (type == "reasoning") {
-                    val encryptedContent = item["encrypted_content"]?.jsonPrimitive?.content
+                    val encryptedContent = item["encrypted_content"]?.jsonPrimitiveOrNull?.contentOrNull
                     return MessageChunk(
                         id = id,
                         model = "",
@@ -684,7 +688,7 @@ class ResponseAPI(
                                             createdAt = Clock.System.now(),
                                             finishedAt = null,
                                             metadata = buildJsonObject {
-                                                put("encrypted_content", encryptedContent)
+                                                encryptedContent?.let { put("encrypted_content", it) }
                                                 put("reasoning_id", id)
                                             }
                                         )
@@ -726,7 +730,7 @@ class ResponseAPI(
                 val type = item["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
                 val id = item["id"]?.jsonPrimitive?.content ?: error("chunk id not found")
                 if (type == "reasoning") {
-                    val encryptedContent = item["encrypted_content"]?.jsonPrimitive?.content
+                    val encryptedContent = item["encrypted_content"]?.jsonPrimitiveOrNull?.contentOrNull
                     return MessageChunk(
                         id = id,
                         model = "",
@@ -742,7 +746,7 @@ class ResponseAPI(
                                             createdAt = Clock.System.now(),
                                             finishedAt = null,
                                             metadata = buildJsonObject {
-                                                put("encrypted_content", encryptedContent)
+                                                encryptedContent?.let { put("encrypted_content", it) }
                                                 put("reasoning_id", id)
                                             }
                                         )

@@ -5,11 +5,20 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 
 @Dao
 interface ManagedFileDAO {
+    @Transaction
+    suspend fun replaceFolders(folders: Set<String>, files: List<ManagedFileEntity>, token: String) {
+        folders.forEach { deleteByFolder(it) }
+        files.forEach { insert(it) }
+        insert(ManagedFileEntity(folder = ".restore", relativePath = token, displayName = "",
+            mimeType = "", sizeBytes = 0, createdAt = 0, updatedAt = 0))
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(file: ManagedFileEntity): Long
 

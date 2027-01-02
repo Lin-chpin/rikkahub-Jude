@@ -723,7 +723,7 @@ class RouteActivity : ComponentActivity() {
                                             settingsStore.update { current ->
                                                 current.copy(usageReminderConfig = config)
                                             }
-                                            UsageReminderService.sync(context, config)
+                                            UsageReminderService.sync(context, config, settings.usageReminderState)
                                         }
                                     },
                                     onUsageReminderStateChange = { state ->

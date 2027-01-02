@@ -72,7 +72,7 @@ fun Mermaid(
     val height = with(density) {
         contentHeight.toDp()
     }
-    val jsInterface = remember {
+    val jsInterface = remember(code, density) {
         MermaidInterface(
             onHeightChanged = { height ->
                 // 需要乘以density
@@ -128,8 +128,7 @@ fun Mermaid(
             "AndroidInterface" to jsInterface
         ),
         settings = {
-            builtInZoomControls = true
-            displayZoomControls = false
+            configureDiagramPreview()
         }
     )
 
@@ -221,8 +220,7 @@ fun Mermaid(
                             "AndroidInterface" to jsInterface
                         ),
                         settings = {
-                            builtInZoomControls = true
-                            displayZoomControls = false
+                            configureDiagramPreview()
                         }
                     ),
                     modifier = Modifier
@@ -253,6 +251,15 @@ private class MermaidInterface(
     }
 }
 
+private fun android.webkit.WebSettings.configureDiagramPreview() {
+    builtInZoomControls = true
+    displayZoomControls = false
+    allowFileAccess = false
+    allowContentAccess = false
+    domStorageEnabled = false
+    setGeolocationEnabled(false)
+}
+
 /**
  * Builds HTML with Mermaid JS to render the diagram
  */
@@ -261,6 +268,7 @@ private fun buildMermaidHtml(
     theme: MermaidTheme,
     colorScheme: ColorScheme,
 ): String {
+    val nonce = java.util.UUID.randomUUID().toString()
     // 将 ColorScheme 颜色转为 HEX 字符串
     val primaryColor = colorScheme.primaryContainer.toCssHex()
     val secondaryColor = colorScheme.secondaryContainer.toCssHex()
@@ -279,9 +287,10 @@ private fun buildMermaidHtml(
         <html>
         <head>
             <meta charset="UTF-8">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-$nonce'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
             <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes, maximum-scale=5.0">
             <title>Mermaid Diagram</title>
-            <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+            <script nonce="$nonce" src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
             <style>
                 body {
                     margin: 0;
@@ -303,9 +312,10 @@ private fun buildMermaidHtml(
             <pre class="mermaid">
                 ${code.escapeHtml()}
             </pre>
-            <script>
+            <script nonce="$nonce">
               mermaid.initialize({
                     startOnLoad: false,
+                    securityLevel: "strict",
                     theme: '${theme.value}',
                     themeVariables: {
                         primaryColor: '${primaryColor}',

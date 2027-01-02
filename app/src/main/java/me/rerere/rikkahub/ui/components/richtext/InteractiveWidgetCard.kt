@@ -65,8 +65,6 @@ internal const val WIDGET_PROMPT_MAX_LENGTH = 2_000
 internal fun widgetHeightDp(cssPixels: Int) = cssPixels.coerceIn(WIDGET_MIN_HEIGHT_DP, WIDGET_MAX_HEIGHT_DP)
 
 private val HTML_TITLE_REGEX = Regex("""<title\b[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-private val HEAD_OPEN_REGEX = Regex("""<head\b[^>]*>""", RegexOption.IGNORE_CASE)
-private val HTML_OPEN_REGEX = Regex("""<html\b[^>]*>""", RegexOption.IGNORE_CASE)
 
 internal data class WidgetThemeColors(
     val bg: String,
@@ -144,14 +142,9 @@ document.addEventListener('DOMContentLoaded',function(){
 window.addEventListener('load',reportHeight);
 })();</script>"""
     val injection = csp + cssVars + bridgeScript
-    // Without standards mode, a short body can inherit the previous viewport height.
-    val page = if (rawHtml.trimStart().startsWith("<!doctype", ignoreCase = true)) rawHtml else "<!doctype html>$rawHtml"
-    val headMatch = HEAD_OPEN_REGEX.find(page)
-    if (headMatch != null) return page.replaceRange(headMatch.range, headMatch.value + injection)
-    val htmlMatch = HTML_OPEN_REGEX.find(page)
-    if (htmlMatch != null) return page.replaceRange(htmlMatch.range, htmlMatch.value + "<head>$injection</head>")
-    val doctypeEnd = page.indexOf('>') + 1
-    return page.replaceRange(doctypeEnd, doctypeEnd, "<head>$injection</head>")
+    // Keep the policy ahead of every user element, even for fragments with a late or fake head.
+    val body = rawHtml.replaceFirst(Regex("""^\s*<!doctype\s+html\s*>""", RegexOption.IGNORE_CASE), "")
+    return "<!doctype html><head>$injection</head>$body"
 }
 
 private fun Color.toCssHex(): String {
@@ -237,9 +230,9 @@ internal fun InteractiveWidgetCard(
                     color = colorScheme.onSurface,
                 )
             }
-        } else {
+        } else if (!fullscreen) {
             WidgetWebView(
-                preparedHtml, cooldownGate, onSendPrompt.takeUnless { fullscreen }, onError,
+                preparedHtml, cooldownGate, onSendPrompt, onError,
                 Modifier.fillMaxWidth().height(frameHeightDp.dp),
             ) { frameHeightDp = it }
         }

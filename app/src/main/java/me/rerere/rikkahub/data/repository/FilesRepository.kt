@@ -7,6 +7,9 @@ import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 class FilesRepository(
     private val dao: ManagedFileDAO,
 ) {
+    suspend fun replaceFolders(folders: Set<String>, files: List<ManagedFileEntity>, token: String) =
+        dao.replaceFolders(folders, files, token)
+
     suspend fun insert(file: ManagedFileEntity): ManagedFileEntity {
         val id = dao.insert(file)
         return file.copy(id = id)

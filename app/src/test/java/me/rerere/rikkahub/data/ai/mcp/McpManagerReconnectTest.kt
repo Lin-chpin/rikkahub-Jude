@@ -1,8 +1,10 @@
 package me.rerere.rikkahub.data.ai.mcp
 
+import io.ktor.utils.io.ByteReadChannel
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.McpJson as SdkJson
 import io.modelcontextprotocol.kotlin.sdk.types.Tool
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -18,6 +20,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.ToolExecutionException
+import me.rerere.rikkahub.data.ai.mcp.transport.readInlineMcpEvents
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -36,6 +39,7 @@ class McpManagerReconnectTest {
         var active = true
         var transportAvailable = true
         var fail = false
+        var cancelled: CancellationException? = null
         val server = McpServerConfig.StreamableHTTPServer()
         val delays = Channel<Long>(Channel.UNLIMITED)
         val advance = Channel<Unit>(Channel.UNLIMITED)
@@ -58,6 +62,7 @@ class McpManagerReconnectTest {
             open = { _, callback ->
                 lost = callback
                 yield()
+                cancelled?.let { throw it }
                 if (fail) throw IOException("offline")
                 transportAvailable = true
                 Any().also { opened += it }
@@ -70,6 +75,45 @@ class McpManagerReconnectTest {
                 advance.receive()
             },
         )
+    }
+
+    @Test
+    fun cancelledOpenDoesNotQueueAnAutomaticRetryOrReportFailure() = runBlocking {
+        val f = Fixture(this)
+        val cancellation = CancellationException("cancel")
+        f.cancelled = cancellation
+        val failure = runCatching { f.connection.requireClient() }.exceptionOrNull()
+        yield()
+        assertSame(cancellation, failure)
+        assertTrue(f.delays.tryReceive().isFailure)
+        assertFalse(f.events.any { it.first == "reconnect_failed" })
+        assertEquals(McpStatus.Idle, f.status)
+        f.cancelled = null
+        f.connection.reconcile()
+        assertEquals(1, f.opened.size)
+    }
+
+    @Test
+    fun inlineEventsFlushAtEofAndDoNotReplayDelimitedMessages() = runBlocking {
+        for (suffix in listOf("", "\n", "\n\n")) {
+            val body = "data: one\n\nid: 2\nevent: message\ndata: two\ndata: three$suffix"
+            val events = mutableListOf<Triple<String?, String?, String>>()
+            readInlineMcpEvents(ByteReadChannel(body.encodeToByteArray())) { id, type, data ->
+                events.add(Triple(id, type, data))
+            }
+            assertEquals(listOf(Triple(null, null, "one"), Triple("2", "message", "two\nthree")), events)
+        }
+    }
+
+    @Test
+    fun genericPollingFlagsOverrideLegacyValues() {
+        val fields = McpPollingMeta(Json.parseToJsonElement("""{
+            "sessionEnded":false,"open-watch-cinema/sessionEnded":true,
+            "urgent":false,"open-watch-cinema/urgent":true,
+            "hasUserMessage":false,"open-watch-cinema/hasUserDanmaku":true
+        }""").jsonObject)
+        assertFalse(fields.sessionEnded)
+        assertFalse(fields.hasUrgentMessage)
     }
 
     @Test

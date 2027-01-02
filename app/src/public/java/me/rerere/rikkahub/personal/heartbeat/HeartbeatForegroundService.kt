@@ -93,12 +93,6 @@ class HeartbeatForegroundService : Service(), KoinComponent {
         val triggerRequested = intent?.getBooleanExtra(EXTRA_TRIGGER, false) == true
         val forceTrigger = intent?.getBooleanExtra(EXTRA_FORCE_TRIGGER, false) == true
         val readOnlyTest = intent?.getBooleanExtra(EXTRA_READ_ONLY_TEST, false) == true
-        val recoverQueuedRun = HeartbeatConfigStore(this).run {
-            val queued = readRunStatus().phase == HeartbeatRunPhase.QUEUED
-            val nextTriggerAt = readNextTriggerAt()
-            close()
-            queued && shouldRecoverQueuedHeartbeat(nextTriggerAt, System.currentTimeMillis())
-        }
         if (triggerRequested) {
             requestRun(
                 handoff = handoff,
@@ -113,15 +107,16 @@ class HeartbeatForegroundService : Service(), KoinComponent {
                 } else null,
                 expectedTriggerAt = intent.getLongExtra(EXTRA_EXPECTED_TRIGGER_AT, 0L).takeIf { it > 0L },
             )
-        } else if (recoverQueuedRun) {
-            requestRun(
-                forceTrigger = false,
-                source = "recovery",
-                readOnlyTest = false,
-                targetAssistantId = HeartbeatConfigStore(this).run {
-                    readRunStatus().assistantId.also { close() }
-                },
-            )
+        } else if (executionJob?.isActive != true) {
+            HeartbeatConfigStore(this).queuedHeartbeat(System.currentTimeMillis())?.let { (id, triggerAt) ->
+                requestRun(
+                    forceTrigger = false,
+                    source = "recovery",
+                    readOnlyTest = false,
+                    targetAssistantId = id,
+                    expectedTriggerAt = triggerAt,
+                )
+            }
         }
         return START_STICKY
     }
@@ -568,9 +563,6 @@ class HeartbeatForegroundService : Service(), KoinComponent {
         }
     }
 }
-
-internal fun shouldRecoverQueuedHeartbeat(nextTriggerAt: Long?, now: Long): Boolean =
-    nextTriggerAt == null || nextTriggerAt <= now
 
 private fun HeartbeatGenerationResult.toRunPhase(): HeartbeatRunPhase = when (outcome) {
     HeartbeatGenerationOutcome.SENT -> HeartbeatRunPhase.SENT

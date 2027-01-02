@@ -225,7 +225,6 @@ class HeartbeatGenerationWorkflow(
         if (autonomousPlan != null && autonomousPlan.assistantId != config.assistantId) {
             return HeartbeatDeliveryBlock.TARGET_CHANGED.toGenerationResult()
         }
-        val experiences = HeartbeatPrivateExperienceStore(context, assistant.id.toString())
         val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
             ?: return HeartbeatGenerationResult(
                 outcome = HeartbeatGenerationOutcome.NO_MODEL,
@@ -274,7 +273,6 @@ class HeartbeatGenerationWorkflow(
                 lastMessage = lastForDelivery,
                 repairAssistantActivity = isLiveRun,
             )?.let { block ->
-                experiences.recordExperience(mode, conversationId, block.name)
                 return block.toGenerationResult()
             }
             if (autonomousPlan != null &&
@@ -448,7 +446,6 @@ class HeartbeatGenerationWorkflow(
                 activityAtStart = activityAtStart,
                 expectedAssistantId = assistant.id.toString(),
             )?.let { block ->
-                experiences.recordExperience(mode, conversationId, block.name)
                 return block.toGenerationResult()
             }
 
@@ -480,7 +477,6 @@ class HeartbeatGenerationWorkflow(
                 ?.isNotEmpty() == true
             val modelPassed = replyContent.modelPassed()
             if (modelPassed && !sentinelUsed) {
-                experiences.recordExperience(mode, conversationId, "PASS")
                 return HeartbeatGenerationResult(
                     outcome = if (isLiveRun) {
                         HeartbeatGenerationOutcome.PASS
@@ -532,11 +528,6 @@ class HeartbeatGenerationWorkflow(
                 activityAtStart = activityAtStart,
                 createIfMissing = storedConversation == null, sentinelRun = sentinelRun,
             ) ?: run {
-                experiences.recordExperience(
-                    mode = mode,
-                    conversationId = conversationId,
-                    outcome = "DELIVERY_BLOCKED",
-                )
                 return HeartbeatGenerationResult(
                     outcome = HeartbeatGenerationOutcome.BUSY,
                     reason = HeartbeatRunReason.CONVERSATION_BUSY,
@@ -552,13 +543,6 @@ class HeartbeatGenerationWorkflow(
                 message = message,
                 assistantId = config.assistantId,
                 reschedule = false,
-            )
-
-            experiences.recordExperience(
-                mode = mode,
-                conversationId = conversationId,
-                outcome = HeartbeatPrivateExperienceStore.OUTCOME_SENT,
-                text = generatedText,
             )
 
             HeartbeatNotifications.showMessage(
@@ -578,23 +562,6 @@ class HeartbeatGenerationWorkflow(
                 BackgroundGenerationGate.leave(conversationId)
             }
         }
-    }
-
-    private fun HeartbeatPrivateExperienceStore.recordExperience(
-        mode: HeartbeatExecutionMode,
-        conversationId: Uuid?,
-        outcome: String,
-        text: String? = null,
-    ) {
-        if (mode != HeartbeatExecutionMode.LIVE) return
-        append(
-            HeartbeatPrivateExperience(
-                createdAtMillis = System.currentTimeMillis(),
-                conversationId = conversationId?.toString(),
-                outcome = outcome,
-                text = text?.take(1_000),
-            ),
-        )
     }
 
     private fun readGoodNightMode(assistantId: String?): Boolean {

@@ -177,38 +177,31 @@ class BackupVM(
             }
         }
 
-        val restoredFileUris = if (isFullRestore) {
+        val importedConversationCount = if (importedSettings != null) {
             filesManager.replaceManagedFiles(
-                result.files.map { file ->
+                files = result.files.map { file ->
                     RestoredFile(
                         relativePath = file.descriptor.relativePath,
                         displayName = file.descriptor.displayName,
                         mimeType = file.descriptor.mimeType,
                         bytes = file.bytes,
                     )
+                },
+                settings = JsonInstant.encodeToString(Settings.serializer(), importedSettings),
+                applySettings = { settingsStore.replaceImportedSettings(JsonInstant.decodeFromString<Settings>(it)) },
+            ) { destinations, commitIndex ->
+                conversationRepository.commitTransfer {
+                    commitIndex()
+                    val materialized = result.conversations.map { conversation ->
+                        materializeTransferAttachments(
+                            conversation, result.attachments, attachmentUris, destinations, importErrors,
+                            fullRestore = true,
+                        )
+                    }
+                    remapMissingAssistants(materialized, importedSettings)
                 }
-            )
-        } else {
-            emptyMap()
-        }
-
-        val importedConversationCount = if (importedSettings != null) {
-            val materializedConversations = result.conversations.map { conversation ->
-                materializeTransferAttachments(
-                    conversation = conversation,
-                    attachments = result.attachments,
-                    attachmentUris = attachmentUris,
-                    restoredFileUris = restoredFileUris,
-                    errors = importErrors,
-                )
             }
-            val conversations = remapMissingAssistants(
-                conversations = materializedConversations,
-                importedSettings = importedSettings,
-            )
-            conversationRepository.replaceAllConversations(conversations)
-            settingsStore.replaceImportedSettings(importedSettings)
-            conversations.size
+            result.conversations.size
         } else {
             var importedCount = 0
             result.conversations.forEach { conversation ->
@@ -217,7 +210,7 @@ class BackupVM(
                         conversation = conversation,
                         attachments = result.attachments,
                         attachmentUris = attachmentUris,
-                        restoredFileUris = restoredFileUris,
+                        restoredFileUris = emptyMap(),
                         errors = importErrors,
                     )
                     conversationRepository.insertConversation(materializedConversation)
@@ -268,6 +261,7 @@ class BackupVM(
         attachmentUris: MutableMap<String, String>,
         restoredFileUris: Map<String, String>,
         errors: MutableList<String>,
+        fullRestore: Boolean = false,
     ): Conversation {
         attachments.forEach { (id, attachment) ->
             if (id in attachmentUris) return@forEach
@@ -285,6 +279,7 @@ class BackupVM(
                     attachmentUris[id] = filesManager.getFile(entity).toUri().toString()
                 }
             }.onFailure {
+                if (fullRestore || it is kotlinx.coroutines.CancellationException) throw it
                 errors += "attachment:$id:${it.message ?: "save failed"}"
             }
         }
@@ -299,6 +294,7 @@ class BackupVM(
                         runCatching {
                             filesManager.convertBase64ImagePartToLocalFile(rewritten)
                         }.onFailure {
+                            if (fullRestore || it is kotlinx.coroutines.CancellationException) throw it
                             errors += "message:${message.id}:image:${it.message ?: "save failed"}"
                         }.getOrDefault(rewritten)
                     }

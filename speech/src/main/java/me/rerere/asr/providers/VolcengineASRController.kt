@@ -1,17 +1,12 @@
 package me.rerere.asr.providers
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -19,8 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import me.rerere.asr.MicrophoneSession
 import me.rerere.asr.ASRUtterance
 import me.rerere.asr.ASRController
 import me.rerere.asr.ASRProviderSetting
@@ -64,8 +59,7 @@ class VolcengineASRController(
     override val state: StateFlow<ASRState> = _state.asStateFlow()
 
     private var webSocket: WebSocket? = null
-    private var recorderJob: Job? = null
-    private var audioRecord: AudioRecord? = null
+    private val microphone = MicrophoneSession(scope)
     private var onTranscriptChange: ((String) -> Unit)? = null
     private var onUtterance: ((ASRUtterance) -> Unit)? = null
     private var lastText = ""
@@ -107,6 +101,7 @@ class VolcengineASRController(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 scope.launch {
                     if (this@VolcengineASRController.webSocket !== webSocket) return@launch
+                    if (_state.value.status != ASRStatus.Connecting) return@launch
                     val payload = buildFullClientRequestPayload()
                     val compressed = gzipCompress(payload)
                     val frame = buildFrame(
@@ -116,7 +111,10 @@ class VolcengineASRController(
                         compression = COMP_GZIP,
                         payload = compressed
                     )
-                    webSocket.send(frame.toByteString())
+                    if (!webSocket.send(frame.toByteString())) {
+                        setError("语音识别连接中断，请重试。")
+                        return@launch
+                    }
                     _state.update { it.copy(status = ASRStatus.Listening, errorMessage = null) }
                     startRecorder(webSocket)
                 }
@@ -136,9 +134,13 @@ class VolcengineASRController(
                         .take(6)
                         .joinToString(">") { it::class.simpleName ?: "Throwable" }
                     Log.e(TAG, "Volcengine ASR websocket failed http_status=${response?.code ?: "none"} cause_types=$causeTypes")
-                    releaseRecorder()
                     setError(realtimeAsrErrorMessage("Volcengine ASR", response?.code, providerCode = response.asrHandshakeErrorCode(), transportError = t))
                 }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, "peer_closed")
+                onClosed(webSocket, code, reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -146,7 +148,7 @@ class VolcengineASRController(
                     if (this@VolcengineASRController.webSocket !== webSocket) return@launch
                     val previousStatus = _state.value.status
                     this@VolcengineASRController.webSocket = null
-                    releaseRecorder()
+                    microphone.stop()
                     when {
                         previousStatus == ASRStatus.Error -> Unit
                         isExpectedAsrWebSocketClosure(previousStatus == ASRStatus.Stopping, code) ->
@@ -162,8 +164,7 @@ class VolcengineASRController(
     }
 
     override fun stop() {
-        recorderJob?.cancel()
-        releaseRecorder()
+        microphone.stop()
         val socket = webSocket
         if (socket != null) {
             _state.update { it.copy(status = ASRStatus.Stopping) }
@@ -193,8 +194,7 @@ class VolcengineASRController(
         onTranscriptChange = null
         val socket = webSocket
         webSocket = null
-        recorderJob?.cancel()
-        releaseRecorder()
+        microphone.stop()
         socket?.cancel()
         scope.cancel()
     }
@@ -325,78 +325,38 @@ class VolcengineASRController(
         }
     }
 
-    @SuppressLint("MissingPermission")
     private fun startRecorder(socket: WebSocket) {
-        recorderJob?.cancel()
-        recorderJob = scope.launch(Dispatchers.IO) {
-            val minBufferSize = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val chunkSize = (SAMPLE_RATE * 2 * 200 / 1000).coerceAtLeast(minBufferSize)
-
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                chunkSize * 2
-            )
-            audioRecord = recorder
-            val echoCanceler = me.rerere.asr.enableAcousticEchoCancellation(recorder.audioSessionId)
-
-            try {
-                recorder.startRecording()
-                val buffer = ByteArray(chunkSize)
-                while (isActive) {
-                    val read = recorder.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        val amplitude = calculateRmsAmplitude(buffer, read)
-                        _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude)) }
-                        if (socket.queueSize() < MAX_WEBSOCKET_QUEUE_BYTES) {
-                            val frame = buildFrame(
-                                messageType = MSG_AUDIO_ONLY,
-                                flags = 0x00,
-                                serialization = SER_NONE,
-                                compression = COMP_NONE,
-                                payload = buffer.copyOfRange(0, read)
-                            )
-                            socket.send(frame.toByteString())
-                        } else {
-                            Log.w(TAG, "WebSocket queue full, dropping audio frame")
-                        }
-                    } else if (read < 0) {
-                        throw IllegalStateException("AudioRecord read error: $read")
-                    }
-                }
-            } catch (e: Exception) {
-                if (isActive) {
-                    Log.e(TAG, "Audio recording failed cause=${e::class.simpleName}")
-                    setError("麦克风录音失败，请检查系统麦克风后重试。")
-                }
-            } finally {
-                echoCanceler?.release()
-                synchronized(this@VolcengineASRController) {
-                    if (audioRecord === recorder) audioRecord = null
-                }
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
+        if (webSocket !== socket || _state.value.status != ASRStatus.Listening) return
+        microphone.start(SAMPLE_RATE, SAMPLE_RATE * 2 / 5, onError = { error ->
+            scope.launch {
+                if (webSocket !== socket || _state.value.status == ASRStatus.Stopping) return@launch
+                Log.e(TAG, "Audio recording failed cause=${error::class.simpleName}")
+                setError("麦克风录音失败，请检查系统麦克风后重试。")
+            }
+        }) { buffer, read ->
+            val amplitude = calculateRmsAmplitude(buffer, read)
+            _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude)) }
+            if (socket.queueSize() < MAX_WEBSOCKET_QUEUE_BYTES) {
+                val frame = buildFrame(
+                    messageType = MSG_AUDIO_ONLY,
+                    flags = 0x00,
+                    serialization = SER_NONE,
+                    compression = COMP_NONE,
+                    payload = buffer.copyOfRange(0, read)
+                )
+                check(socket.send(frame.toByteString())) { "ASR websocket refused audio" }
+            } else {
+                Log.w(TAG, "WebSocket queue full, dropping audio frame")
             }
         }
     }
 
     private fun setError(message: String) {
+        val socket = webSocket
+        webSocket = null
+        microphone.stop()
+        socket?.cancel()
         _state.update { it.copy(status = ASRStatus.Error, errorMessage = message) }
-    }
-
-    @Synchronized
-    private fun releaseRecorder() {
-        recorderJob?.cancel()
-        recorderJob = null
-        runCatching { audioRecord?.stop() }
-        runCatching { audioRecord?.release() }
-        audioRecord = null
     }
 
     companion object {

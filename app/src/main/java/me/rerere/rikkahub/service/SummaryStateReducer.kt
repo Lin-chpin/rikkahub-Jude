@@ -87,10 +87,13 @@ internal object SummaryStateReducer {
         var mergedCount = 0
         for (merge in patch.merges) {
             val sources = merge.sourceIds.toSet()
-            if (sources.isEmpty() || sources.any { find(it) == null }) continue
             val target = sections.getValue(merge.targetSection)
-            val existing = merge.targetId?.let { find(it) }
-            if (merge.targetId != null && (existing == null || merge.targetId !in target)) continue
+            val existing = merge.targetId?.let { id ->
+                requireNotNull(find(id)?.takeIf { id in target }) {
+                    "Merge targetId must identify an existing entry in targetSection"
+                }
+            }
+            if (sources.isEmpty() || sources.any { find(it) == null }) continue
             val candidates = (listOfNotNull(existing) + sources.mapNotNull(::find)).distinctBy { it.id }
             if (timeMode == CompressionTimeMode.STORY_TIME) {
                 val dates = candidates.mapNotNull { it.eventDate?.takeIf(String::isNotBlank) }.distinct()
@@ -133,9 +136,13 @@ internal object SummaryStateReducer {
         }
         // Merge sources are already gone. Only count deletions that actually remove an entry.
         val deletedIds = mutableSetOf<String>()
+        val expiredEntries = mutableListOf<SummaryEntry>()
         for (delete in patch.deletes) {
             val entry = find(delete.id) ?: continue
             require(delete.reason.isNotBlank()) { "Delete requires a reason" }
+            if (today != null && original[entry.id] == Section.RECENT_EVENTS &&
+                parseEventLocalDate(entry.eventDate, today)?.isExpiredSummaryEvent(today) == true
+            ) expiredEntries += entry
             sections.getValue(original.getValue(entry.id)).remove(entry.id)
             deletedIds += entry.id
         }
@@ -179,7 +186,6 @@ internal object SummaryStateReducer {
                 mergedCount++
             }
         }
-        val expiredEntries = mutableListOf<SummaryEntry>()
         val recentEvents = if (today == null) events.values.toList() else {
             // Apply expiry after the model has had a chance to promote or update the event.
             val dated = events.values.map { it to parseEventLocalDate(it.eventDate, today) }

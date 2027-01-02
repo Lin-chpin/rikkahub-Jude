@@ -28,10 +28,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
+import java.io.IOException
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Duration
@@ -49,8 +49,8 @@ class SseClientTransport(
     private val initialized: AtomicBoolean = AtomicBoolean(false)
     private val endpoint = CompletableDeferred<String>()
 
-    private lateinit var session: ClientSSESession
-    private lateinit var scope: CoroutineScope
+    @Volatile private lateinit var session: ClientSSESession
+    @Volatile private lateinit var scope: CoroutineScope
     private var job: Job? = null
 
     private val baseUrl: String by lazy {
@@ -81,6 +81,11 @@ class SseClientTransport(
                 block = requestBuilder,
             )
             scope = CoroutineScope(session.coroutineContext + SupervisorJob())
+            if (!initialized.load()) {
+                session.cancel()
+                scope.cancel()
+                throw CancellationException("Transport closed during startup")
+            }
 
             job = scope.launch(CoroutineName("SseMcpClientTransport.connect#${hashCode()}")) {
                 collectMessages()
@@ -125,6 +130,8 @@ class SseClientTransport(
             }
 
             Log.d(TAG, "Client successfully sent message via SSE")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Throwable) {
             _onError(e)
             throw e
@@ -132,7 +139,6 @@ class SseClientTransport(
     }
 
     override suspend fun close() {
-        check(initialized.load()) { "SseClientTransport is not initialized!" }
         closeResources()
     }
 
@@ -142,11 +148,7 @@ class SseClientTransport(
                 ensureActive()
 
                 when (event.event) {
-                    "error" -> {
-                        val error = StreamableHttpError()
-                        _onError(error)
-                        throw error
-                    }
+                    "error" -> throw StreamableHttpError()
 
                     "open" -> {
                         // The connection is open, but we need to wait for the endpoint to be received.
@@ -157,32 +159,27 @@ class SseClientTransport(
                     else -> handleMessage(event.data.orEmpty())
                 }
             }
+            endpoint.completeExceptionally(IOException("SSE closed before endpoint"))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            endpoint.completeExceptionally(e)
             _onError(e)
-            throw e
         } finally {
             closeResources()
         }
     }
 
     private fun handleEndpoint(eventData: String) {
-        try {
-            val endpointUrl = if (eventData.startsWith("/")) {
-                // Absolute path: use protocolWithAuthority + eventData
-                Url(session.call.request.url.protocolWithAuthority + eventData)
-            } else {
-                // Relative path: use baseUrl + "/" + eventData
-                Url("$baseUrl/$eventData")
-            }
-            endpoint.complete(endpointUrl.toString())
-            Log.d(TAG, "Client connected to endpoint")
-        } catch (e: Throwable) {
-            _onError(e)
-            endpoint.completeExceptionally(e)
-            throw e
+        val endpointUrl = if (eventData.startsWith("/")) {
+            // Absolute path: use protocolWithAuthority + eventData
+            Url(session.call.request.url.protocolWithAuthority + eventData)
+        } else {
+            // Relative path: use baseUrl + "/" + eventData
+            Url("$baseUrl/$eventData")
         }
+        endpoint.complete(endpointUrl.toString())
+        Log.d(TAG, "Client connected to endpoint")
     }
 
     private suspend fun handleMessage(data: String) {
@@ -197,15 +194,12 @@ class SseClientTransport(
     private suspend fun closeResources() {
         if (!initialized.compareAndSet(expectedValue = true, newValue = false)) return
 
-        job?.cancel()
         try {
             if (::session.isInitialized) session.cancel()
+        } finally {
             if (::scope.isInitialized) scope.cancel()
             endpoint.cancel()
-        } catch (e: Throwable) {
-            _onError(e)
+            _onClose()
         }
-
-        _onClose()
     }
 }

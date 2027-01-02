@@ -16,6 +16,9 @@ class SettingsUpdateBaseline internal constructor(
     private val settings: Settings,
     private val displayedAssistantId: Uuid? = null,
 ) {
+    internal fun matchesCurrent(current: Settings): Boolean =
+        settings === current && displayedAssistantId == null
+
     internal val value: JsonObject by lazy {
         JsonInstant.encodeToJsonElement(settings).jsonObject.let { serialized ->
             displayedAssistantId?.let {
@@ -65,9 +68,15 @@ internal fun Settings.toggleAssistantChatThinkingAndToolCards(assistantId: Uuid)
 
 internal fun mergeSettingsUpdate(current: Settings, requested: Settings): Settings {
     // Deserialized imports have no editing baseline and deliberately replace all settings.
-    val baseline = requested.updateBaseline?.value ?: return requested
+    val baseline = requested.updateBaseline ?: return requested
+    if (baseline.matchesCurrent(current)) {
+        return requested.copy(
+            updateBaseline = null,
+            modeInjectionFoldersDecodeFailed = current.modeInjectionFoldersDecodeFailed,
+        )
+    }
     val merged = mergeSettingValue(
-        baseline,
+        baseline.value,
         JsonInstant.encodeToJsonElement(requested),
         JsonInstant.encodeToJsonElement(current),
     )!!

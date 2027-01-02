@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.datetime.TimeZone
@@ -11,6 +13,7 @@ import me.rerere.rikkahub.data.ai.prompts.VOICE_CALL_SUMMARY_FORMAT
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.CompressionTimeMode
 import me.rerere.rikkahub.data.model.instructions
+import me.rerere.rikkahub.data.voice.AudioTranscriptCache
 import kotlin.time.Clock
 
 // A dot between digits belongs to a date or decimal, not a list marker.
@@ -22,6 +25,7 @@ private fun String.normalizeCallSummary(): String = lineSequence()
     .joinToString("\n") { it.replaceFirst(callEventMarker, "- ") }
 
 internal suspend fun ProviderManager.generateVoiceCallSummary(
+    context: Context,
     settings: Settings,
     messages: List<UIMessage>,
     speakers: CompressionSpeakers,
@@ -30,7 +34,11 @@ internal suspend fun ProviderManager.generateVoiceCallSummary(
     timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
 ): String {
     val generator = CompressionTextGenerator(this, settings, speakers, chatModel)
-    return compressVoiceCall(messages, speakers, known, timeMode, generator::generatePrompt)
+    return compressVoiceCall(
+        messages, speakers, known, timeMode,
+        audioTranscriptResolver = { AudioTranscriptCache.getTranscriptSync(context, it) },
+        generate = generator::generatePrompt,
+    )
 }
 
 internal suspend fun compressVoiceCall(
@@ -38,12 +46,13 @@ internal suspend fun compressVoiceCall(
     speakers: CompressionSpeakers,
     known: CompressionKnownContextData,
     timeMode: CompressionTimeMode = CompressionTimeMode.REAL_TIME,
+    audioTranscriptResolver: (String) -> String? = { null },
     generate: suspend (String) -> String?,
 ): String {
     val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
     val transcript = renderConversationCompressionMessages(
         messages, today, speakers, timeMode,
-        audioTranscriptResolver = { me.rerere.rikkahub.data.voice.AudioTranscriptCache.getTranscriptSync(null, it) },
+        audioTranscriptResolver = audioTranscriptResolver,
         render = ::VoiceTranscriptEntry,
     )
     check(transcript.isNotEmpty()) { "通话记录没有可压缩的对话内容" }
@@ -59,6 +68,8 @@ internal suspend fun compressVoiceCall(
 
     val draft = try {
         summarize(transcript.renderTranscript(), "总结整通通话。")
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (error: Exception) {
         if (!error.isCompressionContextLimit()) throw error
         val semaphore = Semaphore(2)
@@ -80,10 +91,7 @@ internal suspend fun compressVoiceCall(
     val hits = detectSummaryMemoryOverlaps(draft, known.dedupeTargets)
     if (hits.isEmpty()) return draft
     val cleaned = summarize(draft, "修订通话摘要初稿。\n" + compressionAuditInstructions(hits))
-    check(detectSummaryMemoryOverlaps(cleaned, known.dedupeTargets).isEmpty()) {
-        "通话摘要仍与记忆重合，未保存"
-    }
-    return cleaned
+    return recordSummaryRewrite("voice_call", cleaned, known.dedupeTargets)
 }
 
 private data class VoiceTranscriptEntry(val header: String, val body: String)

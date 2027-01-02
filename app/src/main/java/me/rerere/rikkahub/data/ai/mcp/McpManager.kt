@@ -45,8 +45,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -128,11 +126,6 @@ private fun Throwable.mcpConnectionDiagnostic(): String {
 
 data class McpToolCallResult(val parts: List<UIMessagePart>, val meta: JsonObject?)
 
-// Only successful tool responses reach the inference worker. Never infer an acknowledgement from text.
-internal fun McpToolCallResult.endsCinemaTurn(toolName: String): Boolean =
-    toolName == "cinema_post_message" &&
-        (meta?.get("open-watch-cinema/endTurn") as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
-
 sealed interface McpRefreshResult {
     data class Success(
         val totalTools: Int,
@@ -187,55 +180,6 @@ internal fun Settings.permitsBackgroundTool(owner: Uuid, server: Uuid, name: Str
     }
 }
 
-// An explicit generic false must win even if a bridge still sends the old true flag.
-internal class McpPollingMeta(private val meta: JsonObject?) {
-    private fun value(key: String, legacy: String = key) =
-        (meta?.get(key) ?: meta?.get("open-watch-cinema/$legacy")) as? JsonPrimitive
-    private fun JsonPrimitive?.label() = this?.contentOrNull?.trim()?.ifEmpty { null }
-
-    val pollTool get() = value("pollTool")?.takeUnless { it.isString }?.booleanOrNull
-    val hasMaterial get() = value("hasMaterial", "bridgeHasMaterial")?.booleanOrNull
-    val pollIntervalSec get() = value("pollIntervalSec")?.longOrNull
-    val minInferenceIntervalSec get() = value("minInferenceIntervalSec")?.longOrNull
-    val sessionEnded get() = listOf("", "open-watch-cinema/").any { prefix ->
-        fun flag(key: String) = (meta?.get(prefix + key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
-        flag("sessionEnded") == true || flag("roomActive") == false || flag("sessionActive") == false
-    }
-    val hasUrgentMessage get() = listOf("", "open-watch-cinema/").any { prefix ->
-        fun flag(key: String) = (meta?.get(prefix + key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
-        val priority = (meta?.get(prefix + "priority") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-        flag("hasUserMessage") == true || flag("urgent") == true ||
-            (prefix.isNotEmpty() && flag("hasUserDanmaku") == true) ||
-            priority.equals("high", ignoreCase = true)
-    }
-    val urgentTexts: List<String> get() {
-        val array = listOf(
-            "userMessages",
-            "urgentTexts",
-            "open-watch-cinema/userDanmaku",
-            "open-watch-cinema/userMessages",
-        ).firstNotNullOfOrNull { key -> meta?.get(key) as? JsonArray } ?: return emptyList()
-        return array.mapNotNull { element ->
-            (element as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
-        }
-    }
-    val sessionId get() = value("sessionId").label()
-    val sessionTitle get() = value("sessionTitle").label()
-        ?: (meta?.get("open-watch-cinema/movieTitle") as? JsonPrimitive).label()
-    val format get() = when {
-        meta == null -> null
-        meta.keys.any { it in genericKeys } -> "generic"
-        meta.keys.any { it.startsWith("open-watch-cinema/") } -> "legacy_cinema"
-        else -> null
-    }
-
-    private companion object {
-        val genericKeys = setOf("pollTool", "hasMaterial", "pollIntervalSec",
-            "minInferenceIntervalSec", "sessionId", "sessionTitle", "sessionEnded", "roomActive", "sessionActive",
-            "hasUserMessage", "urgent", "priority", "userMessages", "urgentTexts")
-    }
-}
-
 // readOnlyHint alone also covers live feeds. Only reuse closed, repeatable snapshots.
 internal fun Tool.supportsReadReuse(): Boolean {
     val hints = annotations ?: return false
@@ -251,9 +195,6 @@ internal fun Tool.supportsReadReuse(): Boolean {
     }
     return pathKey in inputSchema.required.orEmpty() && inputSchema.properties?.containsKey(pathKey) == true
 }
-
-internal fun isMcpPollTool(name: String, meta: JsonObject?): Boolean =
-    McpPollingMeta(meta).pollTool ?: (name == "open_watch_cinema_tick")
 
 internal suspend fun CallToolResult.toMcpToolCallResult(
     temporaryImages: Boolean,
@@ -464,6 +405,10 @@ internal class McpConnection<C : Any>(
             emitStatus(McpStatus.Connected)
             if (number > 0) event("reconnect_ok", number, null)
             fresh
+        } catch (cancelled: CancellationException) {
+            endpoint = null
+            emitStatus(McpStatus.Idle)
+            throw cancelled
         } catch (error: Exception) {
             failures = number
             if (number > 0) event("reconnect_failed", number, error)
@@ -472,7 +417,7 @@ internal class McpConnection<C : Any>(
             } else {
                 emitStatus(McpStatus.Error(error.mcpConnectionMessage()))
             }
-            if (error is CancellationException || propagateFailure) throw error
+            if (propagateFailure) throw error
             null
         }
     }
@@ -727,7 +672,10 @@ class McpManager(
 
     private suspend fun close(client: Client) = withContext(NonCancellable + Dispatchers.IO) {
         runCatching { withTimeoutOrNull(3_000L) { client.close() } }
-            .onFailure { Log.w(TAG, "close client failed ${it.mcpConnectionDiagnostic()}") }
+            .onFailure {
+                if (it is CancellationException) throw it
+                Log.w(TAG, "close client failed ${it.mcpConnectionDiagnostic()}")
+            }
         Unit
     }
 
@@ -737,7 +685,7 @@ class McpManager(
             withContext(Dispatchers.IO) {
                 val transport = getTransport(config)
                 transport.onClose { lost(client) }
-                transport.onError { lost(client) }
+                transport.onError { if (it !is CancellationException) lost(client) }
                 mcpRequest { client.connect(transport) }
                 sync(config, client)
             }

@@ -2,11 +2,24 @@ package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.model.CompressedSummaryState
 import me.rerere.rikkahub.data.model.SummaryEntry
+import me.rerere.rikkahub.data.model.CompressionTimeMode
 import org.junit.Assert.*
 import org.junit.Test
 
 class SummaryMemoryAuditTest {
     private fun entry(id: String, topic: String, content: String) = SummaryEntry(id, topic, content, 0, 0)
+
+    @Test fun onlyExactRealTimeDuplicatesCanBePruned() {
+        val body = "计划这周三上午九点去参加线下见面会"
+        val known = listOf(MemoryDedupeTarget(false, "见面会", emptyList(), body))
+        val exact = entry("E1", "计划", body)
+        val change = entry("E2", "取消", "$body，但已取消")
+        val state = CompressedSummaryState(recentEvents = listOf(exact, change))
+        assertEquals(state to 0, pruneHighConfidenceMemoryDuplicates(state, known, emptyList(), CompressionTimeMode.STORY_TIME))
+        assertEquals(listOf(change), pruneHighConfidenceMemoryDuplicates(
+            state, known, emptyList(), CompressionTimeMode.REAL_TIME,
+        ).first.recentEvents)
+    }
 
     @Test fun broadJobKeywordsRequireCorroboratingBodyOverlap() {
         val memory = MemoryDedupeTarget(true, "求职选岗诉求与底线", listOf("求职", "简历", "岗位"),

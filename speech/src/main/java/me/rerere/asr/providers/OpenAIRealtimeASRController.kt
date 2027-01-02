@@ -1,18 +1,13 @@
 package me.rerere.asr.providers
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -20,8 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import me.rerere.asr.MicrophoneSession
 import me.rerere.asr.ASRUtterance
 import me.rerere.asr.ASRController
 import me.rerere.asr.ASRProviderSetting
@@ -57,8 +52,7 @@ class OpenAIRealtimeASRController(
     override val state: StateFlow<ASRState> = _state.asStateFlow()
 
     private var webSocket: WebSocket? = null
-    private var recorderJob: Job? = null
-    private var audioRecord: AudioRecord? = null
+    private val microphone = MicrophoneSession(scope)
     private var onTranscriptChange: ((String) -> Unit)? = null
     private var onUtterance: ((ASRUtterance) -> Unit)? = null
     private val completedTranscripts = Collections.synchronizedList(mutableListOf<String>())
@@ -99,9 +93,13 @@ class OpenAIRealtimeASRController(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 scope.launch {
                     if (this@OpenAIRealtimeASRController.webSocket !== webSocket) return@launch
-                    webSocket.send(provider.sessionUpdateEvent().toString())
+                    if (_state.value.status != ASRStatus.Connecting) return@launch
+                    if (!webSocket.send(provider.sessionUpdateEvent().toString())) {
+                        setError("语音识别连接中断，请重试。")
+                        return@launch
+                    }
                     _state.update { it.copy(status = ASRStatus.Listening, errorMessage = null) }
-                    startRecorder(provider, webSocket)
+                    startRecorder(webSocket)
                 }
             }
 
@@ -119,9 +117,13 @@ class OpenAIRealtimeASRController(
                         .take(6)
                         .joinToString(">") { it::class.simpleName ?: "Throwable" }
                     Log.e(TAG, "Realtime ASR websocket failed http_status=${response?.code ?: "none"} cause_types=$causeTypes")
-                    releaseRecorder()
                     setError(realtimeAsrErrorMessage("OpenAI Realtime", response?.code, providerCode = response.asrHandshakeErrorCode(), transportError = t))
                 }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, "peer_closed")
+                onClosed(webSocket, code, reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -129,7 +131,7 @@ class OpenAIRealtimeASRController(
                     if (this@OpenAIRealtimeASRController.webSocket !== webSocket) return@launch
                     val previousStatus = _state.value.status
                     this@OpenAIRealtimeASRController.webSocket = null
-                    releaseRecorder()
+                    microphone.stop()
                     when {
                         previousStatus == ASRStatus.Error -> Unit
                         isExpectedAsrWebSocketClosure(previousStatus == ASRStatus.Stopping, code) ->
@@ -145,8 +147,7 @@ class OpenAIRealtimeASRController(
     }
 
     override fun stop() {
-        recorderJob?.cancel()
-        releaseRecorder()
+        microphone.stop()
         val socket = webSocket
         if (socket != null) {
             _state.update { it.copy(status = ASRStatus.Stopping) }
@@ -168,71 +169,30 @@ class OpenAIRealtimeASRController(
         onTranscriptChange = null
         val socket = webSocket
         webSocket = null
-        recorderJob?.cancel()
-        releaseRecorder()
+        microphone.stop()
         socket?.cancel()
         scope.cancel()
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startRecorder(
-        provider: ASRProviderSetting.OpenAIRealtime,
-        socket: WebSocket
-    ) {
-        recorderJob?.cancel()
-        recorderJob = scope.launch(Dispatchers.IO) {
-            val minBufferSize = AudioRecord.getMinBufferSize(
-                provider.sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val bufferSize = minBufferSize
-                .coerceAtLeast(provider.sampleRate / 10 * 2)
-                .coerceAtLeast(4096)
-
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                provider.sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize * 2
-            )
-            audioRecord = recorder
-            val echoCanceler = me.rerere.asr.enableAcousticEchoCancellation(recorder.audioSessionId)
-
-            try {
-                recorder.startRecording()
-                val buffer = ByteArray(bufferSize)
-                while (isActive) {
-                    val read = recorder.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        val amplitude = calculateRmsAmplitude(buffer, read)
-                        _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude)) }
-                        if (socket.queueSize() < MAX_WEBSOCKET_QUEUE_BYTES) {
-                            val encoded = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
-                            val event = JSONObject()
-                                .put("type", "input_audio_buffer.append")
-                                .put("audio", encoded)
-                            socket.send(event.toString())
-                        } else {
-                            Log.w(TAG, "WebSocket queue full, dropping audio frame")
-                        }
-                    } else if (read < 0) {
-                        throw IllegalStateException("AudioRecord read error: $read")
-                    }
-                }
-            } catch (e: Exception) {
-                if (isActive) {
-                    Log.e(TAG, "Audio recording failed cause=${e::class.simpleName}")
-                    setError("麦克风录音失败，请检查系统麦克风后重试。")
-                }
-            } finally {
-                echoCanceler?.release()
-                synchronized(this@OpenAIRealtimeASRController) {
-                    if (audioRecord === recorder) audioRecord = null
-                }
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
+    private fun startRecorder(socket: WebSocket) {
+        if (webSocket !== socket || _state.value.status != ASRStatus.Listening) return
+        microphone.start(provider.sampleRate, maxOf(4096, provider.sampleRate / 5), onError = { error ->
+            scope.launch {
+                if (webSocket !== socket || _state.value.status == ASRStatus.Stopping) return@launch
+                Log.e(TAG, "Audio recording failed cause=${error::class.simpleName}")
+                setError("麦克风录音失败，请检查系统麦克风后重试。")
+            }
+        }) { buffer, read ->
+            val amplitude = calculateRmsAmplitude(buffer, read)
+            _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude)) }
+            if (socket.queueSize() < MAX_WEBSOCKET_QUEUE_BYTES) {
+                val encoded = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
+                val event = JSONObject()
+                    .put("type", "input_audio_buffer.append")
+                    .put("audio", encoded)
+                check(socket.send(event.toString())) { "ASR websocket refused audio" }
+            } else {
+                Log.w(TAG, "WebSocket queue full, dropping audio frame")
             }
         }
     }
@@ -319,6 +279,10 @@ class OpenAIRealtimeASRController(
     }
 
     private fun setError(message: String) {
+        val socket = webSocket
+        webSocket = null
+        microphone.stop()
+        socket?.cancel()
         _state.update {
             it.copy(
                 status = ASRStatus.Error,
@@ -327,14 +291,6 @@ class OpenAIRealtimeASRController(
         }
     }
 
-    @Synchronized
-    private fun releaseRecorder() {
-        recorderJob?.cancel()
-        recorderJob = null
-        runCatching { audioRecord?.stop() }
-        runCatching { audioRecord?.release() }
-        audioRecord = null
-    }
 }
 
 private fun ASRProviderSetting.OpenAIRealtime.websocketEndpoint(): String {

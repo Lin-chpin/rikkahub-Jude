@@ -2,6 +2,7 @@ package me.rerere.rikkahub.service
 
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
@@ -28,6 +29,39 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
+    @Test fun cancellingCompressionKeepsGenerationAliveAndClearsOnlyItsOwnDialog() = runBlocking {
+        val session = session(conversation("automatic"))
+        val first = async {
+            session.runAutoCompression(CompressionSource.PRE_SEND_AUTO, 150001, 150000) { awaitCancellation() }
+        }
+        val old = session.autoCompressionProgress.first { it != null }!!
+        val next = async {
+            session.runAutoCompression(CompressionSource.MID_TURN_AUTO, 151289, 150000) { awaitCancellation() }
+        }
+        val current = session.autoCompressionProgress.first { it != null && it !== old }!!
+        assertEquals(151289L, current.estimatedTokens)
+        assertEquals(150000, current.triggerTokens)
+        old.cancel()
+        assertTrue(first.await().isSuccess)
+        assertSame(current, session.autoCompressionProgress.value)
+        current.cancel()
+        assertTrue(next.await().isSuccess)
+        assertNull(session.autoCompressionProgress.value)
+        val failure = IllegalStateException()
+        assertSame(failure, session.runAutoCompression(CompressionSource.PRE_SEND_AUTO, 150001, 150000) {
+            Result.failure(failure)
+        }.exceptionOrNull())
+        assertNull(session.autoCompressionProgress.value)
+        val parent = launch {
+            session.runAutoCompression(CompressionSource.PRE_SEND_AUTO, 150001, 150000) { awaitCancellation() }
+        }
+        session.autoCompressionProgress.first { it != null }
+        parent.cancel()
+        parent.join()
+        assertTrue(parent.isCancelled)
+        assertNull(session.autoCompressionProgress.value)
+    }
+
     @Test fun partialHistoryRetainsCoverageAndCountsHiddenRowsForTailWrites() {
         val hidden = List(25) { Uuid.random() }.toSet()
         val visible = UIMessage.user("visible").toMessageNode()
@@ -258,6 +292,22 @@ class ConversationSessionTest {
 
         assertEquals(live, initialization.await())
         assertEquals(live, session.state.value)
+    }
+
+    @Test fun idleCallbackCannotEvictAnAcquiredSessionOrItsReplacement() {
+        val map = java.util.concurrent.ConcurrentHashMap<Uuid, ConversationSession>()
+        val initial = conversation("idle")
+        val first = map.acquireSession(initial.id) { session(initial) }
+        first.release()
+        val held = map.acquireSession(initial.id) { error("already registered") }
+        assertTrue(held === first)
+        assertFalse(map.evictIdle(first))
+        held.release()
+        assertTrue(map.evictIdle(first))
+        val next = map.acquireSession(initial.id) { session(initial) }
+        next.release()
+        assertFalse(map.evictIdle(first))
+        assertTrue(map.evictIdle(next))
     }
 
     private fun session(initial: Conversation) = ConversationSession(

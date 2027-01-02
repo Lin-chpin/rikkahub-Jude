@@ -7,6 +7,27 @@ data class UsageReminderEvaluation(
 
 object UsageReminderPolicy {
     const val AUTO_IGNORE_AFTER_REMINDERS = 3
+    const val RULE_INTERVAL_MILLIS = 30_000L
+
+    fun activeLocks(config: UsageReminderConfig, state: UsageReminderState, now: Long): List<UsageReminderLock> =
+        if (config.lockEnabled) state.allLocks().values.filter { it.source == "ai_tool" && it.lockedUntilMillis > now }
+        else emptyList()
+
+    fun shouldMonitor(config: UsageReminderConfig, state: UsageReminderState, now: Long): Boolean =
+        config.rules.any { it.enabled } || activeLocks(config, state, now).isNotEmpty()
+
+    // Screen broadcasts interrupt this wait. Expiry still clears lock notifications while asleep.
+    fun nextCheckMillis(
+        screenOn: Boolean,
+        activeLocks: List<UsageReminderLock>,
+        now: Long,
+        untilRules: Long?,
+    ): Long {
+        val expiry = activeLocks.minOfOrNull { it.lockedUntilMillis - now } ?: Long.MAX_VALUE
+        if (!screenOn) return expiry
+        val lockCheck = if (activeLocks.any { it.targetPackageName != null }) 1_000L else Long.MAX_VALUE
+        return minOf(expiry, lockCheck, untilRules ?: Long.MAX_VALUE)
+    }
 
     fun evaluate(
         current: UsageReminderAppState,

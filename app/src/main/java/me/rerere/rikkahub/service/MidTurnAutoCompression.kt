@@ -30,6 +30,7 @@ internal class MidTurnAutoCompression(
     private val compress: suspend (AutoCompressionPlan, AutoCompressConfig?, Int) -> Result<Unit>,
     private val onFailure: (Throwable) -> Unit,
     private val taskCutoff: UIMessage? = null,
+    private val context: android.content.Context? = null,
 ) {
     private val continuationBoundary = initialMessages.size -
         if (initialMessages.lastOrNull()?.getTools()?.any { it.canResumeExecution } == true) 1 else 0
@@ -59,12 +60,13 @@ internal class MidTurnAutoCompression(
         val protectedCount = conversation.visibleMessageNodes.size - userIndex
         val config = assistant.compressionFor(conversation)
         val chatModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
-        val fixedOverheadTokens = estimateStaticContextOverheadTokens(settings, assistant, conversation)
+        val fixedOverheadTokens = estimateStaticContextOverheadTokens(settings, assistant, conversation, context)
         val budget = resolveCompressionContextBudget(settings, chatModel, config)
         val plan = midTurnCompressionPlan(
             conversation, config, budget,
             chatModelSafetyTriggerTokens(chatModel), budget.chatWindow, executedTools,
             fixedOverheadTokens = fixedOverheadTokens,
+            context = context,
         ) ?: return null
         if (lastCompressedStep >= 0 && stepIndex - lastCompressedStep <= 1) {
             compressionUseless = true

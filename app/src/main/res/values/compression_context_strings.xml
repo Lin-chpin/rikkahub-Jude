@@ -14,6 +14,13 @@
     <string name="compression_context_open_repair">Compress and check context window</string>
     <string name="compression_context_overflow_known_explanation">This conversation exceeds the model context window (about %1$dk). Compress history and update the model context window first.</string>
     <string name="compression_context_trigger_label">Auto-compression threshold (k)</string>
-    <string name="compression_context_trigger_hint">Compression starts automatically at this usage.</string>
-    <string name="compression_context_trigger_error">Enter a whole number of at least 8k.</string>
+    <string name="compression_context_trigger_error">Enter at least %1$sk with up to three decimal places.</string>
+    <string name="compression_trigger_maximum">The maximum for this model is %1$sk.</string>
+    <string name="auto_compress_title">Automatically compressing conversation history</string>
+    <string name="auto_compress_pre">The context reached the threshold before sending.</string>
+    <string name="auto_compress_tool">A large tool result triggered compression of earlier messages.</string>
+    <string name="auto_compress_usage">Estimated usage %1$s / threshold %2$s</string>
+    <string name="auto_compress_cancel">Cancel compression</string>
+    <string name="auto_compress_done">Automatically compressed %1$d earlier messages. You can undo this in Compress history.</string>
+    <string name="compression_visible_count">%1$d uncompressed</string>
 </resources>

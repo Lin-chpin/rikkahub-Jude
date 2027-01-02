@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.files
 
+import kotlinx.coroutines.ensureActive
 import android.content.Context
 import android.graphics.BitmapFactory
 import me.rerere.rikkahub.data.images.normalizePhoto
@@ -102,22 +103,6 @@ class FilesManager(
     ): ManagedFileEntity = withContext(Dispatchers.IO) {
         val target = createTargetFile(folder, displayName, mimeType)
         target.writeBytes(bytes)
-        createManagedFileEntity(
-            folder = folder,
-            file = target,
-            displayName = displayName,
-            mimeType = mimeType,
-        )
-    }
-
-    suspend fun saveManagedText(
-        folder: String,
-        text: String,
-        displayName: String = "pasted_text.txt",
-        mimeType: String = "text/plain",
-    ): ManagedFileEntity = withContext(Dispatchers.IO) {
-        val target = createTargetFile(folder, displayName, mimeType)
-        target.writeText(text)
         createManagedFileEntity(
             folder = folder,
             file = target,
@@ -308,13 +293,17 @@ class FilesManager(
                         is UIMessagePart.Image -> {
                             if (part.url.startsWith("data:image")) {
                                 val sourceByteArray = Base64.decode(part.url.substringAfter("base64,").toByteArray())
-                                val bitmap = BitmapFactory.decodeByteArray(sourceByteArray, 0, sourceByteArray.size)
-                                val byteArray = FileUtils.compressBitmapToPng(bitmap)
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeByteArray(sourceByteArray, 0, sourceByteArray.size, bounds)
+                                val mime = bounds.outMimeType?.takeIf { bounds.outWidth > 0 && bounds.outHeight > 0 }
+                                    ?: return@map part
+                                val name = "image." + mime.substringAfter('/').substringBefore('+')
                                 val urls = if (message.role == MessageRole.ASSISTANT) {
-                                    createGeneratedImageFilesByByteArrays(listOf(byteArray))
+                                    createGeneratedImageFilesByByteArrays(listOf(sourceByteArray), name, mime)
                                 } else {
-                                    createChatFilesByByteArrays(listOf(byteArray))
+                                    createChatFilesByByteArrays(listOf(sourceByteArray), name, mime)
                                 }
+                                if (urls.isEmpty()) return@map part
                                 Log.i(
                                     TAG,
                                     "convertBase64ImagePartToLocalFile: convert base64 img to ${urls.joinToString(", ")}"
@@ -450,37 +439,6 @@ class FilesManager(
         deleteImageReferenceFile(context, path)
     }
 
-    fun getImagesDir(): File {
-        val dir = context.filesDir.resolve("images")
-        if (!dir.exists()) {
-            dir.mkdirs()
-        }
-        return dir
-    }
-
-    @OptIn(ExperimentalEncodingApi::class)
-    fun createImageFileFromBase64(base64Data: String, filePath: String): File {
-        val data = if (base64Data.startsWith("data:image")) {
-            base64Data.substringAfter("base64,")
-        } else {
-            base64Data
-        }
-
-        val byteArray = Base64.decode(data.toByteArray())
-        val file = File(filePath)
-        file.parentFile?.mkdirs()
-        file.writeBytes(byteArray)
-        return file
-    }
-
-    fun listImageFiles(): List<File> {
-        val imagesDir = getImagesDir()
-        return imagesDir.listFiles()
-            ?.filter { it.isFile && it.extension.lowercase() in listOf("png", "jpg", "jpeg", "webp") }
-            ?.toList()
-            ?: emptyList()
-    }
-
     @OptIn(ExperimentalEncodingApi::class)
     suspend fun saveMessageImage(activityContext: Context, image: String) = withContext(Dispatchers.IO) {
         try {
@@ -556,47 +514,50 @@ class FilesManager(
         inserted
     }
 
-    suspend fun replaceManagedFiles(files: List<RestoredFile>): Map<String, String> =
+    private val restore by lazy {
+        ManagedFileRestore(context.filesDir, REPLACEABLE_FOLDERS,
+            committed = { repository.getByPath(it) != null },
+            forget = { repository.deleteByPath(it) },
+        )
+    }
+
+    internal suspend fun recoverManagedFiles(applySettings: suspend (String) -> Unit) = restore.recover(applySettings)
+
+    internal suspend fun replaceManagedFiles(
+        files: List<RestoredFile>,
+        settings: String,
+        applySettings: suspend (String) -> Unit,
+        commit: suspend (Map<String, String>, suspend () -> Unit) -> Unit,
+    ): Unit =
         withContext(Dispatchers.IO) {
-            val distinctFiles = files
-                .distinctBy { normalizeRestoredPath(it.relativePath) }
-            val prepared = distinctFiles
-                .map { file ->
-                    val relativePath = normalizeRestoredPath(file.relativePath)
-                    val target = restoredFileTarget(relativePath)
-                    relativePath to target
-                }
-
-            REPLACEABLE_FOLDERS.forEach { folder ->
-                File(context.filesDir, folder).deleteRecursively()
-                File(context.filesDir, folder).mkdirs()
-                repository.deleteByFolder(folder)
+            val entries = files.associateBy { normalizeRestoredPath(it.relativePath) }
+            require(entries.size == files.size) { "Duplicate restored file path" }
+            val destinations = entries.keys.associateWith { restoredFileTarget(it).toUri().toString() }
+            val now = System.currentTimeMillis()
+            val index = entries.map { (path, file) ->
+                ManagedFileEntity(
+                    folder = path.substringBefore('/'),
+                    relativePath = path,
+                    displayName = file.displayName.ifBlank { path.substringAfterLast('/') },
+                    mimeType = file.mimeType.ifBlank { "application/octet-stream" },
+                    sizeBytes = file.bytes.size.toLong(),
+                    createdAt = now,
+                    updatedAt = now,
+                )
             }
-
-            val restoredUris = linkedMapOf<String, String>()
-            distinctFiles
-                .forEachIndexed { index, file ->
-                    val relativePath = prepared[index].first
-                    val target = prepared[index].second
+            restore.replace(settings = settings, applySettings = applySettings, stage = { staging ->
+                for ((path, file) in entries) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val target = staging.resolve(path)
                     target.parentFile?.mkdirs()
-                    target.writeBytes(file.bytes)
-                    val now = System.currentTimeMillis()
-                    repository.insert(
-                        ManagedFileEntity(
-                            folder = relativePath.substringBefore('/'),
-                            relativePath = relativePath,
-                            displayName = file.displayName.ifBlank {
-                                relativePath.substringAfterLast('/')
-                            },
-                            mimeType = file.mimeType.ifBlank { "application/octet-stream" },
-                            sizeBytes = target.length(),
-                            createdAt = now,
-                            updatedAt = now,
-                        )
-                    )
-                    restoredUris[relativePath] = target.toUri().toString()
+                    target.outputStream().use { stream ->
+                        stream.write(file.bytes)
+                        stream.fd.sync()
+                    }
                 }
-            restoredUris
+            }) { token ->
+                commit(destinations) { repository.replaceFolders(REPLACEABLE_FOLDERS, index, token) }
+            }
         }
 
     suspend fun delete(id: Long, deleteFromDisk: Boolean = true): Boolean = withContext(Dispatchers.IO) {
@@ -730,17 +691,6 @@ suspend fun FilesManager.saveUploadFromBytes(
 ): ManagedFileEntity = saveManagedFromBytes(
     folder = FileFolders.UPLOAD,
     bytes = bytes,
-    displayName = displayName,
-    mimeType = mimeType,
-)
-
-suspend fun FilesManager.saveUploadText(
-    text: String,
-    displayName: String = "pasted_text.txt",
-    mimeType: String = "text/plain",
-): ManagedFileEntity = saveManagedText(
-    folder = FileFolders.UPLOAD,
-    text = text,
     displayName = displayName,
     mimeType = mimeType,
 )

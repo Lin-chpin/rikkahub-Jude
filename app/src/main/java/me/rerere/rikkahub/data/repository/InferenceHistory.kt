@@ -79,6 +79,7 @@ internal fun Conversation.lastMessageForDelivery(): UIMessage? {
 internal data class VisibleHistory(
     val rows: List<MessageNodeMetaRow>,
     val archivedReplies: List<Pair<Int, String>>,
+    val positions: List<Int>,
 )
 
 // Positions are measured in visible nodes, including gaps between interleaved task cards.
@@ -86,14 +87,19 @@ internal data class VisibleHistory(
 internal fun visibleHistory(meta: List<MessageNodeMetaRow>, compressed: Set<Uuid>): VisibleHistory? {
     val rows = mutableListOf<MessageNodeMetaRow>()
     val replies = mutableListOf<Pair<Int, String>>()
+    val positions = mutableListOf<Int>()
     for ((index, row) in meta.withIndex()) {
-        if (row.nodeIndex != index) return null
+        // A deleted visible row leaves a SQL index hole, not an archived turn.
+        if (row.nodeIndex < 0 || (index > 0 && row.nodeIndex <= meta[index - 1].nodeIndex)) return null
         if (Uuid.parseOrNull(row.id) in compressed) {
             row.replyTaskId?.let { replies.add(rows.size to it) }
-        } else rows.add(row)
+        } else {
+            rows.add(row)
+            positions.add(index)
+        }
     }
     if (meta.size - rows.size != compressed.size) return null
-    return VisibleHistory(rows, replies)
+    return VisibleHistory(rows, replies, positions)
 }
 
 internal suspend fun hiddenLastTurn(

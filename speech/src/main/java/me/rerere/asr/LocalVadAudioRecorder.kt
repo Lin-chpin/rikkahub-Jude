@@ -1,21 +1,14 @@
 package me.rerere.asr
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.ArrayDeque
@@ -161,16 +154,13 @@ class LocalVadAudioRecorder(
     private val bargeInThresholdMultiplier: Double = 2.6,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var job: Job? = null
-    private var audioRecord: AudioRecord? = null
-    private val tracker = LocalVadTracker()
+    private val microphone = MicrophoneSession(scope)
+    private val resetRequested = AtomicBoolean(false)
     private val commitRequested = AtomicBoolean(false)
     @Volatile
     private var ttsPlaying: Boolean = false
     @Volatile
     private var muted: Boolean = false
-    @Volatile
-    private var active: Boolean = false
 
     fun setTtsPlaying(playing: Boolean) {
         ttsPlaying = playing
@@ -178,14 +168,13 @@ class LocalVadAudioRecorder(
 
     fun setMuted(muted: Boolean) {
         this.muted = muted
-        if (muted) tracker.reset()
+        if (muted) resetRequested.set(true)
     }
 
     fun commitCurrentUtterance() {
         commitRequested.set(true)
     }
 
-    @SuppressLint("MissingPermission")
     fun start(
         allowBargeIn: Boolean,
         onSpeechStarted: () -> Unit,
@@ -193,89 +182,38 @@ class LocalVadAudioRecorder(
         onUtterance: (File, Long) -> Unit,
         onError: (String) -> Unit,
     ) {
-        if (active) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
             onError("请先授予麦克风权限。")
             return
         }
-        active = true
-        tracker.reset()
-        commitRequested.set(false)
-        job = scope.launch {
-            val sampleRate = 16_000
-            val minBuffer = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(3200)
-            val chunkSize = 1920 // 60ms at 16kHz 16-bit mono
-            val recorder = runCatching {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuffer * 2,
-                )
-            }.getOrElse { error ->
-                Log.e(TAG, "AudioRecord init failed cause=${error::class.simpleName}")
-                active = false
-                onError("无法初始化麦克风录音，请重试。")
-                return@launch
+        val tracker = LocalVadTracker()
+        microphone.start(16_000, 1920, onError = { error ->
+            Log.e(TAG, "VAD recording error cause=${error::class.simpleName}")
+            onError("语音直听录音中断，请重试。")
+        }) frame@{ buffer, read ->
+            if (resetRequested.getAndSet(false)) tracker.reset()
+            if (commitRequested.compareAndSet(true, false)) {
+                tracker.commitCurrent()?.let { ready ->
+                    emitUtterance(ready, onUtterance)
+                }
+                return@frame
             }
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                runCatching { recorder.release() }
-                active = false
-                onError("麦克风初始化失败，请重试。")
-                return@launch
+
+            if (muted || (!allowBargeIn && ttsPlaying)) {
+                if (tracker.isSpeaking) tracker.reset()
+                onAmplitude(0f)
+                return@frame
             }
-            audioRecord = recorder
-            val aec = enableAcousticEchoCancellation(recorder.audioSessionId)
-            try {
-                recorder.startRecording()
-                val buffer = ByteArray(chunkSize)
-                while (isActive && active) {
-                    val read = recorder.read(buffer, 0, buffer.size)
-                    if (read < 0) throw IllegalStateException("AudioRecord read error: $read")
-                    if (read == 0) continue
 
-                    if (commitRequested.compareAndSet(true, false)) {
-                        tracker.commitCurrent()?.let { ready ->
-                            emitUtterance(ready, onUtterance)
-                        }
-                        continue
-                    }
-
-                    if (muted || (!allowBargeIn && ttsPlaying)) {
-                        if (tracker.isSpeaking) tracker.reset()
-                        onAmplitude(0f)
-                        continue
-                    }
-
-                    val amp = calculateRmsAmplitude(buffer, read)
-                    onAmplitude(amp)
-                    val mult = if (ttsPlaying) bargeInThresholdMultiplier else 1.0
-                    when (val event = tracker.onChunk(buffer, read, mult)) {
-                        LocalVadTracker.Event.None -> Unit
-                        LocalVadTracker.Event.SpeechStarted -> onSpeechStarted()
-                        is LocalVadTracker.Event.UtteranceReady -> emitUtterance(event, onUtterance)
-                    }
-                }
-            } catch (error: Exception) {
-                if (isActive && active) {
-                    Log.e(TAG, "VAD recording error cause=${error::class.simpleName}")
-                    onError("语音直听录音中断，请重试。")
-                }
-            } finally {
-                aec?.release()
-                synchronized(this@LocalVadAudioRecorder) {
-                    if (audioRecord === recorder) audioRecord = null
-                }
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
-                active = false
+            val amp = calculateRmsAmplitude(buffer, read)
+            onAmplitude(amp)
+            val mult = if (ttsPlaying) bargeInThresholdMultiplier else 1.0
+            when (val event = tracker.onChunk(buffer, read, mult)) {
+                LocalVadTracker.Event.None -> Unit
+                LocalVadTracker.Event.SpeechStarted -> onSpeechStarted()
+                is LocalVadTracker.Event.UtteranceReady -> emitUtterance(event, onUtterance)
             }
         }
     }
@@ -296,15 +234,8 @@ class LocalVadAudioRecorder(
     }
 
     fun stop() {
-        active = false
-        tracker.reset()
-        job?.cancel()
-        job = null
-        synchronized(this) {
-            runCatching { audioRecord?.stop() }
-            runCatching { audioRecord?.release() }
-            audioRecord = null
-        }
+        microphone.stop()
+        commitRequested.set(false)
     }
 
     fun dispose() {

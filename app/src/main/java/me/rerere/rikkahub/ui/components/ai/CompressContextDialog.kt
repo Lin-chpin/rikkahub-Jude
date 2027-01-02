@@ -39,7 +39,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.CompressionTimeMode
-import me.rerere.rikkahub.service.compressionTriggerExceedsChatWindow
 import me.rerere.rikkahub.data.model.AutoCompressConfig
 import me.rerere.rikkahub.service.CompressionContextBudget
 import me.rerere.rikkahub.ui.components.ui.RabbitLoadingIndicator
@@ -68,7 +67,7 @@ internal fun CompressContextDialog(
     var asDefault by remember { mutableStateOf(initialAsDefault) }
     var keepRecentMessages by remember { mutableStateOf(autoCompressConfig?.keepRecentMessages?.toString().orEmpty()) }
     var triggerTokensK by remember {
-        mutableStateOf(autoCompressConfig?.triggerTokens?.takeIf { it > 0 }?.let { (it / 1000).toString() }.orEmpty())
+        mutableStateOf(autoCompressConfig?.triggerTokens?.takeIf { it > 0 }?.let(::exactCompressionK).orEmpty())
     }
     var manualContextTokensK by remember {
         mutableStateOf(initialCompressionContextTokensK(manualContextLength, suggestedContextTokens, forceShowManualContextField))
@@ -83,7 +82,10 @@ internal fun CompressContextDialog(
         manualContextTokensK = manualContextTokensK,
         minimumContextTokensK = minimumContextTokensK,
         triggerTokensK = triggerTokensK,
+        chatModelWindow = chatModelWindow,
+        usesChatModel = budget.usesChatModel,
     )
+    val displayedTrigger = validation.triggerTokens?.takeUnless { validation.triggerTokensError } ?: triggerTokens
 
     fun submit(compressNow: Boolean) {
         showErrors = true
@@ -133,8 +135,8 @@ internal fun CompressContextDialog(
                         Text(
                             stringResource(
                                 R.string.compression_context_usage,
-                                formatCompressionTokens(usedTokens), formatCompressionTokens(triggerTokens.toLong()),
-                                compressionUsagePercent(usedTokens, triggerTokens),
+                                formatCompressionTokens(usedTokens), exactCompressionK(displayedTrigger) + "k",
+                                compressionUsagePercent(usedTokens, displayedTrigger),
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -199,21 +201,17 @@ internal fun CompressContextDialog(
                         value = triggerTokensK,
                         onValueChange = { triggerTokensK = it },
                         label = { Text(stringResource(R.string.compression_context_trigger_label) + " *") },
-                        placeholder = { Text((triggerTokens / 1000).toString()) },
-                        supportingText = {
-                            Text(stringResource(
-                                if (showErrors && validation.triggerTokensError) R.string.compression_context_trigger_error
-                                else R.string.compression_context_trigger_hint,
-                            ), style = MaterialTheme.typography.bodySmall)
-                        },
-                        isError = showErrors && validation.triggerTokensError,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        placeholder = { Text(exactCompressionK(triggerTokens)) },
+                        isError = validation.exceedsMaximum || (showErrors && validation.triggerTokensError),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (compressionTriggerExceedsChatWindow(validation.triggerTokens, if (budget.usesChatModel) validation.manualContextTokens else chatModelWindow)) {
-                        Text(stringResource(R.string.compression_trigger_window_warning), color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall)
+                    if (validation.exceedsMaximum || (showErrors && validation.triggerTokensError)) {
+                        val message = if (validation.exceedsMaximum) {
+                            stringResource(R.string.compression_trigger_maximum, exactCompressionK(requireNotNull(validation.maximumTrigger)))
+                        } else stringResource(R.string.compression_context_trigger_error, exactCompressionK(validation.minimumTrigger))
+                        Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     OutlinedTextField(
                         value = keepRecentMessages,
@@ -240,8 +238,9 @@ internal fun CompressContextDialog(
                 if (!required) TextButton(onClick = { currentJob?.cancel(); currentJob = null }) { Text(stringResource(R.string.cancel)) }
             } else {
                 Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = !busy && selectedTimeMode != null, onClick = { submit(false) }) { Text(stringResource(R.string.chat_page_save)) }
-                    TextButton(enabled = !busy && selectedTimeMode != null, onClick = { submit(true) }) { Text(stringResource(R.string.compression_run_now)) }
+                    val canSubmit = !busy && selectedTimeMode != null && !validation.exceedsMaximum
+                    TextButton(enabled = canSubmit, onClick = { submit(false) }) { Text(stringResource(R.string.chat_page_save)) }
+                    TextButton(enabled = canSubmit, onClick = { submit(true) }) { Text(stringResource(R.string.compression_run_now)) }
                 }
             }
         },

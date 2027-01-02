@@ -1,0 +1,4 @@
+<resources>
+    <string name="code_preview_source">Source</string>
+    <string name="code_preview_fullscreen">Fullscreen</string>
+</resources>

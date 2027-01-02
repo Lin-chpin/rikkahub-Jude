@@ -59,7 +59,7 @@ class VoiceCallAudioInputTest {
         val error = runCatching {
             fallback.generate { asText ->
                 assertFalse(asText)
-                val current = currentAudioMessage(input, "Normal", 0)
+                val current = currentAudioMessage(input, "Normal")
                 val projected = projectAudioParts(input, true, current?.id) { _, _ -> "旧转写" }
                 notifyDirectAudioRequest(projected.messages, projected.directUrl) { fallback.beginDirectRequest() }
                 throw rejection

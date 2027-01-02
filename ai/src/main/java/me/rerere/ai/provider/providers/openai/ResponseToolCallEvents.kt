@@ -85,8 +85,8 @@ internal class ResponseToolCallEvents {
             }
             // Some compatible servers omit arguments on .done; use the received fragments instead.
             val arguments = call.finalArguments ?: (call.initialArguments + call.deltas)
-            check(runCatching { Json.parseToJsonElement(arguments) is JsonObject }.getOrDefault(false)) {
-                "Responses function call arguments missing or invalid"
+            check(arguments.isBlank() || runCatching { Json.parseToJsonElement(arguments) is JsonObject }.getOrDefault(false)) {
+                "Responses function call arguments invalid"
             }
             UIMessagePart.Tool(toolCallId = callId, toolName = name, input = arguments, metadata = call.metadata)
         }

@@ -21,6 +21,9 @@ enum class DiagnosticEventKind {
     AI_REQUEST,
     PROVIDER_FAILURE,
     COMPRESSION_STAGE,
+    EMERGENT_RECALL,
+    SUMMARY_OVERLAP,
+    MOMENTS_REPLY,
     VOICE_CALL_FLOW,
     MINIMAX_SPEECH,
     MCP_POLLING,
@@ -193,6 +196,8 @@ enum class DiagnosticField {
     PROVIDER_CODE,
     PACKET_STATUS,
     INPUT_TOKENS,
+    ESTIMATED_TOKENS,
+    TRIGGER_TOKENS,
     CACHED_TOKENS,
     CONVERSATION_TAG,
     TOOL_NAME,
@@ -395,6 +400,28 @@ internal fun sanitizeFields(
         (stage == "tool_execution" || stage == "generation_summary")
     fields.forEach { (field, value) ->
         if (field !in allowed) return@forEach
+        if (kind == DiagnosticEventKind.EMERGENT_RECALL || kind == DiagnosticEventKind.SUMMARY_OVERLAP) {
+            val code = (value as? DiagnosticValue.EnumValue)?.value ?: return@forEach
+            val valid = when (field) {
+                DiagnosticField.REASON -> code in setOf("embedding_timeout", "embedding_failed", "embedding_unconfigured")
+                DiagnosticField.STAGE -> code in setOf("mcp_task", "voice_call")
+                DiagnosticField.RESULT -> code in setOf("rewritten", "kept_overlap")
+                else -> false
+            }
+            if (valid) put(field, JsonPrimitive(code))
+            return@forEach
+        }
+        if (kind == DiagnosticEventKind.COMPRESSION_STAGE) {
+            val label = (value as? DiagnosticValue.EnumValue)?.value
+            if (field == DiagnosticField.SOURCE) {
+                if (label in setOf("manual", "pre_send_auto", "mid_turn_auto")) put(field, JsonPrimitive(label))
+                return@forEach
+            }
+            if (field == DiagnosticField.RESULT && label in setOf("success", "failed", "cancelled")) {
+                put(field, JsonPrimitive(label))
+                return@forEach
+            }
+        }
         if (!toolStage && field in TOOL_CONTEXT_FIELDS) return@forEach
         val sanitized = sanitizeValue(field, value, taskSummaryFailed) ?: return@forEach
         if (!toolStage && field == DiagnosticField.FAILURE_STAGE && sanitized.content in TOOL_FAILURE_STAGES) return@forEach
@@ -603,7 +630,13 @@ private fun fieldsAllowedFor(kind: DiagnosticEventKind): Set<DiagnosticField> = 
         DiagnosticField.MCP_TOOL_COUNT,
         DiagnosticField.EXCEPTION_TYPES,
     )
+    DiagnosticEventKind.EMERGENT_RECALL -> setOf(DiagnosticField.REASON)
+    DiagnosticEventKind.MOMENTS_REPLY -> setOf(DiagnosticField.EXCEPTION_TYPES)
+    DiagnosticEventKind.SUMMARY_OVERLAP -> setOf(DiagnosticField.STAGE, DiagnosticField.RESULT)
     DiagnosticEventKind.COMPRESSION_STAGE -> setOf(
+        DiagnosticField.SOURCE,
+        DiagnosticField.ESTIMATED_TOKENS,
+        DiagnosticField.TRIGGER_TOKENS,
         DiagnosticField.STAGE,
         DiagnosticField.STATE,
         DiagnosticField.STATUS,
@@ -866,6 +899,8 @@ private fun sanitizeValue(
     DiagnosticField.IGNORED_FRAMES,
     DiagnosticField.PARSED_TOOL_CALLS,
     DiagnosticField.OUTPUT_PARTS,
+    DiagnosticField.ESTIMATED_TOKENS,
+    DiagnosticField.TRIGGER_TOKENS,
     -> (value as? DiagnosticValue.NumberValue)?.value?.takeIf { it >= 0 }?.let(::JsonPrimitive)
 
     DiagnosticField.VIOLATION_COUNT,

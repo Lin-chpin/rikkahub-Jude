@@ -141,7 +141,8 @@ class CompressionPreferencesTest {
         val settings = Settings()
         val budget = resolveCompressionContextBudget(settings, null, custom)
         assertEquals(90_000, budget.modelContextTokens)
-        assertEquals(60_000, effectiveAutoCompressionTriggerTokens(budget, 50_000, custom))
+        assertEquals(50_000, effectiveAutoCompressionTriggerTokens(budget, 50_000, custom))
+        assertEquals(60_000, effectiveAutoCompressionTriggerTokens(budget, null, custom))
         assertFalse(budget.showUnknownHintBadge)
         assertEquals(128_000, resolveCompressionContextBudget(settings, null).modelContextTokens)
     }

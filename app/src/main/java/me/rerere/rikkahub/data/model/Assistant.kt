@@ -152,12 +152,6 @@ fun String.replaceRegexes(
     }
 }
 
-fun Assistant.hasScriptedLorebookHtml(lorebooks: List<Lorebook>): Boolean = lorebooks
-    .asSequence()
-    .filter { it.enabled && it.id in lorebookIds }
-    .flatMap { it.responseRegexes.asSequence() }
-    .any { it.enabled && it.replaceString.contains("<!DOCTYPE html", ignoreCase = true) && it.replaceString.contains("<script", ignoreCase = true) }
-
 /**
  * 注入位置
  */

@@ -87,6 +87,13 @@ class RikkaHubApp : Application() {
             workManagerFactory()
             modules(appModule, viewModelModule, dataSourceModule, repositoryModule)
         }
+        if (filesDir.resolve(".managed-restore").exists()) {
+            runBlocking(Dispatchers.IO) {
+                get<FilesManager>().recoverManagedFiles {
+                    get<SettingsStore>().replaceImportedSettings(JsonInstant.decodeFromString(it))
+                }
+            }
+        }
         this.createNotificationChannel()
         registerActivityLifecycleCallbacks(HeartbeatCallForegroundObserver(this))
         get<MomentsNotifications>().createChannels()
@@ -184,9 +191,10 @@ class RikkaHubApp : Application() {
                     it.source == "ai_tool" && it.lockedUntilMillis > System.currentTimeMillis()
                 }
                 if (settings.usageReminderConfig.rules.any { it.enabled } || hasAiLock) {
-                    UsageReminderService.sync(this@RikkaHubApp, settings.usageReminderConfig)
+                    UsageReminderService.sync(this@RikkaHubApp, settings.usageReminderConfig, settings.usageReminderState)
                 }
             }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
                 Log.e(TAG, "startUsageReminderIfEnabled failed", it)
             }
         }

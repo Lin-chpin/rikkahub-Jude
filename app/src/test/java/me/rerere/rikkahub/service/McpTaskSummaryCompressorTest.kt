@@ -523,7 +523,6 @@ class McpTaskSummaryCompressorTest {
     private suspend fun failedCompressionCalls(
         category: String,
         task: McpTaskRecord = ended,
-        references: CompressionKnownContextData = known,
         recompressed: Boolean = false,
         generate: () -> String?,
     ): Int {
@@ -534,7 +533,7 @@ class McpTaskSummaryCompressorTest {
             summarizeMcpTaskRecord(
                 latest, task.taskId, task,
                 generate = { source, stats ->
-                    compressMcpTask(source, speakers, references, stats = stats) {
+                    compressMcpTask(source, speakers, known, stats = stats) {
                         calls++
                         generate()
                     }
@@ -626,7 +625,7 @@ class McpTaskSummaryCompressorTest {
     }
 
     @Test
-    fun removesMemoryOverlapAndRejectsPersistentDuplicates() = runBlocking {
+    fun rewritesMemoryOverlapOnceAndKeepsNewDetails() = runBlocking {
         val memory = MemoryDedupeTarget(false, "路线", emptyList(), "周末固定乘地铁去图书馆")
         val references = known.copy(dedupeTargets = listOf(memory))
         val duplicate = "- 路线：周末固定乘地铁去图书馆"
@@ -638,9 +637,11 @@ class McpTaskSummaryCompressorTest {
         assertEquals(2, calls)
         assertEquals("- 构建：通过", clean)
         assertTrue(stats.recompressed)
-        val attempts = failedCompressionCalls("memory_overlap", references = references, recompressed = true) {
-            duplicate
+        calls = 0
+        val rewritten = compressMcpTask(record, speakers, references) {
+            if (++calls == 1) duplicate else "$duplicate，改到九点"
         }
-        assertEquals(2, attempts)
+        assertEquals(2, calls)
+        assertEquals("$duplicate，改到九点", rewritten)
     }
 }

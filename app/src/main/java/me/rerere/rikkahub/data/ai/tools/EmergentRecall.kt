@@ -11,6 +11,10 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticLogStore
+import me.rerere.common.android.DiagnosticValue
 import me.rerere.rikkahub.data.ai.transformers.resolveEffectiveLorebookIds
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -72,18 +76,57 @@ internal suspend fun chooseMemories(
     return ids.orEmpty().mapNotNull { allowed[(it as? JsonPrimitive)?.contentOrNull]?.id }.distinct().take(3).toSet()
 }
 
-internal suspend fun boundedRecall(timeout: Long = 1900, block: suspend () -> Set<Uuid>): Set<Uuid> {
-    // A provider may block in native I/O even after cancellation. Never join it on the chat path.
+// Some providers block on native I/O. A timeout must not join the worker on the chat path.
+private suspend fun <T : Any> timedRecall(timeout: Long, block: suspend () -> T): T? {
+    currentCoroutineContext().ensureActive()
     val worker = CoroutineScope(Dispatchers.IO).async { block() }
     return try {
-        withTimeoutOrNull(timeout) { worker.await() }.orEmpty()
-    } catch (_: Exception) {
-        currentCoroutineContext().ensureActive()
-        emptySet()
+        withTimeoutOrNull(timeout) { worker.await() }
     } finally {
         worker.cancel()
     }
 }
+
+internal suspend fun boundedRecall(timeout: Long = 1900, block: suspend () -> Set<Uuid>): Set<Uuid> =
+    try {
+        timedRecall(timeout, block).orEmpty()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        emptySet()
+    }
+
+private fun recordRecallFallback(reason: String) {
+    DiagnosticLogStore.record(
+        DiagnosticEventKind.EMERGENT_RECALL,
+        mapOf(DiagnosticField.REASON to DiagnosticValue.EnumValue(reason)),
+    )
+}
+
+// Leave time for the final model selection within the overall recall deadline.
+internal suspend fun shortlistMemories(
+    query: String,
+    entries: List<RegexInjection>,
+    timeout: Long = 700,
+    onFallback: (String) -> Unit = ::recordRecallFallback,
+    search: suspend () -> List<RegexInjection>,
+): List<RegexInjection> {
+    val reason = try {
+        timedRecall(timeout, search)?.let { return it }
+        "embedding_timeout"
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        "embedding_failed"
+    }
+    onFallback(reason)
+    return lexicalMemories(query, entries)
+}
+
+internal fun RegexInjection.isRecallCandidate(modelId: String): Boolean =
+    !constantActive && copy(constantActive = true).isTriggered("", modelId)
 
 internal class EmergentRecall(private val context: Context, private val providers: ProviderManager) {
     private val warned = AtomicBoolean()
@@ -98,18 +141,19 @@ internal class EmergentRecall(private val context: Context, private val provider
             val ids = resolveEffectiveLorebookIds(assistant, settings.lorebooks, conversationId, selected, custom)
             val entries = settings.lorebooks.asSequence()
                 .filter { it.id in ids && it.emergentMemoryOwnerKey != null }
-                .flatMap { it.entries }.filter { it.copy(constantActive = true).isTriggered("", model.modelId) }
+                .flatMap { it.entries }.filter { it.isRecallCandidate(model.modelId) }
                 .distinctBy { it.id }.toList()
             chooseMemories(query, entries, shortlist = {
                 val target = resolveMcpToolSemanticTarget(settings)
                 if (target == null) {
+                    recordRecallFallback("embedding_unconfigured")
                     if (warned.compareAndSet(false, true)) withContext(Dispatchers.Main) {
                         Toast.makeText(context, "浮现记忆已超过 100 条，当前使用本地关键词粗筛。请前往「默认模型 → MCP 语义检索」填写 Embedding 模型。", Toast.LENGTH_LONG).show()
                     }
                     lexicalMemories(query, entries)
                 } else {
                     warned.set(false)
-                    index.search(query, entries, target, providers)
+                    shortlistMemories(query, entries) { index.search(query, entries, target, providers) }
                 }
             }) { prompt ->
                 CompressionTextGenerator(providers, settings, chatModel = model).generateRecallPrompt(prompt)

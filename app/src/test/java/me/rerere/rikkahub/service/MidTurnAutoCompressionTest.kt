@@ -19,6 +19,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MidTurnAutoCompressionTest {
+    @Test fun largeMixedToolResultOnlyTriggersAtTheSavedThreshold() = runBlocking {
+        val large = model.copy(contextLength = 272_000)
+        val configured = assistant.copy(
+            allowConversationSystemPrompt = false,
+            autoCompressConfig = AutoCompressConfig(triggerTokens = 150_000, keepRecentMessages = 2),
+        )
+        val text = """{"data":"${"a".repeat(147_589)}"}""" + "中".repeat(20_400)
+        assertEquals(168_000, text.length)
+        val largeTool = tool.copy(output = listOf(UIMessagePart.Text(text)))
+        val cost = estimateToolOutputsTokens(listOf(largeTool))
+        assertEquals(46_402L, cost)
+        for (usage in listOf(99_500, 103_597, 103_598)) {
+            val fixture = Fixture(configured, old + user)
+            val step = reply.copy(parts = listOf(largeTool), usage = TokenUsage(promptTokens = usage))
+            coordinator(fixture, chatModel = large).afterToolsStep(0, old + user + step, listOf(largeTool))
+            assertEquals(if (usage + cost >= 150_000L) 1 else 0, fixture.compressed)
+        }
+    }
+
     private val model = Model(modelId = "test", contextLength = 10_000)
     private val assistant = Assistant(chatModelId = model.id, autoCompressConfig = AutoCompressConfig(keepRecentMessages = 2))
     private val settings = Settings(providers = listOf(ProviderSetting.OpenAI(models = listOf(model))))
@@ -37,8 +56,10 @@ class MidTurnAutoCompressionTest {
         val failures = mutableListOf<Throwable>()
     }
 
-    private fun coordinator(fixture: Fixture, initial: List<UIMessage> = fixture.conversation.messagesForGeneration()) = MidTurnAutoCompression(
-        settings, fixture.assistant, initial,
+    private fun coordinator(
+        fixture: Fixture, initial: List<UIMessage> = fixture.conversation.messagesForGeneration(), chatModel: Model = model,
+    ) = MidTurnAutoCompression(
+        settings.copy(providers = listOf(ProviderSetting.OpenAI(models = listOf(chatModel)))), fixture.assistant, initial,
         publish = { fixture.conversation = fixture.projection.publish(fixture.conversation, it, System.nanoTime(), force = true) },
         currentConversation = { fixture.conversation }, persist = { fixture.persisted++ },
         compress = { plan, _, protected ->

@@ -9,10 +9,39 @@ import me.rerere.usagetracker.UsageReminderLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertNull
 import org.junit.Test
 import kotlin.uuid.Uuid
 
 class SettingsUpdateTest {
+    @Test
+    fun freshToggleReusesNestedSettingsAndPreservesReadFailureGuard() {
+        val current = Settings(assistants = listOf(Assistant(name = "original")), modeInjectionFoldersDecodeFailed = true)
+        val requested = current.withUpdateBaseline().copy(
+            enableWebSearch = true,
+            modeInjectionFoldersDecodeFailed = false,
+        )
+        val merged = mergeSettingsUpdate(current, requested)
+
+        assertSame(current.assistants, merged.assistants)
+        assertTrue(merged.enableWebSearch)
+        assertTrue(merged.modeInjectionFoldersDecodeFailed)
+        assertNull(merged.updateBaseline)
+    }
+
+    @Test
+    fun freshDisplayedAssistantIsNotAGlobalSelection() {
+        val global = Assistant(id = Uuid.random())
+        val displayed = Assistant(id = Uuid.random())
+        val current = Settings(assistantId = global.id, assistants = listOf(global, displayed))
+        val requested = current.withUpdateBaseline().withDisplayedAssistant(displayed.id).copy(enableWebSearch = true)
+        val merged = mergeSettingsUpdate(current, requested)
+
+        assertEquals(global.id, merged.assistantId)
+        assertTrue(merged.enableWebSearch)
+    }
+
     @Test
     fun staleUiCopyKeepsNewLocksAndUnrelatedNestedPreferences() {
         val baseline = Settings().withUpdateBaseline()

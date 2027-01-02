@@ -18,6 +18,24 @@ import me.rerere.rikkahub.data.voice.chatVoiceReplyError
 import me.rerere.rikkahub.data.voice.isStandaloneVoiceCallRecord
 
 internal class ConversationCompressionDiagnosticsRecorder {
+    fun recordCompression(
+        source: CompressionSource,
+        estimatedTokens: Long,
+        triggerTokens: Int,
+        count: Int,
+        durationMs: Long,
+        result: String,
+    ) {
+        DiagnosticLogStore.record(DiagnosticEventKind.COMPRESSION_STAGE, mapOf(
+            DiagnosticField.SOURCE to DiagnosticValue.EnumValue(source.name.lowercase()),
+            DiagnosticField.ESTIMATED_TOKENS to DiagnosticValue.NumberValue(estimatedTokens),
+            DiagnosticField.TRIGGER_TOKENS to DiagnosticValue.NumberValue(triggerTokens.toLong()),
+            DiagnosticField.COUNT to DiagnosticValue.NumberValue(count.toLong()),
+            DiagnosticField.DURATION_MS to DiagnosticValue.NumberValue(durationMs),
+            DiagnosticField.RESULT to DiagnosticValue.EnumValue(result),
+        ))
+    }
+
     fun recordFailure(stage: String, error: Throwable? = null) {
         if (error is CancellationException) return
         DiagnosticLogStore.record(

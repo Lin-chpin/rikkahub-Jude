@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,19 +26,17 @@ class UsageReminderBootReceiver : BroadcastReceiver() {
 
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-            runCatching {
+            try {
                 val settingsStore = KoinJavaComponent.get<SettingsStore>(SettingsStore::class.java)
                 val settings = settingsStore.settingsFlowRaw.first()
-                val hasActiveLock = settings.usageReminderState.allLocks().values.any {
-                    it.source == "ai_tool" && it.lockedUntilMillis > System.currentTimeMillis()
-                }
-                if (settings.usageReminderConfig.rules.any { it.enabled } || hasActiveLock) {
-                    UsageReminderService.sync(context.applicationContext, settings.usageReminderConfig)
-                }
-            }.onFailure {
-                Log.e(USAGE_REMINDER_BOOT_TAG, "Failed to restore usage reminder monitor", it)
+                UsageReminderService.sync(context.applicationContext, settings.usageReminderConfig, settings.usageReminderState)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.e(USAGE_REMINDER_BOOT_TAG, "Failed to restore usage reminder monitor", failure)
+            } finally {
+                pendingResult.finish()
             }
-            pendingResult.finish()
         }
     }
 }

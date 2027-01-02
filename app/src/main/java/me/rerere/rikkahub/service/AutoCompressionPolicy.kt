@@ -88,7 +88,7 @@ internal fun AutoCompressConfig.withSavedWindow(
     else -> this
 }
 
-private fun modelContextSafetyTriggerTokens(window: Int): Int {
+internal fun modelContextSafetyTriggerTokens(window: Int): Int {
     val proportionalLimit = (window * AUTO_COMPRESS_SAFETY_RATIO).toInt().coerceAtLeast(1)
     val trigger = minOf(proportionalLimit, window - MIN_RESERVED_HEADROOM_TOKENS)
         .coerceAtLeast(MIN_AUTO_COMPRESS_TRIGGER_TOKENS)
@@ -107,10 +107,13 @@ internal fun effectiveAutoCompressionTriggerTokens(
     chatModelSafetyTriggerTokens: Int?,
     config: AutoCompressConfig? = null,
 ): Int {
-    // The compression model can split its input. Its capacity must not override a user's trigger.
-    return config?.triggerTokens?.takeIf { it > 0 }
-        ?: chatModelSafetyTriggerTokens?.takeIf { it > 0 }
-        ?: budget.autoCompressTriggerTokens
+    // The summarizer can split input. Only the chat window limits a saved threshold after a model switch.
+    val maximum = listOfNotNull(
+        budget.chatWindow?.let(::modelContextSafetyTriggerTokens),
+        chatModelSafetyTriggerTokens?.takeIf { it > 0 },
+    ).minOrNull() ?: if (budget.usesChatModel) budget.autoCompressTriggerTokens
+        else modelContextSafetyTriggerTokens(DEFAULT_FALLBACK_MODEL_CONTEXT_TOKENS)
+    return config?.triggerTokens?.takeIf { it > 0 }?.coerceAtMost(maximum) ?: maximum
 }
 
 internal fun compressionTriggerExceedsChatWindow(
@@ -119,10 +122,15 @@ internal fun compressionTriggerExceedsChatWindow(
 ): Boolean {
     val trigger = triggerTokens?.takeIf { it > 0 } ?: return false
     val window = chatModelWindowTokens?.takeIf { it > 0 } ?: return false
-    return trigger >= window
+    return trigger > modelContextSafetyTriggerTokens(window)
 }
 
-internal data class AutoCompressionPlan(val keepRecentMessages: Int, val compressVisibleNodes: Boolean)
+internal data class AutoCompressionPlan(
+    val keepRecentMessages: Int,
+    val compressVisibleNodes: Boolean,
+    val estimatedTokens: Long,
+    val triggerTokens: Int,
+)
 
 internal fun autoCompressionPlan(
     conversation: Conversation,
@@ -130,19 +138,21 @@ internal fun autoCompressionPlan(
     budget: CompressionContextBudget,
     chatModelSafetyTriggerTokens: Int? = null,
     fixedOverheadTokens: Long = 0L,
+    context: android.content.Context? = null,
 ): AutoCompressionPlan? {
     val keep = config?.keepRecentMessages?.takeIf { it > 0 } ?: DEFAULT_AUTO_COMPRESS_KEEP_RECENT
     val threshold = effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)
-    val triggered = conversation.visibleMessageNodes.count { it.currentMessage.mcpTaskReplySource() == null } > keep &&
-        currentCompressionContextTokens(conversation, fixedOverheadTokens) >= threshold
-    if (!triggered) return null
-    return AutoCompressionPlan(keep, compressVisibleNodes = triggered)
+    if (conversation.visibleMessageNodes.count { it.currentMessage.mcpTaskReplySource() == null } <= keep) return null
+    val estimated = currentCompressionContextTokens(conversation, fixedOverheadTokens, context)
+    if (estimated < threshold) return null
+    return AutoCompressionPlan(keep, true, estimated, threshold)
 }
 
 internal fun estimateStaticContextOverheadTokens(
     settings: Settings,
     assistant: Assistant,
     conversation: Conversation,
+    context: android.content.Context? = null,
 ): Long {
     var total = 0L
     val systemPrompt = if (assistant.allowConversationSystemPrompt && !conversation.customSystemPrompt.isNullOrBlank()) {
@@ -151,7 +161,7 @@ internal fun estimateStaticContextOverheadTokens(
         assistant.systemPrompt
     }
     if (systemPrompt.isNotBlank()) total += estimateCompressionTokens(systemPrompt)
-    total += assistant.presetMessages.sumOf { estimateContextMessageTokens(it).toLong() }
+    total += assistant.presetMessages.sumOf { estimateContextMessageTokens(it, context).toLong() }
 
     val activeModeIds = if (assistant.allowConversationPromptInjection && conversation.modeInjectionIds.isNotEmpty()) {
         conversation.modeInjectionIds
@@ -205,6 +215,7 @@ internal fun estimateStaticContextOverheadTokens(
 internal fun currentCompressionContextTokens(
     conversation: Conversation,
     fixedOverheadTokens: Long = 0L,
+    context: android.content.Context? = null,
 ): Long {
     val messages = conversation.visibleMessageNodes.mapNotNull {
         it.currentMessage.takeIf { message -> message.mcpTaskReplySource() == null }
@@ -219,17 +230,17 @@ internal fun currentCompressionContextTokens(
         val usage = requireNotNull(messages[lastUsageIndex].usage)
         // TokenUsage.merge stores the last request snapshot, not the sum of tool continuations.
         return usage.promptTokens.coerceAtLeast(0).toLong() + usage.completionTokens.coerceAtLeast(0) +
-            messages.drop(lastUsageIndex + 1).sumOf { estimateContextMessageTokens(it).toLong() }
+            messages.drop(lastUsageIndex + 1).sumOf { estimateContextMessageTokens(it, context).toLong() }
     }
     return fixedOverheadTokens.coerceAtLeast(0L) +
-        messages.sumOf { estimateContextMessageTokens(it).toLong() } +
+        messages.sumOf { estimateContextMessageTokens(it, context).toLong() } +
         conversation.compressedSummary?.takeIf { it.isNotBlank() }?.let(::estimateCompressionTokens).orZero()
 }
 
-internal fun estimateToolOutputsTokens(executedTools: List<UIMessagePart.Tool>): Long =
+internal fun estimateToolOutputsTokens(executedTools: List<UIMessagePart.Tool>, context: android.content.Context? = null): Long =
     executedTools.sumOf { tool ->
         val nameTokens = if (tool.toolName.isBlank()) 0 else estimateCompressionTokens(tool.toolName)
-        nameTokens.toLong() + tool.output.sumOf(::estimateContextPartTokens)
+        nameTokens.toLong() + tool.output.sumOf { estimateContextPartTokens(it, context) }
     }
 
 internal fun midTurnCompressionPlan(
@@ -240,6 +251,7 @@ internal fun midTurnCompressionPlan(
     chatModelWindowTokens: Int? = null,
     executedToolsInStep: List<UIMessagePart.Tool>,
     fixedOverheadTokens: Long = 0L,
+    context: android.content.Context? = null,
 ): AutoCompressionPlan? {
     val visible = conversation.visibleMessageNodes.filter { it.currentMessage.mcpTaskReplySource() == null }
     val visibleCount = visible.size
@@ -252,36 +264,51 @@ internal fun midTurnCompressionPlan(
     // already reads the completed parts, so adding them a second time would overestimate.
     val hasCurrentUsage = latest?.role == MessageRole.ASSISTANT &&
         latestUsage?.promptTokensReported == true && latestUsage.contextVersion == contextVersion
-    val estimated = currentCompressionContextTokens(conversation, fixedOverheadTokens) +
-        if (hasCurrentUsage) estimateToolOutputsTokens(executedToolsInStep) else 0L
-    if (estimated < effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)) return null
-    if (visibleCount > keep) return AutoCompressionPlan(keep, compressVisibleNodes = true)
+    val estimated = currentCompressionContextTokens(conversation, fixedOverheadTokens, context) +
+        if (hasCurrentUsage) estimateToolOutputsTokens(executedToolsInStep, context) else 0L
+    val threshold = effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens, config)
+    if (estimated < threshold) return null
+    if (visibleCount > keep) return AutoCompressionPlan(keep, true, estimated, threshold)
     val physicalWindow = minOf(budget.modelContextTokens, chatModelWindowTokens ?: budget.modelContextTokens)
     if (estimated < (physicalWindow * 0.95).toLong()) return null
-    return AutoCompressionPlan((visibleCount / 2).coerceIn(2, visibleCount - 1), compressVisibleNodes = true)
+    return AutoCompressionPlan((visibleCount / 2).coerceIn(2, visibleCount - 1), true, estimated, threshold)
 }
 
-private fun estimateContextMessageTokens(message: UIMessage): Int =
-    message.parts.sumOf(::estimateContextPartTokens)
+// Only used for missing chat usage. Summary splitting retains its conservative hard-budget estimator.
+internal fun estimateChatTextTokens(text: String): Int {
+    var ascii = 0L
+    var han = 0L
+    var other = 0L
+    for (char in text) when {
+        char.code <= 0x7f -> ascii++
+        char in '\u3400'..'\u9fff' -> han++
+        else -> other++
+    }
+    // Approximate long code/JSON at 4.5 characters per token and Han text at 1.5.
+    return (other + (ascii * 2 + han * 6 + 8) / 9).toInt()
+}
 
-private fun estimateContextPartTokens(part: UIMessagePart): Int = when (part) {
-    is UIMessagePart.Text -> if (part.text.isEmpty()) 0 else estimateCompressionTokens(part.text)
+private fun estimateContextMessageTokens(message: UIMessage, context: android.content.Context?): Int =
+    message.parts.sumOf { estimateContextPartTokens(it, context) }
+
+private fun estimateContextPartTokens(part: UIMessagePart, context: android.content.Context?): Int = when (part) {
+    is UIMessagePart.Text -> estimateChatTextTokens(part.text)
     is UIMessagePart.Tool -> {
         val nameTokens = if (part.toolName.isEmpty()) 0 else estimateCompressionTokens(part.toolName)
-        val inputTokens = if (part.input.isEmpty()) 0 else estimateCompressionTokens(part.input)
-        nameTokens + inputTokens + part.output.sumOf(::estimateContextPartTokens)
+        val inputTokens = estimateChatTextTokens(part.input)
+        nameTokens + inputTokens + part.output.sumOf { estimateContextPartTokens(it, context) }
     }
     is UIMessagePart.ToolCall -> {
         val nameTokens = if (part.toolName.isEmpty()) 0 else estimateCompressionTokens(part.toolName)
-        val argTokens = if (part.arguments.isEmpty()) 0 else estimateCompressionTokens(part.arguments)
+        val argTokens = estimateChatTextTokens(part.arguments)
         nameTokens + argTokens
     }
     is UIMessagePart.ToolResult -> {
         val nameTokens = if (part.toolName.isEmpty()) 0 else estimateCompressionTokens(part.toolName)
-        nameTokens + estimateCompressionTokens(part.content.toString())
+        nameTokens + estimateChatTextTokens(part.content.toString())
     }
     is UIMessagePart.Document -> if (part.fileName.isEmpty()) 0 else estimateCompressionTokens(part.fileName)
-    is UIMessagePart.Audio -> estimateAudioPartTokens(part)
+    is UIMessagePart.Audio -> estimateAudioPartTokens(part, context)
     // Historical reasoning chains, internal metadata/signatures, and binary media URIs are not sent as plain text.
     is UIMessagePart.Reasoning,
     is UIMessagePart.Image,
@@ -290,8 +317,8 @@ private fun estimateContextPartTokens(part: UIMessagePart): Int = when (part) {
     -> 0
 }
 
-private fun estimateAudioPartTokens(part: UIMessagePart.Audio): Int {
-    val cached = me.rerere.rikkahub.data.voice.AudioTranscriptCache.getTranscriptSync(null, part.url)
+private fun estimateAudioPartTokens(part: UIMessagePart.Audio, context: android.content.Context?): Int {
+    val cached = me.rerere.rikkahub.data.voice.AudioTranscriptCache.getTranscriptSync(context, part.url)
     if (!cached.isNullOrBlank()) return estimateCompressionTokens(cached)
     val file = runCatching {
         if (part.url.startsWith("file://")) java.io.File(java.net.URI(part.url)) else null

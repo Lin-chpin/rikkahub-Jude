@@ -41,6 +41,12 @@ class InteractiveWidgetHtmlBuilderTest {
     }
 
     @Test
+    fun policyPrecedesScriptsEvenWithAMisplacedHead() {
+        val html = buildInteractiveWidgetHtml("<script>run()</script><head></head>", sampleTheme)
+        assertTrue(html.indexOf("Content-Security-Policy") in 1 until html.indexOf("run()"))
+    }
+
+    @Test
     fun fragmentAndDocumentUseStandardsModeForShrinkingAfterScroll() {
         for (input in listOf("<div>hi</div>", "<html><body>hi</body></html>",
             "<!DOCTYPE html><html><head></head><body>hi</body></html>")) {

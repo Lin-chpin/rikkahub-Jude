@@ -388,6 +388,17 @@ class ResponseApiCodexTest {
     }
 
     @Test
+    fun missingAssistantImageNeverAddsUserInputOrAnEmptyItem() {
+        val missing = UIMessagePart.Image("invalid:gone")
+        val items = ResponseAPI(OkHttpClient()).buildMessages(listOf(
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(missing)),
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(missing, UIMessagePart.Text("answer"))),
+        ))
+        val content = items.single().jsonObject.getValue("content").jsonArray
+        assertEquals("output_text", content.single().jsonObject.getValue("type").jsonPrimitive.content)
+    }
+
+    @Test
     fun `Codex keeps encrypted reasoning history and requests encrypted content`() {
         val body = ResponseAPI(okhttp3.OkHttpClient()).buildRequestBody(
             providerSetting = ProviderSetting.OpenAI(authType = OpenAIAuthType.CHATGPT_SUBSCRIPTION),
@@ -395,6 +406,8 @@ class ResponseApiCodexTest {
                 UIMessage(
                     role = MessageRole.ASSISTANT,
                     parts = listOf(
+                        UIMessagePart.Reasoning("foreign"),
+                        UIMessagePart.Reasoning("bad", metadata = buildJsonObject { put("encrypted_content", "null") }),
                         UIMessagePart.Reasoning(
                             reasoning = "summary",
                             metadata = buildJsonObject {
@@ -416,7 +429,7 @@ class ResponseApiCodexTest {
         )
 
         assertEquals("reasoning.encrypted_content", body["include"]?.jsonArray?.single()?.jsonPrimitive?.content)
-        val reasoning = body["input"]!!.jsonArray.first {
+        val reasoning = body["input"]!!.jsonArray.single {
             it.jsonObject["type"]?.jsonPrimitive?.content == "reasoning"
         }.jsonObject
         assertEquals("enc_1", reasoning["encrypted_content"]?.jsonPrimitive?.content)

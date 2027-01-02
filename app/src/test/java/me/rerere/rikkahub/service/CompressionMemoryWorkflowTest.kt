@@ -1,9 +1,5 @@
 package me.rerere.rikkahub.service
 
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.*
@@ -19,124 +15,86 @@ class CompressionMemoryWorkflowTest {
     private val settings = Settings(assistants = listOf(assistant))
 
     @Test
-    fun readsFreshExclusionsAfterFirstBookIsBound() = runBlocking {
-        val active = assistant.copy(enableMemory = true, allowConversationPromptInjection = true)
-        var snapshot = settings.copy(assistants = listOf(active))
-        var current = conversation
-        val memories = mutableListOf<AssistantMemory>()
-        val result = referencesAfterMemoryWrite(
-            write = {
-                memories += AssistantMemory(1, "长期忌口辣椒")
-                snapshot = snapshot.commitEventMemory(current, current.emergentMemoryTarget(active), null, null, fact) {
-                    current = current.copy(lorebookIds = current.lorebookIds + it)
-                }
-            },
-            onFailure = { fail() },
-        ) { compressionKnownContext(snapshot, active, current, memories, emptyList(), null) }
-        assertEquals(setOf("长期忌口辣椒", fact.content), result.dedupeTargets.map { it.body }.toSet())
-        val exclusions = result.promptSection.substringAfter("<already_known_do_not_repeat>")
-        assertTrue("长期忌口辣椒" in exclusions && fact.content in exclusions)
-        assertTrue(STICKER_MEMORY_RULE in result.promptSection)
-    }
-
-    @Test
-    fun failedAndTimedOutWritesStillReadReferencesButCallerCancellationStopsCompression() = runBlocking {
-        val failures = mutableListOf<Exception?>()
-        var reads = 0
-        suspend fun runWrite(write: suspend () -> Unit) = referencesAfterMemoryWrite(
-            write, { failures.add(it) }, timeoutMillis = 100,
-        ) {
-            reads++
-            CompressionKnownContextData("", emptyList())
-        }
-        runWrite { error("invalid response") }
-        runWrite { awaitCancellation() }
-        val job = launch(start = CoroutineStart.UNDISPATCHED) { runWrite { awaitCancellation() } }
-        job.cancelAndJoin()
-        assertEquals(2, reads)
-        assertEquals(2, failures.size)
-        assertTrue(failures.first() is IllegalStateException)
-        assertNull(failures.last())
-    }
-
-    @Test
-    fun stickerIsToneOnlyUnlessThereIsAnExplicitCodeAgreement() = runBlocking {
-        val pipeline = CompressionMemoryWorkflow { prompt ->
-            assertTrue(STICKER_MEMORY_RULE in prompt)
-            """{"operations":[{"action":"add","memory":{"kind":"long","content":"[表情:得意]"}},{"action":"add","memory":{"kind":"long","content":"双方约定眨眼代表报平安"}}]}"""
-        }
-        val result = pipeline.plan("约定暗号", assistant.copy(enableMemory = true), CompressionSpeakers("甲", "乙"), emptyList())
-        assertEquals(listOf("双方约定眨眼代表报平安"), result.map { it.memory.content })
-    }
-
-    @Test
-    fun skipsOldOnlyAndDisabled() {
-        val id = Uuid.random()
-        assertFalse(shouldWriteCompressionMemory(assistant, setOf(id), setOf(id)))
-        assertFalse(shouldWriteCompressionMemory(Assistant(), setOf(id), emptySet()))
-        assertTrue(shouldWriteCompressionMemory(assistant, setOf(id), emptySet()))
-    }
-
-    @Test
-    fun filtersDisabledDestinationAndBadTriggers() = runBlocking {
-        var calls = 0
-        val pipeline = CompressionMemoryWorkflow {
-            calls++
-            """{"operations":[{"action":"add","memory":{"kind":"long","content":"不吃辣"}},
-                {"action":"add","memory":{"kind":"event","title":"聚会","content":"吃饭","keywords":["杭州","今天"]}},
-                {"action":"add","memory":{"kind":"event","title":"聚会","content":"吃饭","keywords":["杭州","西.*"]}},
-                {"action":"update","id":"old","memory":{"kind":"event","title":"西湖之约","content":"约定在西湖碰面","keywords":["西湖","开心","杭州","西.*"]}}]}"""
-        }
-        val old = listOf(ComparedMemory("old", fact.copy(content = "约好见面")))
-        assertEquals(listOf(CompressionMemoryOperation("old", fact)),
-            pipeline.plan("见面吧", assistant, CompressionSpeakers("甲","乙"), old))
-        assertEquals(1, calls)
-    }
-
-    @Test
-    fun onlyOffersNearestFiveAndRejectsForeignUpdate() = runBlocking {
-        val old = (1..61).map { ComparedMemory("id$it", fact.copy(content = "西湖$it")) } +
-            ComparedMemory("foreign", CompressionMemory("long", "西湖"))
-        val prompts = mutableListOf<String>()
-        val pipeline = CompressionMemoryWorkflow {
-            prompts += it
-            if (prompts.size == 1) {
-                """{"items":[{"kind":"event","title":"湖","content":"湖边见","keywords":["西湖","杭州"]},
-                    {"kind":"event","title":"夜游","content":"夜里乘船","keywords":["西湖","画舫"]}]}"""
+    fun retriesUnrelatedChangesWithoutOverwritingEditedTargets() = runBlocking {
+        val expected = AssistantMemory(1, "原内容")
+        var rows = listOf(expected)
+        var attempts = 0
+        val committed = commitLongMemory(expected, "合并后", { rows }) { current ->
+            if (++attempts == 1) {
+                rows = rows + AssistantMemory(2, "新增")
+                null
             } else {
-                """{"decisions":[{"candidateIndex":0,"action":"update","id":"foreign","merged":{"kind":"event","title":"湖","content":"杭州","keywords":["西湖","杭州"]}},
-                    {"candidateIndex":1,"action":"add"}]}"""
+                assertEquals(rows, current)
+                1
             }
         }
-        val result = pipeline.plan("西湖碰面和夜游", assistant.copy(enableMemory = true), CompressionSpeakers("甲","乙"), old)
-        assertEquals(2, prompts.size)
-        assertFalse(prompts.last().contains("foreign"))
-        assertEquals(5, Regex("id[0-9]+").findAll(prompts.last()).map { it.value }.toSet().size)
-        assertEquals(listOf("夜里乘船"), result.map { it.memory.content })
+        assertEquals(1, committed)
+        assertEquals(2, attempts)
+        assertNull(commitLongMemory(null, "新增", { rows }) { error("duplicate") })
+        rows = listOf(expected.copy(content = "手动修改"))
+        try {
+            commitLongMemory(expected, "合并后", { rows }) { throw AssertionError("stale update") }
+            fail()
+        } catch (_: IllegalStateException) {
+            assertEquals("手动修改", rows.single().content)
+        }
     }
 
     @Test
-    fun directPlanRejectsDuplicateAndCrossTypeUpdatesWhileKeepingIndependentAdditions() = runBlocking {
-        var calls = 0
-        val old = ComparedMemory("known", CompressionMemory("long", "原偏好"))
-        val pipeline = CompressionMemoryWorkflow {
-            calls++
-            """{"operations":[
-                {"action":"update","id":"known","memory":{"kind":"event","title":"跨类","keywords":["清晨","校园"],"content":"见面"}},
-                {"action":"update","id":"known","memory":{"kind":"long","content":"新偏好"}},
-                {"action":"update","id":"known","memory":{"kind":"long","content":"重复更新"}},
-                {"action":"add","memory":{"kind":"long","content":"原偏好"}},
-                {"action":"add","memory":{"kind":"long","content":"可靠的新事实"}}]}"""
+    fun literalTriggersAndSharedPhrasesPreserveIndependentEvents() = runBlocking {
+        val entries = listOf(
+            SummaryEntry("E1", "方向", "开发工具", 1, 1),
+            SummaryEntry("E2", "项目", "开发工具入选决赛", 1, 1),
+        )
+        val pipeline = CompressionMemoryWorkflow { prompt ->
+            assertTrue(STICKER_MEMORY_RULE in prompt)
+            """{"decisions":[
+                {"inputIndex":0,"action":"long_add","content":"开发工具"},
+                {"inputIndex":1,"action":"event_add","title":"项目","keywords":["C++","Node.js","RikkaHub 2.0"],"content":"开发工具入选决赛，开始准备现场演示"}
+            ]}"""
         }
-        val result = pipeline.plan("新的可靠事实与偏好", assistant.copy(enableMemory = true), CompressionSpeakers("甲", "乙"), listOf(old))
-        assertEquals(1, calls)
-        assertEquals(listOf("known", null), result.map { it.id })
-        assertEquals(listOf("新偏好", "可靠的新事实"), result.map { it.memory.content })
+        val ops = pipeline.planExpiredEntries(entries, assistant.copy(enableMemory = true), CompressionSpeakers("甲","乙"), emptyList())
+        assertEquals(2, ops.size)
+        assertEquals(listOf("C++", "Node.js", "RikkaHub 2.0"), ops.last().memory.keywords)
+    }
+
+    @Test
+    fun genericTriggersFallBackToTheEventTitle() = runBlocking {
+        val pipeline = CompressionMemoryWorkflow {
+            """{"decisions":[{"inputIndex":0,"action":"event_add","title":"西湖之约","keywords":["今天"],"content":"在西湖见面"}]}"""
+        }
+        val ops = pipeline.planExpiredEntries(
+            listOf(SummaryEntry("E1", "碰面", "在西湖见面", 1, 1)), assistant, CompressionSpeakers("甲","乙"), emptyList(),
+        )
+        assertEquals(listOf("西湖之约"), ops.single().memory.keywords)
+    }
+
+    @Test
+    fun missingRouteDoesNotCountAsAnExplicitSkip() = runBlocking {
+        val entry = SummaryEntry("E1", "项目", "项目有进展", 1, 1)
+        suspend fun plan(decisions: String) = CompressionMemoryWorkflow { """{"decisions":$decisions}""" }
+            .planExpiredEntries(listOf(entry), assistant, CompressionSpeakers("甲", "乙"), emptyList())
+        assertTrue(plan("""[{"inputIndex":0,"action":"skip"}]""").isEmpty())
+        val conflict = """[{"inputIndex":0,"action":"skip"},{"inputIndex":0,"action":"event_add","content":"项目进展"}]"""
+        assertTrue(runCatching { plan(conflict) }.exceptionOrNull() is IllegalArgumentException)
+        val disabled = assistant.copy(enableMemory = false, enableEmergentMemory = false)
+        val failure = runCatching {
+            CompressionMemoryWorkflow { error("must not generate") }.planExpiredEntries(
+                listOf(entry), disabled, CompressionSpeakers("甲", "乙"), emptyList(),
+            )
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException && failure.message.orEmpty().contains("No writable"))
+        try {
+            plan("[]")
+            fail()
+        } catch (_: IllegalArgumentException) {
+            Unit
+        }
     }
 
     @Test
     fun preservesBookScopeAndRejectsConcurrentChanges() {
-        val initial = settings.commitEventMemory(conversation, target, null, null, fact) {}
+        val initial = settings.commitEventMemory(conversation, target, null, null, fact)
         val book = initial.lorebooks.single()
         val entry = book.entries.single()
         assertEquals(InjectionPosition.AT_DEPTH, entry.position)
@@ -144,17 +102,22 @@ class CompressionMemoryWorkflowTest {
         assertEquals("conversation:${conversation.id}", book.emergentMemoryOwnerKey)
         assertTrue(initial.assistants.single().lorebookIds.isEmpty())
         val changed = fact.copy(content = "改到断桥")
-        val updated = initial.commitEventMemory(conversation, target, book, entry.id.toString(), changed) { fail() }
+        val updated = initial.commitEventMemory(conversation, target, book, entry.id.toString(), changed)
         assertEquals(entry.copy(content = changed.content), updated.lorebooks.single().entries.single())
-        assertSame(updated, updated.commitEventMemory(conversation, target, book, null, fact) { fail() })
-        assertSame(initial, initial.commitEventMemory(conversation.copy(id = Uuid.random()), target, book, null, changed) { fail() })
+        assertSame(updated, updated.commitEventMemory(conversation, target, book, entry.id.toString(), fact))
+        val additional = fact.copy(content = "第二条事件")
+        val appended = updated.commitEventMemory(conversation, target, book, null, additional)
+        assertEquals(listOf(changed.content, additional.content), appended.lorebooks.single().entries.map { it.content })
+        val merged = appended.commitEventMemory(conversation, target, updated.lorebooks.single(), entry.id.toString(), fact)
+        assertEquals(listOf(fact.content, additional.content), merged.lorebooks.single().entries.map { it.content })
+        assertSame(initial, initial.commitEventMemory(conversation.copy(id = Uuid.random()), target, book, null, changed))
         val shared = conversation.copy(customSystemPrompt = null)
-        val result = settings.commitEventMemory(shared, shared.emergentMemoryTarget(assistant), null, null, fact) {}
+        val result = settings.commitEventMemory(shared, shared.emergentMemoryTarget(assistant), null, null, fact)
         assertEquals(setOf(result.lorebooks.single().id), result.assistants.single().lorebookIds)
     }
 
     @Test
-    fun planExpiredEntriesPreMatchesBlocksDuplicateIndexAndCrossKindWrite() = runBlocking {
+    fun planExpiredEntriesPreMatchesAndRoutesEachEntryOnce() = runBlocking {
         val existing = listOf(
             ComparedMemory(
                 id = "ev-tsinghua",
@@ -175,7 +138,6 @@ class CompressionMemoryWorkflowTest {
             capturedPrompt = prompt
             """{"decisions":[
                 {"inputIndex":0,"action":"event_update","id":"ev-tsinghua","title":"清华哥关系与分寸","keywords":["清华哥","信息接口"],"content":"清华哥是高中同桌，用户已接受他只聊技术不提供情绪价值的相处方式。"},
-                {"inputIndex":0,"action":"long_add","content":"用户接受了清华哥这种只聊技术不提供情绪价值的相处模式。"},
                 {"inputIndex":1,"action":"long_add","content":"用户已决定退出人机恋圈子，专注求职与出国规划。"}
             ]}"""
         }

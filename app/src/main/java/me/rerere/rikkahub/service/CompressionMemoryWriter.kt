@@ -10,10 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.datetime.LocalDate
-import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ProviderManager
-import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.tools.newEmergentMemoryEntry
 import me.rerere.rikkahub.data.ai.transformers.resolveEffectiveLorebookIds
 import me.rerere.rikkahub.data.datastore.Settings
@@ -40,25 +37,6 @@ internal class CompressionMemoryWriter(
     suspend fun <T> withMemoryLock(assistantId: Uuid, block: suspend () -> T): T =
         locks[(assistantId.hashCode() and Int.MAX_VALUE) % locks.size].withLock { block() }
 
-    suspend fun write(
-        base: Conversation,
-        original: Assistant,
-        speakers: CompressionSpeakers,
-        messages: List<UIMessage>,
-        today: LocalDate,
-        changes: MutableList<CompressionMemoryUndoChange>,
-    ) {
-        val history = renderConversationCompressionMessages(
-            messages.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT },
-            today, speakers, base.compressionTimeMode,
-            audioTranscriptResolver = { me.rerere.rikkahub.data.voice.AudioTranscriptCache.getTranscriptSync(null, it) },
-        ).joinToString("\n\n")
-        if (history.isBlank()) return
-        planAndCommit(base, original, speakers, changes) { workflow, writable, old ->
-            workflow.plan(history, writable, speakers, old)
-        }
-    }
-
     suspend fun writeExpiredEntries(
         base: Conversation,
         original: Assistant,
@@ -67,30 +45,18 @@ internal class CompressionMemoryWriter(
         changes: MutableList<CompressionMemoryUndoChange>,
     ) {
         if (base.compressionTimeMode != CompressionTimeMode.REAL_TIME || expiredEntries.isEmpty()) return
-        planAndCommit(base, original, speakers, changes) { workflow, writable, old ->
-            workflow.planExpiredEntries(expiredEntries, writable, speakers, old)
-        }
-    }
-
-    private suspend fun planAndCommit(
-        base: Conversation,
-        original: Assistant,
-        speakers: CompressionSpeakers,
-        changes: MutableList<CompressionMemoryUndoChange>,
-        planner: suspend (CompressionMemoryWorkflow, Assistant, List<ComparedMemory>) -> List<CompressionMemoryOperation>,
-    ) {
         val target = base.emergentMemoryTarget(original)
         val settings = store.settingsFlowRaw.first()
-        val assistant = settings.getAssistantById(original.id) ?: return
+        val assistant = checkNotNull(settings.getAssistantById(original.id))
         val enabled = assistant.copy(
             enableMemory = original.enableMemory && assistant.enableMemory,
             enableEmergentMemory = original.enableEmergentMemory && assistant.enableEmergentMemory,
         )
-        if (!enabled.enableMemory && !enabled.enableEmergentMemory) return
-        val conversation = owner(base, assistant, target) ?: return
+        check(enabled.enableMemory || enabled.enableEmergentMemory) { "Memory settings changed during compression" }
+        val conversation = checkNotNull(owner(base, assistant, target)) { "Memory owner changed during compression" }
         val scope = MemoryScope.assistant(assistant.id)
-        var longMemories = if (enabled.enableMemory) memories.getMemories(scope) else emptyList()
-        var book = settings.lorebooks.firstOrNull { it.emergentMemoryOwnerKey == target.ownerKey }
+        val longMemories = if (enabled.enableMemory) memories.getMemories(scope) else emptyList()
+        val book = settings.lorebooks.firstOrNull { it.emergentMemoryOwnerKey == target.ownerKey }
         val writable = enabled.copy(enableEmergentMemory = enabled.enableEmergentMemory &&
             (book?.let { settings.effectiveBook(assistant, conversation, target, it) } != false))
         val old = longMemories.map { ComparedMemory(it.id.toString(), CompressionMemory("long", it.content)) } +
@@ -110,29 +76,35 @@ internal class CompressionMemoryWriter(
                 request.cancel()
             }
         }
-        for ((id, value) in planner(workflow, writable, old)) {
-            val active = store.settingsFlowRaw.first().getAssistantById(original.id) ?: return
-            val latest = owner(base, active, target) ?: return
+        for ((id, value) in workflow.planExpiredEntries(expiredEntries, writable, speakers, old)) {
+            val active = checkNotNull(store.settingsFlowRaw.first().getAssistantById(original.id))
+            val latest = checkNotNull(owner(base, active, target)) { "Memory owner changed during compression" }
             currentCoroutineContext().ensureActive()
             // 写入和采集撤销记录必须同时完成，即使调用方在持久化时超时。
             withContext<Unit>(NonCancellable) {
                 when (value.kind) {
                     "long" -> {
-                        if (!active.enableMemory) return@withContext
-                        val committed = memories.commitCompressionMemory(scope, longMemories, id?.toInt(), value.content)
-                            ?: return@withContext
-                        val before = longMemories.firstOrNull { it.id == committed }?.content
-                        changes += CompressionMemoryUndoChange.LongTerm(scope.ownerId, committed, before, value.content)
-                        longMemories = longMemories.filterNot { it.id == committed } + AssistantMemory(committed, value.content)
+                        check(active.enableMemory) { "Long-term memory disabled during compression" }
+                        val updateId = id?.toInt()
+                        val expected = longMemories.firstOrNull { it.id == updateId }
+                        commitLongMemory(expected, value.content, { memories.getMemories(scope) }) { current ->
+                            memories.commitCompressionMemory(scope, current, updateId, value.content)
+                        }?.let { committed ->
+                            changes += CompressionMemoryUndoChange.LongTerm(scope.ownerId, committed, expected?.content, value.content)
+                        }
                     }
                     "event" -> {
-                        if (!active.enableEmergentMemory) return@withContext
-                        val previous = book
+                        var previous: Lorebook? = null
                         var committedBook: Lorebook? = null
                         store.update { snapshot ->
-                            val result = snapshot.commitEventMemory(latest, target, previous, id, value) {}
+                            previous = snapshot.lorebooks.firstOrNull { it.emergentMemoryOwnerKey == target.ownerKey }
+                            val result = snapshot.commitEventMemory(latest, target, book, id, value)
                             if (result !== snapshot) {
                                 committedBook = result.lorebooks.first { it.emergentMemoryOwnerKey == target.ownerKey }
+                            } else {
+                                check(previous?.entries?.any { it.enabled && it.content.trim() == value.content } == true) {
+                                    "Event memory changed during compression"
+                                }
                             }
                             result
                         }
@@ -148,13 +120,15 @@ internal class CompressionMemoryWriter(
                             createdBookWithoutEntries = committed.copy(entries = emptyList()).takeIf { created },
                         )
                         changes += undo
-                        book = committed
                         if (created && target.bindToConversationLorebooks) {
                             bind(latest, active, committed.id)
+                            check(owner(base, active, target)?.lorebookIds?.contains(committed.id) == true) {
+                                "Memory binding changed during compression"
+                            }
                             changes[changes.lastIndex] = undo.copy(boundToConversationId = latest.id)
                         }
                     }
-                    else -> Unit
+                    else -> error("Unknown compression memory type")
                 }
             }
         }
@@ -188,6 +162,23 @@ internal class CompressionMemoryWriter(
                 it.emergentMemoryTarget(assistant).ownerKey == target.ownerKey &&
                 assistant.allowConversationPromptInjection == target.bindToConversationLorebooks
         }
+}
+
+// The DAO compares the whole snapshot atomically. Retry a racing unrelated edit, but never
+// apply model output to a target the user changed or removed while generation was running.
+internal suspend fun commitLongMemory(
+    expected: AssistantMemory?,
+    content: String,
+    read: suspend () -> List<AssistantMemory>,
+    commit: suspend (List<AssistantMemory>) -> Int?,
+): Int? {
+    repeat(2) {
+        val current = read()
+        if (current.any { it.content.trim() == content }) return null
+        check(expected == null || expected in current) { "Long-term memory changed during compression" }
+        commit(current)?.let { return it }
+    }
+    error("Long-term memory conflict during compression")
 }
 
 internal fun Settings.rollbackEventMemory(
@@ -225,7 +216,6 @@ internal fun Settings.commitEventMemory(
     expected: Lorebook?,
     id: String?,
     value: CompressionMemory,
-    created: (Uuid) -> Unit,
 ): Settings {
     val assistant = getAssistantById(target.assistantId) ?: return this
     if (!assistant.enableEmergentMemory || assistant.id != conversation.assistantId ||
@@ -233,13 +223,16 @@ internal fun Settings.commitEventMemory(
         assistant.allowConversationPromptInjection != target.bindToConversationLorebooks
     ) return this
     val book = lorebooks.firstOrNull { it.emergentMemoryOwnerKey == target.ownerKey }
-    if (book != expected || book != null && !effectiveBook(assistant, conversation, target, book)) return this
-    if (book?.entries?.any { it.content.trim() == value.content } == true) return this
-    if (id != null && book?.entries?.none { it.id.toString() == id && it.enabled } != false) return this
+    if (expected != null && expected.id != book?.id) return this
+    if (book != null && !effectiveBook(assistant, conversation, target, book)) return this
+    if (book?.entries?.any { it.enabled && it.content.trim() == value.content } == true) return this
+    if (id != null) {
+        val original = expected?.entries?.firstOrNull { it.id.toString() == id && it.enabled } ?: return this
+        if (book == null || original !in book.entries) return this
+    }
     val entry = newEmergentMemoryEntry(value.title, value.keywords, value.content)
     if (book == null) {
         val newBook = Lorebook(name = target.defaultLorebookName, entries = listOf(entry), emergentMemoryOwnerKey = target.ownerKey)
-        created(newBook.id)
         return copy(
             lorebooks = lorebooks + newBook,
             assistants = if (target.isConversationScoped) assistants else assistants.map {

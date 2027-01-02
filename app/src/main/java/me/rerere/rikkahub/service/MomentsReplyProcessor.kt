@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.common.android.DiagnosticField
+import me.rerere.common.android.DiagnosticEventKind
+import me.rerere.common.android.DiagnosticLogStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -299,7 +302,10 @@ class MomentsReplyProcessor(
             block()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DiagnosticLogStore.record(DiagnosticEventKind.MOMENTS_REPLY, mapOf(
+                DiagnosticField.EXCEPTION_TYPES to DiagnosticLogStore.exceptionTypes(error),
+            ))
             MomentsProcessOutcome(MomentsProcessIssue.GENERATION_FAILED)
         }
 

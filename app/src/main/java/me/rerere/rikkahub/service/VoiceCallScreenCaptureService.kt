@@ -40,7 +40,8 @@ private const val TAG = "VoiceCallFlow"
 class VoiceCallScreenCaptureService : Service() {
     private var floatingBall: VoiceCallFloatingBall? = null
     private var owner: String? = null
-    private var projection: MediaProjection? = null
+    @Volatile private var projection: MediaProjection? = null
+    // Display, reader and size are confined to captureHandler, including teardown.
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var currentSize: Pair<Int, Int>? = null
@@ -68,8 +69,7 @@ class VoiceCallScreenCaptureService : Service() {
         override fun onCapturedContentResize(width: Int, height: Int) {
             if (!isCurrent()) return
             Log.i(TAG, "screen projection resize callback session=${sessionId.take(8)} size=${width}x$height")
-            runCatching { resize(width, height) }
-                .onFailure { fail("resize_exception=${it::class.simpleName ?: "Exception"}") }
+            resize(width, height)
         }
 
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
@@ -94,6 +94,16 @@ class VoiceCallScreenCaptureService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            startCaptureForeground()
+        } catch (failure: RuntimeException) {
+            intent?.getStringExtra(EXTRA_SESSION)?.let {
+                VoiceCallScreenFrames.stop(it, "屏幕共享未能启动，请返回通话界面重新授权。")
+            }
+            Log.w(TAG, "Unable to enter screen capture foreground: " + failure.javaClass.simpleName)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val request = intent ?: run {
             Log.w(TAG, "screen capture service start rejected reason=missing_intent")
             stopSelf(startId)
@@ -108,6 +118,7 @@ class VoiceCallScreenCaptureService : Service() {
         }
         val sessionId = request.getStringExtra(EXTRA_SESSION)
         if (sessionId == null || !VoiceCallScreenFrames.owns(sessionId)) {
+            if (owner?.let(VoiceCallScreenFrames::owns) == true) return START_NOT_STICKY
             Log.w(TAG, "screen capture service start rejected reason=stale_owner session=${sessionId?.take(8) ?: "none"}")
             stopSelf(startId)
             return START_NOT_STICKY
@@ -125,7 +136,6 @@ class VoiceCallScreenCaptureService : Service() {
         releaseCapture()
         owner = sessionId
         try {
-            startCaptureForeground()
             val consent = if (Build.VERSION.SDK_INT >= 33) {
                 request.getParcelableExtra(EXTRA_CONSENT, Intent::class.java)
             } else {
@@ -147,14 +157,17 @@ class VoiceCallScreenCaptureService : Service() {
                 "screen capture start session=${sessionId.take(8)} display=${width}x$height " +
                     "capture=${captureWidth}x$captureHeight densityDpi=${resources.configuration.densityDpi}",
             )
-            val imageReader = createReader(sessionId, captureWidth, captureHeight)
-            reader = imageReader
-            currentSize = captureWidth to captureHeight
-            display = mediaProjection.createVirtualDisplay(
-                "VoiceCallScreen", captureWidth, captureHeight, resources.configuration.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader.surface, null, mainHandler,
-            )
-            VoiceCallScreenFrames.started(sessionId)
+            val density = resources.configuration.densityDpi
+            withCapture(sessionId, mediaProjection) {
+                val imageReader = createReader(sessionId, captureWidth, captureHeight)
+                reader = imageReader
+                currentSize = captureWidth to captureHeight
+                display = checkNotNull(mediaProjection.createVirtualDisplay(
+                    "VoiceCallScreen", captureWidth, captureHeight, density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader.surface, null, captureHandler,
+                ))
+                VoiceCallScreenFrames.started(sessionId)
+            }
         } catch (error: Exception) {
             fail("start_exception=${error::class.simpleName ?: "Exception"}")
         }
@@ -164,9 +177,11 @@ class VoiceCallScreenCaptureService : Service() {
     private fun createReader(sessionId: String, width: Int, height: Int): ImageReader {
         val generation = VoiceCallScreenFrames.newReader(sessionId)
         Log.i(TAG, "screen image reader created session=${sessionId.take(8)} generation=$generation size=${width}x$height")
-        return ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3).apply {
+        val next = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        try {
             var firstFrameLogged = false
-            setOnImageAvailableListener({ source ->
+            next.setOnImageAvailableListener({ source ->
+                if (source !== reader) return@setOnImageAvailableListener
                 runCatching { source.acquireLatestImage() }.getOrNull()?.let {
                     if (!firstFrameLogged) {
                         firstFrameLogged = true
@@ -178,33 +193,62 @@ class VoiceCallScreenCaptureService : Service() {
                     VoiceCallScreenFrames.offer(sessionId, generation, it)
                 }
             }, captureHandler)
+            return next
+        } catch (failure: Exception) {
+            next.close()
+            throw failure
+        }
+    }
+
+    private fun withCapture(sessionId: String, source: MediaProjection, action: () -> Unit) {
+        captureHandler.post {
+            if (projection !== source || !VoiceCallScreenFrames.owns(sessionId)) return@post
+            try {
+                action()
+            } catch (failure: Exception) {
+                mainHandler.post {
+                    if (projection === source) fail("capture_exception=" + failure.javaClass.simpleName)
+                }
+            }
         }
     }
 
     private fun resize(width: Int, height: Int) {
-        val currentDisplay = display ?: return
-        val sessionId = owner ?: return
         if (width <= 0 || height <= 0) return
+        val sessionId = owner ?: return
+        val source = projection ?: return
         val size = voiceCallFrameSize(width, height)
-        if (size == currentSize) return
-        Log.i(TAG, "screen capture resize session=${sessionId.take(8)} from=${currentSize?.first}x${currentSize?.second} to=${size.first}x${size.second}")
-        VoiceCallScreenFrames.newReader(sessionId)
-        currentDisplay.surface = null
-        reader?.setOnImageAvailableListener(null, null)
-        reader?.close()
-        val replacement = createReader(sessionId, size.first, size.second)
-        reader = replacement
-        currentDisplay.resize(size.first, size.second, resources.configuration.densityDpi)
-        currentDisplay.surface = replacement.surface
-        currentSize = size
+        val density = resources.configuration.densityDpi
+        withCapture(sessionId, source) {
+            val currentDisplay = display ?: return@withCapture
+            if (size == currentSize) return@withCapture
+            currentDisplay.surface = null
+            closeReader(sessionId)
+            val replacement = createReader(sessionId, size.first, size.second)
+            reader = replacement
+            currentDisplay.resize(size.first, size.second, density)
+            currentDisplay.surface = replacement.surface
+            currentSize = size
+        }
+    }
+
+    private fun closeReader(sessionId: String) {
+        val previous = reader ?: return
+        reader = null
+        currentSize = null
+        try {
+            previous.setOnImageAvailableListener(null, null)
+            VoiceCallScreenFrames.clearFrame(sessionId)
+        } finally {
+            previous.close()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (Build.VERSION.SDK_INT < 34) {
             val (width, height) = screenDimensions()
-            runCatching { resize(width, height) }
-                .onFailure { fail("configuration_resize_exception=${it::class.simpleName ?: "Exception"}") }
+            resize(width, height)
         }
     }
 
@@ -269,28 +313,31 @@ class VoiceCallScreenCaptureService : Service() {
     }
 
     private fun releaseCapture() {
-        val sessionId = owner
-        if (sessionId != null || projection != null || display != null || reader != null) {
-            Log.i(
-                TAG,
-                "screen capture release session=${sessionId?.take(8) ?: "none"} " +
-                    "projection=${projection != null} display=${display != null} reader=${reader != null}",
-            )
-        }
+        val sessionId = owner ?: return
         owner = null
-        sessionId?.let(VoiceCallScreenFrames::clearFrame)
-        reader?.setOnImageAvailableListener(null, null)
-        display?.release()
-        display = null
-        reader?.close()
-        reader = null
-        currentSize = null
         val previous = projection
         val previousCallback = projectionCallback
         projection = null
         projectionCallback = null
-        if (previousCallback != null) previous?.unregisterCallback(previousCallback)
-        previous?.stop()
+        // Queue before any subsequent session can create its first display. quitSafely drains this post.
+        captureHandler.post {
+            try {
+                try {
+                    display?.release()
+                } finally {
+                    display = null
+                    closeReader(sessionId)
+                }
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "screen display release failed: " + failure.javaClass.simpleName)
+            } finally {
+                try {
+                    if (previousCallback != null) previous?.unregisterCallback(previousCallback)
+                } finally {
+                    previous?.stop()
+                }
+            }
+        }
     }
 
     override fun onDestroy() {

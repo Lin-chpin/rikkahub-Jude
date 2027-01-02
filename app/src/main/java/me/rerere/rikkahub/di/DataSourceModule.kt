@@ -50,7 +50,8 @@ val dataSourceModule = module {
     }
 
     single {
-        AssistantTemplateLoader(settingsStore = get())
+        val store = get<SettingsStore>()
+        AssistantTemplateLoader { store.settingsFlow.value }
     }
 
     single {
@@ -61,7 +62,7 @@ val dataSourceModule = module {
             .build()
     }
 
-    single { TemplateTransformer(engine = get(), settingsStore = get()) }
+    single { TemplateTransformer(engine = get(), loader = get()) }
 
     single {
         get<AppDatabase>().conversationDao()

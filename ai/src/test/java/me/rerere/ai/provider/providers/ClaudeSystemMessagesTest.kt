@@ -1,5 +1,8 @@
 package me.rerere.ai.provider.providers
 
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -15,10 +18,16 @@ import me.rerere.ai.ui.SYSTEM_PROMPT_SECTION_METADATA_KEY
 import me.rerere.ai.ui.SYSTEM_PROMPT_STABLE_SECTION
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class ClaudeSystemMessagesTest {
     private val provider = ClaudeProvider(OkHttpClient())
@@ -172,6 +181,46 @@ class ClaudeSystemMessagesTest {
         val systemBlocks = request.getValue("system").jsonArray
         assertEquals(1, systemBlocks.size)
         assertFalse(systemBlocks[0].jsonObject.containsKey("cache_control"))
+    }
+
+    @Test
+    fun skipsUnsignedThinkingAndMissingImages() {
+        val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            UIMessagePart.Reasoning("foreign"),
+            UIMessagePart.Reasoning("blank", metadata = buildJsonObject { put("signature", " ") }),
+            UIMessagePart.Reasoning("valid", metadata = buildJsonObject { put("signature", "signed") }),
+            UIMessagePart.Image("invalid:gone"),
+            UIMessagePart.Text("answer"),
+        ))
+        val request = provider.buildMessageRequest(ProviderSetting.Claude(apiKey = "test"), listOf(message), params)
+        val blocks = request.getValue("messages").jsonArray.single().jsonObject.getValue("content").jsonArray
+        assertEquals(listOf("thinking", "text"), blocks.map { it.jsonObject.getValue("type").jsonPrimitive.content })
+        assertEquals("signed", blocks.first().jsonObject.getValue("signature").jsonPrimitive.content)
+    }
+
+    @Test
+    fun closingStreamWithoutMessageStopFails() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val sse = "event: ping\ndata: {\"type\":\"ping\"}\n\n"
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").header("Content-Type", "text/event-stream")
+                .body(sse.toResponseBody("text/event-stream".toMediaType())).build()
+        }.build()
+        try {
+            val failure = runCatching {
+                withTimeout(10_000) {
+                    ClaudeProvider(client).streamText(
+                        ProviderSetting.Claude(apiKey = "test"),
+                        listOf(UIMessage.user("test")),
+                        TextGenerationParams(Model(modelId = "test"), suppressContentLogs = true),
+                    ).toList()
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is IOException && failure.message.orEmpty().contains("message_stop"))
+        } finally {
+            client.dispatcher.executorService.shutdownNow()
+            client.connectionPool.evictAll()
+        }
     }
 
     private fun sectionMetadata(section: String) = buildJsonObject {

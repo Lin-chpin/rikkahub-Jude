@@ -94,7 +94,6 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.MessageNode
-import me.rerere.rikkahub.data.model.hasScriptedLorebookHtml
 import me.rerere.rikkahub.data.model.memoryScope
 import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.data.voice.withoutVoiceCallAudioTagsForChatDisplay
@@ -560,17 +559,17 @@ internal fun MessagePartsBlock(
         } else emptyMap()
     }
     val assistantBubblePlans = remember(groupedParts, momentsAssistant, stickerParts) {
-        if (momentsAssistant) planAssistantBubbles(groupedParts, stickerParts) else emptyMap()
+        if (momentsAssistant) planAssistantBubbleLayout(groupedParts, stickerParts) else AssistantBubbleLayout()
     }
     val translation = annotations.filterIsInstance<UIMessageAnnotation.InlineTranslation>()
         .firstOrNull()?.text?.takeIf { role == MessageRole.ASSISTANT && it.isNotBlank() }
     val paragraphTranslations = remember(assistantBubblePlans, translation) {
         alignInlineTranslation(assistantBubblePlans, translation)
     }
-    val wholeTranslation = translation.takeIf { paragraphTranslations == null }
+    val wholeTranslation = translation.takeUnless { momentsAssistant }
     var showChinese by remember(wholeTranslation) { mutableStateOf(false) }
     val toggleTranslation: (() -> Unit)? = wholeTranslation?.let { { showChinese = !showChinese } }
-    // A single annotation translates the entire reply, even when stickers divide it into several runs.
+    // Whole-reply switching is confined to the original single-bubble layout.
     val firstRun = remember(groupedParts, stickerParts, wholeTranslation) {
         if (wholeTranslation == null) null else groupedParts.firstNotNullOfOrNull { block ->
             if (block !is MessagePartBlock.ContentBlock) return@firstNotNullOfOrNull null
@@ -693,7 +692,7 @@ internal fun MessagePartsBlock(
                                     }
                                 }
                             } else {
-                                val segments = assistantBubblePlans[block.index to segmentIndex]
+                                val segments = assistantBubblePlans.segments[block.index to segmentIndex]
                                 // Moments text already went through the visual rules before sticker projection.
                                 val content = if (momentsAssistant) text else text.replaceRegexes(
                                     assistant = assistant,
@@ -718,7 +717,6 @@ internal fun MessagePartsBlock(
                                         onParagraphClick = toggleTranslation,
                                         onQuote = onQuote,
                                         onTtsSpeak = onTtsSpeak,
-                                        renderScriptedHtml = translated == null && assistant?.hasScriptedLorebookHtml(settings.lorebooks) == true,
                                     )
                                 }
                                 val renderAssistant: @Composable (Modifier) -> Unit = { modifier ->
@@ -734,8 +732,8 @@ internal fun MessagePartsBlock(
                                 }
                                 val clicks = Modifier.bubbleClicks(toggleTranslation, quoteWhole)
                                 when {
+                                    paragraphMode -> renderContent(Modifier, null)
                                     showChinese && firstRun != (block.index to segmentIndex) -> Unit
-                                    paragraphMode -> renderAssistant(if (wholeTranslation != null) clicks else Modifier)
                                     imessageStyle -> ImessageBubble(
                                         isUser = false,
                                         onClick = toggleTranslation,
@@ -883,6 +881,22 @@ internal fun MessagePartsBlock(
     }
     if (imageStack != null && imageStackInsertionIndex == displayedParts.size) {
         ChatImageStack(imageStack.images)
+    }
+
+    if (momentsAssistant && translation != null && paragraphTranslations == null) {
+        var expanded by remember(translation) { mutableStateOf(false) }
+        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(stringResource(if (expanded) R.string.collapse_translation else R.string.expand_translation))
+                }
+                if (expanded) {
+                    Column(Modifier.padding(12.dp)) {
+                        MarkdownBlock(content = formatFallbackInlineTranslation(translation), onClickCitation = handleClickCitation)
+                    }
+                }
+            }
+        }
     }
 
     // Annotations (always rendered at the end)
@@ -1039,7 +1053,6 @@ private fun AssistantMarkdownBlock(
     content: String,
     onClickCitation: (String) -> Unit,
     showElevenLabsAudioTagAnnotations: Boolean,
-    renderScriptedHtml: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     CompositionLocalProvider(
@@ -1049,7 +1062,6 @@ private fun AssistantMarkdownBlock(
             content = content,
             onClickCitation = onClickCitation,
             modifier = modifier,
-            renderScriptedHtml = renderScriptedHtml,
         )
     }
 }
@@ -1064,7 +1076,6 @@ internal fun AssistantTextContent(
     paragraphBubbleMode: Boolean,
     modifier: Modifier = Modifier,
     onTtsSpeak: ((String) -> Unit)? = null,
-    renderScriptedHtml: Boolean = false,
     paragraphSegments: List<AssistantTextSegment>? = null,
     paragraphTranslations: Map<Int, String>? = null,
     onQuote: ((String?) -> Unit)? = null,
@@ -1086,7 +1097,6 @@ internal fun AssistantTextContent(
             showParagraphTtsButtons = showParagraphTtsButtons,
             paragraphBubbleMode = true,
             onTtsSpeak = onTtsSpeak,
-            renderScriptedHtml = renderScriptedHtml,
         )
     } else if (showParagraphTtsButtons) {
         AssistantTextParagraphs(
@@ -1099,7 +1109,6 @@ internal fun AssistantTextContent(
             showParagraphTtsButtons = true,
             paragraphBubbleMode = false,
             onTtsSpeak = onTtsSpeak,
-            renderScriptedHtml = renderScriptedHtml,
         )
     } else if (selectionEnabled) {
         SelectionContainer(modifier = modifier) {
@@ -1107,7 +1116,6 @@ internal fun AssistantTextContent(
                 content = content,
                 onClickCitation = onClickCitation,
                 showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                renderScriptedHtml = renderScriptedHtml,
             )
         }
     } else {
@@ -1116,7 +1124,6 @@ internal fun AssistantTextContent(
             onClickCitation = onClickCitation,
             modifier = modifier,
             showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-            renderScriptedHtml = renderScriptedHtml,
         )
     }
 }
@@ -1132,7 +1139,6 @@ private fun AssistantTextParagraphs(
     showParagraphTtsButtons: Boolean,
     paragraphBubbleMode: Boolean,
     onTtsSpeak: ((String) -> Unit)? = null,
-    renderScriptedHtml: Boolean = false,
     paragraphSegments: List<AssistantTextSegment>? = null,
     paragraphTranslations: Map<Int, String>? = null,
     onQuote: ((String?) -> Unit)? = null,
@@ -1201,7 +1207,6 @@ private fun AssistantTextParagraphs(
                                             content = displayText,
                                             onClickCitation = onClickCitation,
                                             showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                                            renderScriptedHtml = !translated && renderScriptedHtml,
                                         )
                                     }
                                 } else {
@@ -1209,7 +1214,6 @@ private fun AssistantTextParagraphs(
                                         content = displayText,
                                         onClickCitation = onClickCitation,
                                         showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                                        renderScriptedHtml = !translated && renderScriptedHtml,
                                     )
                                 }
                             }
@@ -1279,7 +1283,6 @@ private fun AssistantTextParagraphs(
                             content = segment.text,
                             onClickCitation = onClickCitation,
                             showElevenLabsAudioTagAnnotations = showElevenLabsAudioTagAnnotations,
-                            renderScriptedHtml = renderScriptedHtml,
                         )
                     }
                     if (selectionEnabled) {
@@ -1306,10 +1309,20 @@ private val markdownCodeFenceLineRegex = Regex("^\\s{0,3}(`{3,}|~{3,}).*$")
 
 private const val MAX_ASSISTANT_TEXT_BUBBLES = 40
 
+internal data class AssistantBubbleLayout(
+    val segments: Map<Pair<Int, Int>, List<AssistantTextSegment>> = emptyMap(),
+    val overflow: Map<Pair<Int, Int>, String> = emptyMap(),
+)
+
 internal fun planAssistantBubbles(
     blocks: List<MessagePartBlock>,
     stickers: Map<Int, List<StickerSegment>>,
-): Map<Pair<Int, Int>, List<AssistantTextSegment>> {
+): Map<Pair<Int, Int>, List<AssistantTextSegment>> = planAssistantBubbleLayout(blocks, stickers).segments
+
+internal fun planAssistantBubbleLayout(
+    blocks: List<MessagePartBlock>,
+    stickers: Map<Int, List<StickerSegment>>,
+): AssistantBubbleLayout {
     val runs = buildMap {
         for (block in blocks) {
             if (block !is MessagePartBlock.ContentBlock) continue
@@ -1323,11 +1336,14 @@ internal fun planAssistantBubbles(
     // Reserve one bubble per text run so a long introduction cannot flatten replies after a sticker.
     var remaining = MAX_ASSISTANT_TEXT_BUBBLES
     var reserved = runs.size
-    return runs.mapValues { (_, text) ->
+    val overflow = mutableMapOf<Pair<Int, Int>, String>()
+    val segments = runs.mapValues { (run, text) ->
         reserved--
         val limit = if (remaining == 0) 0 else maxOf(1, remaining - reserved)
+        if (limit == 0) overflow[run] = text
         text.splitAssistantTextSegments(limit).also { remaining -= it.size }
     }
+    return AssistantBubbleLayout(segments, overflow)
 }
 
 internal fun List<UIMessagePart>.combineAdjacentAssistantTextParts(): List<UIMessagePart> = buildList {

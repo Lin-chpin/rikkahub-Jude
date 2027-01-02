@@ -131,13 +131,27 @@ class VoiceCallSummaryCompressorTest {
     }
 
     @Test
-    fun persistentOverlapIsRejectedAfterOneCleanup() = runBlocking {
+    fun persistentOverlapKeepsTheRewriteAfterOneCleanup() = runBlocking {
+        val memory = MemoryDedupeTarget(true, "出行", listOf("地铁", "周五"), "旧行程")
         var calls = 0
-        val error = runCatching {
-            compressVoiceCall(call, speakers, known) { calls++; "已存记忆" }
-        }.exceptionOrNull()
-        assertTrue(error is IllegalStateException)
+        val result = compressVoiceCall(call, speakers, known.copy(dedupeTargets = listOf(memory))) {
+            if (++calls == 1) "周五坐地铁" else "周五改乘地铁二号线"
+        }
+        assertEquals("周五改乘地铁二号线", result)
         assertEquals(2, calls)
+    }
+
+    @Test
+    fun transcriptResolverReceivesTheOriginalAudioUrl() = runBlocking {
+        val message = UIMessage.user("").copy(parts = listOf(UIMessagePart.Audio(url = "audio-url")))
+        val result = compressVoiceCall(listOf(message), speakers, known, audioTranscriptResolver = {
+            assertEquals("audio-url", it)
+            "转写内容"
+        }) {
+            assertTrue("[语音消息] 转写内容" in it)
+            "总结"
+        }
+        assertEquals("总结", result)
     }
 
     @Test

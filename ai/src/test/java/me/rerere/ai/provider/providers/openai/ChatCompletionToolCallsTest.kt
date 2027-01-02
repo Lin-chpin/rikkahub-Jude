@@ -24,6 +24,13 @@ class ChatCompletionToolCallsTest {
     }
 
     @Test
+    fun emptyArgumentsReachRuntimeUnchanged() {
+        val calls = ChatCompletionToolCalls()
+        calls.accept(items("""{"index":0,"id":"one","function":{"name":"get_time_info","arguments":""}}"""))
+        assertEquals("", calls.finish().single().input)
+    }
+
+    @Test
     fun `malformed parallel calls fail before any tool can execute`() {
         val invalid = listOf(
             """{"function":{"name":"get_time_info","arguments":"{}"}}""",

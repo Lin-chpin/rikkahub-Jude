@@ -19,6 +19,28 @@ class ImageFileEncoderTest {
     val files = TemporaryFolder()
 
     @Test
+    fun rejectsOversizedAnimationBeforeDecodingOrReadingPayload() {
+        val gif = files.newFile("private.gif")
+        java.io.RandomAccessFile(gif, "rw").use {
+            it.writeBytes("GIF89a")
+            it.setLength(10L * 1024 * 1024 + 1)
+        }
+        val failure = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            ImageFileEncoder().encodeBase64(gif, false)
+        }
+        assertTrue(failure.message.orEmpty().contains("10 MiB"))
+    }
+
+    @Test
+    fun rejectsOversizedVideoDataBeforeCopyingPayload() {
+        val video = UIMessagePart.Video("data:video/mp4;base64," + "A".repeat(28 * 1024 * 1024))
+        val failure = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            video.encodeMedia(withPrefix = false)
+        }
+        assertTrue(failure.message.orEmpty().contains("20 MiB"))
+    }
+
+    @Test
     fun canonicalAliasesShareRawPayloadAndOutputMimeTypeAcrossPrefixModes() {
         val file = files.newFile("image.png")
         var calls = 0

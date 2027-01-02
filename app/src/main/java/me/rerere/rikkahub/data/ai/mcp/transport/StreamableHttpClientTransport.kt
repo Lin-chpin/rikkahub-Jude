@@ -20,6 +20,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readUTF8Line
 import io.modelcontextprotocol.kotlin.sdk.shared.AbstractTransport
 import io.modelcontextprotocol.kotlin.sdk.shared.TransportSendOptions
@@ -76,7 +77,7 @@ public class StreamableHttpClientTransport(
 
     private val initialized: AtomicBoolean = AtomicBoolean(false)
 
-    private var sseSession: ClientSSESession? = null
+    @Volatile private var sseSession: ClientSSESession? = null
     private var sseJob: Job? = null
 
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
@@ -137,6 +138,8 @@ public class StreamableHttpClientTransport(
                 scope.launch {
                     try {
                         startSseSession(onResumptionToken = onResumptionToken)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed to start SSE session: ${e.javaClass.simpleName}")
                         _onError(e)
@@ -181,21 +184,17 @@ public class StreamableHttpClientTransport(
     }
 
     override suspend fun close() {
-        if (!initialized.load()) return // Already closed or never started
-        Log.d(TAG, "Client transport closing.")
-
+        if (!initialized.compareAndSet(expectedValue = true, newValue = false)) return
         try {
-            // Try to terminate session if we have one
             terminateSession()
-
-            sseSession?.cancel()
-            sseJob?.cancelAndJoin()
-            scope.cancel()
-        } catch (_: Exception) {
-            // Ignore errors during cleanup
         } finally {
-            initialized.store(false)
-            _onClose()
+            // DELETE can fail or hit the shutdown deadline. No suspending joins in a cancelled caller.
+            try {
+                sseSession?.cancel()
+            } finally {
+                scope.cancel()
+                _onClose()
+            }
         }
     }
 
@@ -245,6 +244,10 @@ public class StreamableHttpClientTransport(
                 accept(ContentType.Application.Json)
                 (resumptionToken ?: lastEventId)?.let { headers.append(MCP_RESUMPTION_TOKEN_HEADER, it) }
                 requestBuilder()
+            }
+            if (!initialized.load()) {
+                sseSession?.cancel()
+                return
             }
             Log.d(TAG, "Client SSE session started successfully.")
         } catch (e: SSEClientException) {
@@ -316,8 +319,8 @@ public class StreamableHttpClientTransport(
                     "error" -> _onError(StreamableHttpError())
                 }
             }
-        } catch (_: CancellationException) {
-            // ignore
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
             _onError(t)
         }
@@ -329,20 +332,12 @@ public class StreamableHttpClientTransport(
         onResumptionToken: ((String) -> Unit)?,
     ) {
         Log.d(TAG, "Handling inline SSE from POST response")
-        val channel = response.bodyAsChannel()
-
-        val sb = StringBuilder()
-        var id: String? = null
-        var eventName: String? = null
-
-        suspend fun dispatch(id: String?, eventName: String?, data: String) {
+        readInlineMcpEvents(response.bodyAsChannel()) { id, eventName, data ->
             id?.let {
                 lastEventId = it
                 onResumptionToken?.invoke(it)
             }
-            if (data.isBlank()) {
-                return
-            }
+            if (data.isBlank()) return@readInlineMcpEvents
             if (eventName == null || eventName == "message") {
                 runCatching { McpJson.decodeFromString<JSONRPCMessage>(normalizeMcpJsonRpcPayload(data)) }
                     .onSuccess { msg ->
@@ -358,22 +353,35 @@ public class StreamableHttpClientTransport(
                     }
             }
         }
+    }
+}
 
-        while (!channel.isClosedForRead) {
-            val line = channel.readUTF8Line() ?: break
-            if (line.isEmpty()) {
-                dispatch(id = id, eventName = eventName, data = sb.toString())
-                // reset
-                id = null
-                eventName = null
-                sb.clear()
-                continue
-            }
-            when {
-                line.startsWith("id:") -> id = line.substringAfter("id:").trim()
-                line.startsWith("event:") -> eventName = line.substringAfter("event:").trim()
-                line.startsWith("data:") -> sb.append(line.substringAfter("data:").trim())
+internal suspend fun readInlineMcpEvents(
+    channel: ByteReadChannel,
+    dispatch: suspend (String?, String?, String) -> Unit,
+) {
+    val sb = StringBuilder()
+    var id: String? = null
+    var eventName: String? = null
+    while (true) {
+        val line = channel.readUTF8Line() ?: break
+        if (line.isEmpty()) {
+            dispatch(id, eventName, sb.toString())
+            // reset
+            id = null
+            eventName = null
+            sb.clear()
+            continue
+        }
+        when {
+            line.startsWith("id:") -> id = line.substringAfter("id:").trim()
+            line.startsWith("event:") -> eventName = line.substringAfter("event:").trim()
+            line.startsWith("data:") -> {
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append(line.substringAfter("data:").removePrefix(" "))
             }
         }
     }
+    // Some servers close the POST body directly after the final data field.
+    if (id != null || sb.isNotEmpty()) dispatch(id, eventName, sb.toString())
 }

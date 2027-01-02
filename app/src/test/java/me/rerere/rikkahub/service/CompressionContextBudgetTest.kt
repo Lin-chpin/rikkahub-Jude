@@ -5,12 +5,24 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.datastore.CompressOpenAIConfig
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.AutoCompressConfig
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.uuid.Uuid
 
 class CompressionContextBudgetTest {
     private val settings = Settings(providers = emptyList())
+
+    @Test fun safeLimitIsAppliedToTheWindowOnlyOnce() {
+        val config = AutoCompressConfig(triggerTokens = 150_000)
+        for ((window, maximum) in listOf(272_000 to 231_200, 150_000 to 127_500, 64_000 to 48_000, 24_000 to 8_000)) {
+            val chat = Model(contextLength = window)
+            val budget = resolveCompressionContextBudget(settings, chat, config)
+            assertEquals(maximum, budget.autoCompressTriggerTokens)
+            assertEquals(minOf(150_000, maximum), effectiveAutoCompressionTriggerTokens(budget, chatModelSafetyTriggerTokens(chat), config))
+            assertEquals(maximum, effectiveAutoCompressionTriggerTokens(budget, null, config.copy(triggerTokens = maximum)))
+        }
+    }
 
     @Test
     fun `startup placeholder never asks to identify a model`() {
